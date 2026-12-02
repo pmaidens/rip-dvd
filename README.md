@@ -389,6 +389,12 @@ running tools and both Docker stages match those exact project pins; the
 supported Node range therefore starts at 22.23.1. When that exact toolchain is
 not installed on the host, run the same frozen-install check, database migration
 check, tests, and build with `docker compose --profile validation build validation`.
+
+`pnpm test` runs up to two Vitest package suites at a time. By default, each suite
+uses up to 25% of available CPUs for workers, rounded to the nearest whole worker
+with a minimum of one. These limits reduce contention among integration tests
+that launch subprocesses.
+
 `pnpm test:operator-cli-deployment` builds the production CLI image in an
 isolated Compose project and runs real-process checks for JSON help, missing
 keys, malformed input, background submission and status, and independence from
