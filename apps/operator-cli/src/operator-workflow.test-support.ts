@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -28,7 +29,9 @@ import type {
 
 import { runCommand } from "./command.js";
 
-export function createOperatorWorkflowFixture(directory = mkdtempSync(join(tmpdir(), "rip-dvd-operator-cli-"))) {
+export function createOperatorWorkflowFixture(
+  directory = mkdtempSync(join(realpathSync(tmpdir()), "rip-dvd-operator-cli-")),
+) {
   const databasePath = join(directory, "catalog.sqlite");
   const mediaLibraryPath = join(directory, "movies");
   const originalsLibraryPath = join(directory, "originals");
