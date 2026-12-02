@@ -40,6 +40,26 @@ _Avoid_: Disc Inspection, Cataloging, DVD Disc Verification, Operator Disc Confi
 The mapping of a Disc Record's individual titles to named Movies, Episodes, extras, or other content roles. Cataloging is independent of Archiving and may complete before or after it.
 _Avoid_: Disc Identification, Archive Review, DVD Disc Verification
 
+**Season Roster**:
+The locally authoritative list of Episodes expected in a TV Show Season, including Episodes with no disc mappings yet.
+_Avoid_: Owned episodes, disc episodes
+
+**Episode**:
+A Media Item in a TV Show Season with a stable identity independent of its number. It can appear on the Season Roster before any disc maps to it, and more than one Disc Record can map to it.
+_Avoid_: DVD title, Encode Output
+
+**Episode Number**:
+The locally approved number of an Episode within its Season, used in output names with the Season number.
+_Avoid_: DVD title number, position on disc, Episode identity
+
+**Catalog Candidate**:
+A DVD title judged likely to contain content worth Cataloging and requiring a Title Disposition before completion.
+_Avoid_: Interesting title, main title
+
+**Title Disposition**:
+The recorded decision to map a Catalog Candidate to named content or dismiss it from Cataloging.
+_Avoid_: Ignore flag, completion checkbox
+
 **Archiving**:
 Preservation of a Detected Disc as an Original Disc Archive, independently of Disc Identification and Cataloging.
 _Avoid_: Cataloging, encoding, Archive Recovery
