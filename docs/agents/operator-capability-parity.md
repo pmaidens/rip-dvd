@@ -16,6 +16,10 @@ For every operator change:
 5. Add browser coverage only for behavior that depends on browser interaction.
 6. Run `pnpm check`, `pnpm test:browser`, and the installed-executable smoke.
 
+For the planned replacement of archive-centric Catalog Review, see the
+[Cataloging and Archive Review contracts](../plans/cataloging-and-archive-review-contracts.md).
+Update the inventory and coverage references as the replacement adapters land.
+
 The repository test suite checks that every operator API route and every
 top-level CLI command remains represented here. That catches additions, but it
 does not prove a row is honest. Reviewers must follow the cited behavior test
