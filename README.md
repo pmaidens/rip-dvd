@@ -394,6 +394,14 @@ isolated Compose project and runs real-process checks for JSON help, missing
 keys, malformed input, background submission and status, and independence from
 the web service.
 
+### Pre-push checks
+
+`pnpm install` automatically installs the pre-push hook in Git checkouts when
+it installs development dependencies. Migrate any existing custom pre-push
+hook to Lefthook before installing. The hook runs `pnpm check` and
+`python3 -B -m unittest discover -s tests`. Git blocks the push if either check
+fails. Run `pnpm exec lefthook run pre-push` to run both checks without pushing.
+
 ### HTTP browser compatibility
 
 The dashboard supports ordinary HTTP origins. Browser code must use
