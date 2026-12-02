@@ -1,0 +1,79 @@
+.toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-block-size: 2.75rem;
+  cursor: pointer;
+}
+
+.input {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 3rem;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.track {
+  display: flex;
+  flex: 0 0 3rem;
+  align-items: center;
+  block-size: 1.75rem;
+  padding-inline: 0.1875rem;
+  border: 1px solid #718780;
+  border-radius: 999px;
+  background: #1a302a;
+}
+
+.track::before {
+  content: "";
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  border-radius: 50%;
+  background: #f0f5ef;
+}
+
+.input:checked + .track {
+  justify-content: flex-end;
+  border-color: #77ba9f;
+  background: #2f755e;
+}
+
+.input:focus-visible + .track {
+  outline: 3px solid #d2a14b;
+  outline-offset: 3px;
+}
+
+.toggle:has(.input:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (forced-colors: active) {
+  .track {
+    forced-color-adjust: none;
+    border-color: ButtonText;
+    background: ButtonFace;
+  }
+
+  .track::before {
+    background: ButtonText;
+  }
+
+  .input:checked + .track {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  .input:checked + .track::before {
+    background: HighlightText;
+  }
+
+  .input:focus-visible + .track {
+    outline-color: Highlight;
+  }
+}

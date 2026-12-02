@@ -36,24 +36,34 @@ test("opens Settings from primary navigation with addressable configuration sect
   await expect(page.getByRole("heading", { name: "Encoding Profiles", level: 2 })).toBeVisible();
 });
 
-test("changes automatic archiving in Settings and keeps the saved value after reload", async ({ page }) => {
+test("changes automatic archiving with the Settings toggle and keeps the saved value after reload", async ({ page }, testInfo) => {
   await page.goto("/settings");
-  await page.getByRole("navigation", { name: "Settings sections" })
-    .getByRole("link", { name: "Archiving", exact: true }).click();
+  const archivingLink = page.getByRole("navigation", { name: "Settings sections" })
+    .getByRole("link", { name: "Archiving", exact: true });
+  await archivingLink.click();
   await expect(page).toHaveURL("/settings#archiving");
   const section = page.getByRole("region", { name: "Archiving", exact: true });
-  const automatic = section.getByRole("checkbox", { name: "Automatically archive inserted DVDs" });
+  const automatic = section.getByRole("switch", { name: "Automatically archive inserted DVDs" });
+  await expect(automatic).toHaveAccessibleDescription(/After Disc Inspection/);
   await expect(automatic).toBeEnabled();
   await expect(automatic).not.toBeChecked();
-  await automatic.check();
+  await section.getByText("Automatically archive inserted DVDs", { exact: true }).click();
   await expect(section.getByRole("status")).toHaveText("Automatic archiving enabled.");
   await page.reload();
+  await expect(automatic).toBeEnabled();
   await expect(automatic).toBeChecked();
-  await automatic.uncheck();
+  await section.screenshot({ path: testInfo.outputPath("automatic-archiving-enabled.png") });
+
+  await archivingLink.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(automatic).toBeFocused();
+  await page.keyboard.press("Space");
   await expect(section.getByRole("status")).toHaveText("Automatic archiving disabled.");
   await page.reload();
   await expect(automatic).toBeEnabled();
   await expect(automatic).not.toBeChecked();
+  await section.screenshot({ path: testInfo.outputPath("automatic-archiving-disabled.png") });
 });
 
 test("shows the current archiving setting after retrying a saved change whose response was lost", async ({ page }) => {
@@ -90,7 +100,7 @@ test("shows the current archiving setting after retrying a saved change whose re
     expect(await setElsewhere(true)).toBe(200);
     await page.goto("/settings#archiving");
     const section = page.getByRole("region", { name: "Archiving", exact: true });
-    const automatic = section.getByRole("checkbox", { name: "Automatically archive inserted DVDs" });
+    const automatic = section.getByRole("switch", { name: "Automatically archive inserted DVDs" });
     await expect(automatic).toBeChecked();
     await automatic.click();
     await expect(section.getByRole("alert")).toContainText("could not be confirmed");

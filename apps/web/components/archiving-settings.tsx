@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { createMutationKey } from "../lib/mutation-key";
+import { Toggle } from "./toggle";
 
 async function readSavedValue(response: Response): Promise<boolean> {
   if (!response.ok) throw new Error("Archiving settings request failed.");
@@ -62,16 +63,13 @@ export function ArchivingSettings() {
 
   return <section id="archiving" aria-labelledby="archiving-heading">
     <h2 id="archiving-heading">Archiving</h2>
-    <label>
-      <input
-        type="checkbox"
-        checked={(pendingValue ?? enabled) === true}
-        disabled={enabled === null || pendingValue !== null}
-        aria-describedby="automatic-archiving-description"
-        onChange={(event) => void save(event.currentTarget.checked)}
-      />
-      {" "}Automatically archive inserted DVDs
-    </label>
+    <Toggle
+      label="Automatically archive inserted DVDs"
+      checked={(pendingValue ?? enabled) === true}
+      disabled={enabled === null || pendingValue !== null}
+      aria-describedby="automatic-archiving-description"
+      onCheckedChange={(checked) => void save(checked)}
+    />
     <p id="automatic-archiving-description">
       After Disc Inspection, the Archive Worker queues eligible DVDs from enabled drives.
       Turning this off only affects future automatic requests.
