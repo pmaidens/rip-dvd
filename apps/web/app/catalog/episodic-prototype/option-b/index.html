@@ -1,0 +1,739 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <title>Option B · TV Cataloging prototype</title>
+  <style>
+    :root { color-scheme: dark; --base: #0a1412; --panel: #121f1b; --surface: #172722; --line: #30443c; --text: #f2f3ec; --muted: #a6b9ae; --gold: #e7bb70; --green: #a1dcbd; --red: #ffada0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--base); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+    button, input, select { font: inherit; }
+    button, select, input { min-width: 0; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: var(--surface); }
+    button, select { min-height: 36px; padding: .45rem .7rem; }
+    input { min-height: 36px; padding: .45rem .65rem; width: 100%; }
+    button { cursor: pointer; font-weight: 650; }
+    button:hover:not(:disabled) { border-color: var(--gold); }
+    button:disabled { opacity: .46; cursor: default; }
+    :focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+    h1, h2, h3, p, ul, ol { margin: 0; }
+    h1 { font: 500 clamp(2rem, 4vw, 3.1rem)/1.08 Georgia, serif; letter-spacing: -.035em; }
+    h2 { font-size: 1.05rem; line-height: 1.3; }
+    h3 { font-size: .9rem; }
+    small, .muted { color: var(--muted); }
+    small { display: block; font-size: .78rem; }
+    summary { cursor: pointer; color: var(--muted); width: fit-content; }
+    .top { border-bottom: 1px solid var(--line); background: var(--panel); }
+    .top-inner, main { width: min(100%, 94rem); margin: auto; padding-inline: clamp(1rem, 3vw, 2rem); }
+    .top-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem; min-height: 64px; padding-block: .6rem; }
+    .brand { font-weight: 750; letter-spacing: .025em; }
+    .brand span { color: var(--muted); font-weight: 500; margin-left: .9rem; letter-spacing: 0; }
+    .review-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+    .review-controls label { color: var(--muted); font-size: .75rem; }
+    main { padding-block: clamp(1rem, 3vw, 2rem) 3rem; }
+    .identity { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+    .identity-title { display: flex; align-items: center; gap: .9rem; min-width: 0; }
+    .identity-title > div { min-width: 0; overflow-wrap: anywhere; }
+    .identity-title p { margin-top: .2rem; }
+    .disc { flex: none; width: 52px; aspect-ratio: 1; border: 1px solid #746548; border-radius: 50%; background: radial-gradient(circle, var(--base) 0 11%, #d7b879 12% 16%, transparent 17%), conic-gradient(from 15deg, #324b3d, #817046, #334e42, #4e6257, #324b3d); }
+    .actions, .record-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
+    .record-bar { margin: 1rem 0; padding: .72rem .85rem; justify-content: space-between; }
+    .panel, .record-bar, .notice, .workspace-footer { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    .notice { padding: .7rem .9rem; margin-bottom: .9rem; }
+    .notice strong, .notice p { display: block; }
+    .notice p { color: var(--muted); font-size: .83rem; }
+    .notice[data-kind="problem"] { border-color: #80584d; }
+    .notice[data-kind="info"] { border-color: #67563a; }
+    .chip { display: inline-block; width: fit-content; max-width: 100%; border: 1px solid #425952; border-radius: 999px; color: var(--muted); padding: .18rem .5rem; font-size: .69rem; font-weight: 680; }
+    .chip.good { color: var(--green); border-color: #53846b; background: #1a3328; }
+    .chip.warm { color: var(--gold); border-color: #745c39; background: #32291d; }
+    .chip.problem { color: var(--red); border-color: #835951; }
+    .workspace { display: grid; grid-template-columns: minmax(150px, .53fr) minmax(295px, 1.22fr) minmax(298px, 1.24fr); gap: .8rem; align-items: start; }
+    .panel { min-width: 0; }
+    .panel-header { padding: .85rem .9rem .72rem; border-bottom: 1px solid var(--line); }
+    .panel-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .35rem; }
+    .panel-header p { color: var(--muted); margin-top: .2rem; font-size: .8rem; }
+    .panel-body { padding: .72rem .82rem; }
+    .library .panel-body { display: grid; gap: .35rem; }
+    .library .show-title { font-weight: 700; padding: .1rem .25rem; overflow-wrap: anywhere; }
+    .season-button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: .4rem; padding: .5rem .55rem; text-align: left; border-color: transparent; background: transparent; }
+    .season-button[aria-current="true"] { border-color: #8d744d; background: #302a1d; color: var(--gold); }
+    .season-button small { flex: none; }
+    .primary { background: var(--gold); color: #17160f; border-color: var(--gold); }
+    .primary:hover:not(:disabled) { background: #f1c782; }
+    .quiet { background: transparent; }
+    .full { width: 100%; }
+    .inline-help { color: var(--muted); font-size: .76rem; padding: .45rem 0; }
+    .title-list, .episode-list { list-style: none; padding: 0; display: grid; gap: .42rem; }
+    .title-card { border: 1px solid var(--line); border-radius: 7px; padding: .55rem .65rem; background: var(--surface); min-width: 0; }
+    .title-card h3 { margin-bottom: .2rem; }
+    .title-meta { float: right; font-weight: 500; color: var(--muted); }
+    .destination { display: flex; align-items: baseline; gap: .4rem .55rem; flex-wrap: wrap; margin-top: .15rem; overflow-wrap: anywhere; }
+    .destination strong { font-weight: 700; }
+    .title-card button { margin-top: .35rem; min-height: 30px; font-size: .75rem; }
+    .title-card details { margin-top: .25rem; font-size: .75rem; }
+    .title-card details p { color: var(--muted); margin-top: .25rem; }
+    .transparent-section { margin-top: .55rem; font-size: .8rem; }
+    .transparent-section .title-list { margin-top: .45rem; }
+    .roster-info { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; }
+    .coverage { height: 4px; overflow: hidden; border-radius: 999px; background: #2b3e35; margin-bottom: .65rem; }
+    .coverage span { display: block; height: 100%; background: var(--green); }
+    .episode-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .55rem; min-height: 43px; border: 1px solid var(--line); border-radius: 7px; padding: .34rem .5rem; }
+    .episode-row[data-state="proposed"], .episode-row[data-state="this"] { background: #1b3027; }
+    .episode-row[data-state="missing"] { border-style: dashed; }
+    .episode-row strong { display: block; overflow-wrap: anywhere; font-size: .84rem; }
+    .code { font: 650 .73rem ui-monospace, monospace; color: var(--green); white-space: nowrap; }
+    .episode-row button { min-height: 30px; padding: .28rem .42rem; font-size: .73rem; }
+    .workspace-footer { margin-top: .8rem; padding: .75rem .9rem; display: flex; gap: .65rem; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+    .workspace-footer strong { display: block; }
+    .walkthrough { margin-top: 1rem; font-size: .83rem; }
+    .walkthrough ol { padding-left: 1.3rem; margin: .5rem 0 .75rem; }
+    .walkthrough li { margin-bottom: .25rem; color: var(--muted); }
+    .movie { max-width: 57rem; }
+    .movie .panel-body { display: grid; gap: .6rem; }
+    dialog { border: 1px solid #597068; background: var(--panel); color: var(--text); border-radius: 12px; padding: 1.15rem; width: min(34rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); }
+    dialog::backdrop { background: #050a09c9; }
+    dialog form { display: grid; gap: .8rem; }
+    dialog h2 { font-size: 1.22rem; }
+    dialog label { display: grid; gap: .23rem; }
+    dialog label.checkbox { display: flex; align-items: center; gap: .5rem; }
+    dialog input[type="checkbox"] { width: auto; min-height: 0; }
+    dialog .actions { justify-content: flex-end; }
+    .dialog-error { color: var(--red); }
+    @media (max-width: 900px) {
+      .workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); }
+      .library { grid-column: 1 / -1; }
+      .library .panel-body { display: flex; flex-wrap: wrap; align-items: center; }
+      .library .panel-body > *, .library .season-button { width: auto; }
+    }
+    @media (max-width: 600px) {
+      .workspace { grid-template-columns: minmax(0, 1fr); }
+      .identity .actions { width: 100%; }
+      .disc { width: 42px; }
+      .workspace-footer .actions { width: 100%; }
+      .workspace-footer .primary { flex: 1; }
+      .record-bar { align-items: flex-start; }
+      .review-controls select { max-width: 11.5rem; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <div class="brand">rip-dvd <span>Cataloging</span></div>
+      <div class="review-controls">
+        <label for="scenario">Option B prototype</label>
+        <select id="scenario"></select>
+        <button id="reset" class="quiet" type="button">Reset example</button>
+      </div>
+    </div>
+  </header>
+  <main id="app"></main>
+  <dialog id="editor" aria-labelledby="dialog-title"></dialog>
+  <script>
+    // Synthetic fixtures and transitions.
+    const defaultShow = "Lantern Harbour";
+    const names = {
+      1: ["The Ferry", "Low Water", "The Weather Station", "North of the Jetty", "Found in the Sand", "The Lantern Keeper", "The Long Crossing", "Safe Harbour"],
+      2: ["The First Bell", "Signal Flags", "The Empty Slip", "A Wind from Home"],
+      3: ["Fog on the Point", "The Morning Tide", "Unknown Caller"],
+    };
+    const title = (number, duration, season, episode, clue) => ({ number, duration, season, episode, clue });
+    const shortTitle = { number: 4, duration: "00:18", menu: true, clue: "18-second loop with menu navigation and no episode runtime." };
+    const lateTitles = [
+      title(1, "44:10", 1, 6, "TMDB DVD order identifies this as S01E06. The runtime matches within one minute."),
+      title(2, "43:48", 1, 8, "The DVD episode group places S01E08 second on this disc."),
+      title(3, "44:04", 1, 7, "The DVD episode group places S01E07 third on this disc."),
+      shortTitle,
+    ];
+    const scenarios = {
+      "late-disc": { label: "Later disc with a gap", disc: "Disc 3", season: 1, archive: "copying", titles: lateTitles,
+        steps: ["Look for the overlap on S01E06 and the gap at S01E04–E05.", "Open Why this match? on a title, then use Confirm & complete.", "Use the simulated archive controls to save the archive after Cataloging. Open Review archive."] },
+      "two-seasons": { label: "Disc spanning two Seasons", disc: "Season sampler", season: 1, archive: "saved", titles: [
+        title(1, "43:51", 1, 7, "The package episode list places this title in Season 1."),
+        title(2, "44:03", 1, 8, "The package episode list places this title in Season 1."),
+        title(3, "43:41", 2, 1, "The package lists the Season 2 premiere as the third title."),
+        shortTitle,
+      ], steps: ["Accept the Season 1 suggestions. Leave DVD title 3 unresolved.", "Choose Save & map another season and select Season 2.", "Confirm & complete. Expand the earlier Season's mappings to check they were retained."] },
+      "correction": { label: "Correct an identification", disc: "Disc with prior mappings", season: 1, archive: "saved", titles: lateTitles, completed: true,
+        steps: ["Open Edit identification, then change the Season to Season 2.", "Review the prior mappings. The completed revision remains current while you edit.", "Choose a verified Episode with Change mapping or keep the prior Episode where it still fits."] },
+      "new-season": { label: "New Season of a known Show", disc: "Season 3 · Disc 1", season: 3, archive: "none", titles: [
+        title(1, "43:10", 3, 1, "Disc label says Season 3, Disc 1. Episode runtime agrees."),
+        title(2, "44:21", 3, 2, "Disc label and the Season 3 roster agree on this early-disc placement."),
+      ], steps: ["Accept the proposed TMDB Season 3 roster.", "Review and complete the two proposed mappings before an archive exists."] },
+      "new-show": { label: "Unidentified new Show", disc: "New Show · Disc 1", season: 1, archive: "none", unidentified: true, titles: [
+        title(1, "47:52", 1, 1, "Printed package identifies this as the first episode."),
+        title(2, "46:10", 1, 2, "Printed package identifies this as the second episode."),
+      ], steps: ["Choose Identify disc. Select Signal House or enter a local Show.", "For Signal House, accept the proposed TMDB roster. For a local Show, add an Episode manually.", "Confirm the mappings you can verify."] },
+      "ambiguous": { label: "Ambiguous match", disc: "Unlabeled disc", season: 1, archive: "none", titles: [
+        title(1, "44:01", 1, 4, "Two runtime matches and no verified disc order. Confirm the Episode yourself."),
+        title(2, "44:18", 1, 5, "Two runtime matches and no verified disc order. Confirm the Episode yourself."),
+      ], ambiguous: true, steps: ["Inspect the uncertain titles. Completion stays unavailable.", "Use Choose episode on a title. Selecting the same Episode for both titles shows a conflict."] },
+      "offline": { label: "Metadata unavailable", disc: "Season 3 · Disc 2", season: 3, archive: "none", offline: true, titles: [
+        title(1, "43:10", 3, 4, "Missing provider evidence. Verify the Episode using the packaging."),
+      ], steps: ["Add a local Episode with a verified number.", "If you don't know its name, explicitly accept a numbered placeholder.", "Choose the Episode for the title, then complete Cataloging."] },
+      "movie": { label: "Existing Movie path", disc: "Feature DVD", archive: "saved", movie: true, titles: [
+        { number: 1, duration: "1:48:06", feature: true },
+        { number: 2, duration: "12:50", extra: true },
+      ], steps: ["Use the structured Main feature and Extras sections.", "Open Review archive independently from the Movie's mappings."] },
+    };
+
+    const pad = number => String(number).padStart(2, "0");
+    const seasonCode = (season, number) => `S${pad(season)}E${pad(number)}`;
+    const rosterKey = (show, season) => `${show}:${season}`;
+    const menuSuggestion = { kind: "dismissed", rationale: "Short menu loop", automatic: true };
+    const archiveLabels = { none: "No archive yet", copying: "Archiving · 57%", saved: "Archive saved", failed: "Archiving failed" };
+
+    function roster(show, season) {
+      const episodes = show === defaultShow ? names[season] : show === "Signal House" && season === 1 ? ["Pilot Light", "The Signal", "The Other Station"] : null;
+      if (!episodes) return null;
+      return episodes.map((name, index) => ({
+        id: `${rosterKey(show, season)}:${index + 1}`, show, season, number: index + 1, name,
+        otherDiscs: show === defaultShow && season === 1 && [0, 1, 2, 5].includes(index) ? [index === 5 ? "Disc 4" : "Disc 1"] : [],
+      }));
+    }
+
+    function model(scenario) {
+      const fixture = scenarios[scenario];
+      const show = fixture.unidentified ? "" : fixture.movie ? "The Tern Signal" : defaultShow;
+      const rosters = { [rosterKey(defaultShow, 1)]: roster(defaultShow, 1), [rosterKey(defaultShow, 2)]: roster(defaultShow, 2) };
+      const draft = fixture.completed ? Object.fromEntries(lateTitles.map(item => [
+        item.number, item.menu ? menuSuggestion : { kind: "episode", episodeId: `${rosterKey(defaultShow, item.season)}:${item.episode}` },
+      ])) : {};
+      return {
+        scenario, show, kind: fixture.movie ? "movie" : "tv", identifiedSeason: fixture.season || null, season: fixture.season || null,
+        rosters, draft, savedDraft: draft, completed: fixture.completed ? draft : null, revision: fixture.completed ? 1 : 0,
+        editing: !fixture.completed, release: null, archive: fixture.archive, presence: "same", saveError: false, failNext: false,
+        metadataLoading: false, feedback: null,
+      };
+    }
+
+    const fixtureFor = state => scenarios[state.scenario];
+    const activeRoster = state => state.rosters[rosterKey(state.show, state.season)] || [];
+    const findEpisode = (state, id) => Object.values(state.rosters).flat().find(episode => episode.id === id);
+    const isResolved = disposition => disposition && disposition.kind !== "review";
+    const openTitles = state => fixtureFor(state).titles.filter(item => !isResolved(state.draft[item.number]));
+
+    function proposal(state, item) {
+      if (item.menu) return menuSuggestion;
+      if (fixtureFor(state).ambiguous || fixtureFor(state).offline || state.metadataLoading) return null;
+      if (state.kind === "movie") {
+        if (item.feature) return { kind: "feature", rationale: "Main feature · longest feature-length title" };
+        return item.extra ? { kind: "extra", name: "Behind the scenes" } : null;
+      }
+      if (state.show !== (fixtureFor(state).unidentified ? "Signal House" : defaultShow) || state.season !== item.season) return null;
+      const episode = activeRoster(state).find(entry => entry.id === `${rosterKey(state.show, item.season)}:${item.episode}`);
+      if (!episode || Object.values(state.draft).some(value => value.kind === "episode" && value.episodeId === episode.id)) return null;
+      return { kind: "episode", episodeId: episode.id };
+    }
+
+    function suggestions(state) {
+      return openTitles(state).flatMap(item => {
+        if (state.draft[item.number]) return [];
+        const proposed = proposal(state, item);
+        return proposed ? [[item.number, proposed]] : [];
+      });
+    }
+
+    function canComplete(state) {
+      return Boolean(state.show) && state.editing && openTitles(state).length === suggestions(state).length;
+    }
+
+    function transition(state, action) {
+      const update = changes => ({ ...state, feedback: null, ...changes });
+      const info = (heading, message) => ({ heading, message });
+      switch (action.type) {
+        case "identify": {
+          const changed = state.show !== action.show || state.kind !== action.kind || state.identifiedSeason !== action.season;
+          const draft = changed ? Object.fromEntries(Object.entries(state.draft).map(([number, value]) => {
+            if (value.kind === "review" || value.kind === "dismissed") return [number, value];
+            const episode = value.kind === "episode" ? findEpisode(state, value.episodeId) : null;
+            const stillFits = episode && action.kind === "tv" && episode.show === action.show && (action.season === null || episode.season === action.season);
+            return [number, stillFits ? value : { kind: "review", previous: value }];
+          })) : state.draft;
+          return update({ show: action.show, kind: action.kind, identifiedSeason: action.season, season: action.season, draft,
+            editing: state.editing || changed,
+            feedback: changed && Object.values(draft).some(value => value.kind === "review") ?
+              info("Review title mappings", "Earlier mappings are still visible. Confirm the Episode for each affected title.") : null });
+        }
+        case "switch": return update({ season: action.season });
+        case "roster": return update({ rosters: { ...state.rosters, [rosterKey(state.show, state.season)]: action.episodes },
+          feedback: info("Season Roster accepted", "The Episode numbers are now local. Roster entries without a disc mapping remain visible.") });
+        case "episode": {
+          const list = activeRoster(state);
+          if (list.some(entry => entry.number === action.episode.number && entry.id !== action.episode.id)) return state;
+          const entries = [...list.filter(entry => entry.id !== action.episode.id), action.episode].sort((a, b) => a.number - b.number);
+          return update({ rosters: { ...state.rosters, [rosterKey(state.show, state.season)]: entries } });
+        }
+        case "disposition": return update({ draft: { ...state.draft, [action.number]: action.value }, saveError: false });
+        case "reconsider": return update({ draft: { ...state.draft, [action.number]: { kind: "review", previous: action.previous } } });
+        case "accept": return update({ draft: { ...state.draft, ...Object.fromEntries(suggestions(state)) }, saveError: false });
+        case "save":
+          if (state.failNext) return update({ failNext: false, saveError: true });
+          return update({ savedDraft: state.draft, saveError: false, season: action.season ?? state.season,
+            feedback: info("Draft saved", action.season ? "Earlier mappings are retained. Continue with unresolved titles." : "Draft saved on this Disc Record.") });
+        case "complete": {
+          if (!canComplete(state)) return state;
+          if (state.failNext) return update({ failNext: false, saveError: true });
+          const draft = { ...state.draft, ...Object.fromEntries(suggestions(state)) };
+          return update({ draft, savedDraft: draft, completed: draft, revision: state.revision + 1, saveError: false, editing: false,
+            feedback: info("Disc Catalog complete", state.archive === "saved" ? "Archive Review is available for the saved source." : "You can review the archive separately once it is saved.") });
+        }
+        case "reopen": return update({ editing: true, draft: state.completed });
+        case "release": return update({ release: action.release,
+          feedback: info("Release membership saved", "Your title mappings are still in this draft.") });
+        case "archive": return update({ archive: action.archive });
+        case "presence": return update({ presence: action.presence });
+        case "fail": return update({ failNext: true, feedback: info("Next save will fail", "Try saving a draft or completing Cataloging to check recovery.") });
+        case "loading": return update({ metadataLoading: !state.metadataLoading });
+        default: return state;
+      }
+    }
+
+    // Rendering and event wiring.
+    const app = document.querySelector("#app");
+    const picker = document.querySelector("#scenario");
+    const editor = document.querySelector("#editor");
+    const requested = new URLSearchParams(location.search).get("scenario");
+    const initialScenario = Object.hasOwn(scenarios, requested) ? requested : "late-disc";
+    let state = model(initialScenario);
+    let editorAction;
+    let focusAfterDialog;
+
+    const html = value => String(value ?? "").replace(/[&<>"']/g, character => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[character]));
+    const button = (label, action, style = "quiet", id = "", disabled = false) =>
+      `<button type="button" class="${style}" data-action="${html(action)}"${id ? ` data-id="${html(id)}"` : ""}${disabled ? " disabled" : ""}>${html(label)}</button>`;
+    const badge = (text, style = "") => `<span class="chip ${style}">${html(text)}</span>`;
+    const option = (value, label, selected = false) => `<option value="${html(value)}"${selected ? " selected" : ""}>${html(label)}</option>`;
+    const seasonLabel = number => number === 0 ? "Specials" : `Season ${number}`;
+    const numberField = (label, name, value, min) => `<label>${label}<input name="${name}" type="number" min="${min}" max="999" value="${html(value)}" required></label>`;
+    const nameField = (label, name, value, required = true) => `<label>${label}<input name="${name}" value="${html(value)}" maxlength="85"${required ? " required" : ""}></label>`;
+    const renderNotice = (heading, message, kind = "info") =>
+      `<aside class="notice" data-kind="${kind}" role="status"><strong>${html(heading)}</strong><p>${html(message)}</p></aside>`;
+
+    function dispositionLabel(value) {
+      if (!value) return "Unresolved";
+      if (value.kind === "episode") {
+        const episode = findEpisode(state, value.episodeId);
+        return episode ? `${seasonCode(episode.season, episode.number)} · ${episode.name}` : "Episode needs review";
+      }
+      if (value.kind === "dismissed") return value.rationale;
+      if (value.kind === "feature") return state.show;
+      if (value.kind === "extra") return value.name;
+      return dispositionLabel(value.previous);
+    }
+
+    function renderIdentity() {
+      const fixture = fixtureFor(state);
+      const releaseLabel = state.release ? `Release: ${state.release.label}` : "Add Release";
+      const recordState = state.completed
+        ? state.editing ? `Revision ${state.revision} current · correction draft` : `Complete · revision ${state.revision}`
+        : state.savedDraft === state.draft && Object.keys(state.draft).length ? "Draft saved" : state.show ? "In Cataloging" : "Identification needed";
+      const archivingStyle = state.archive === "saved" ? "good" : state.archive === "failed" ? "problem" : "warm";
+      return `
+        <section class="identity" aria-label="Disc Record">
+          <div class="identity-title"><span class="disc" aria-hidden="true"></span><div>
+            <h1>${html(state.show || "Unidentified disc")}</h1>
+            <p class="muted">${html(fixture.disc)} · ${state.show ? state.kind === "movie" ? "Movie" : "TV Show" : "Identify the disc to begin"}</p>
+          </div></div>
+          <div class="actions">${button(state.show ? "Edit identification" : "Identify disc", "identify", state.show ? "quiet" : "primary")}
+            ${button("Return to intake", "intake")}
+          </div>
+        </section>
+        <div class="record-bar"><div class="actions">${badge(recordState, state.completed && !state.editing ? "good" : "")}
+          ${state.show ? button(releaseLabel, "release") : ""}${state.release ? `<small>${html([state.release.number && `Printed disc ${state.release.number}`, state.release.role].filter(Boolean).join(" · "))}</small>` : ""}
+        </div><div class="actions">${badge(archiveLabels[state.archive], archivingStyle)}${state.archive === "saved" ? button("Review archive", "archive") : ""}</div></div>
+        ${state.presence !== "same" ? renderNotice(
+          state.presence === "replaced" ? "Another disc is in the drive" : "This disc has been removed",
+          `You are still editing the original Disc Record for ${fixture.disc}. Saved changes will stay with that record.`,
+        ) : ""}
+        ${state.saveError ? renderNotice("Save failed. Your draft is still here.", "Try the same action again to retry.", "problem") : ""}
+        ${state.feedback ? renderNotice(state.feedback.heading, state.feedback.message) : ""}
+      `;
+    }
+
+    function renderLibrary() {
+      const seasons = [...new Set([
+        ...Object.values(state.rosters).filter(list => list[0]?.show === state.show).map(list => list[0].season),
+        ...(state.season === null ? [] : [state.season]),
+      ])].sort((a, b) => a - b);
+      return `<aside class="panel library"><div class="panel-header"><h2>TV library</h2></div>
+        <div class="panel-body">
+          <div class="show-title">${html(state.show)}</div>
+          ${seasons.map(season => `<button type="button" class="season-button" data-action="season" data-id="${season}" aria-current="${state.season === season}"${state.editing ? "" : " disabled"}><span>${seasonLabel(season)}</span><small>${state.rosters[rosterKey(state.show, season)]?.length ?? "New"}</small></button>`).join("")}
+          ${state.editing ? button("Choose another Season", "season-dialog") : ""}
+        </div></aside>`;
+    }
+
+    function renderTitle(item) {
+      const saved = state.draft[item.number];
+      const proposed = saved ? null : proposal(state, item);
+      const value = saved || proposed;
+      const tag = saved
+        ? saved.kind === "review" ? badge("Needs review", "problem") : saved.kind === "dismissed" ? badge("Dismissed") : badge(state.editing ? "Mapped in draft" : "Mapped", "good")
+        : proposed ? badge(proposed.kind === "dismissed" ? "Proposed dismissal" : "Proposed", "warm") : badge("Unresolved", "problem");
+      const mappedEpisode = value?.kind === "episode" ? findEpisode(state, value.episodeId) : null;
+      const previous = value?.kind === "review" && value.previous ? `<small>Previously ${html(dispositionLabel(value.previous))}</small>` : "";
+      const explanation = value?.kind === "review" ? "Confirm the retained mapping or choose a different Episode."
+        : item.clue || "Use the inspected title evidence and the disc packaging to verify this mapping.";
+      const canShowClue = item.clue || value?.kind === "review";
+      return `<li class="title-card" data-title="${item.number}">
+        <h3>DVD title ${item.number}<span class="title-meta">${html(item.duration)}</span></h3>
+        <div class="destination">${tag}${value && value.kind !== "review" ? `<strong>${html(dispositionLabel(value))}</strong>` : ""}</div>
+        ${mappedEpisode?.otherDiscs.length ? `<small>Also on ${html(mappedEpisode.otherDiscs.join(", "))}. This disc can be another source.</small>` : ""}
+        ${previous}
+        ${canShowClue ? `<details><summary>${item.menu ? "Why dismiss this title?" : "Why this match?"}</summary><p>${html(explanation)}</p></details>` : ""}
+        ${state.editing ? value?.kind === "dismissed" ? button("Undo dismissal", "undo", "quiet", item.number)
+          : button(value?.kind === "episode" || value?.kind === "review" && value.previous ? "Change mapping" : "Choose episode", "map", "quiet", item.number) : ""}
+      </li>`;
+    }
+
+    function renderInbox() {
+      const all = fixtureFor(state).titles;
+      const otherSeason = all.filter(item => {
+        const value = state.draft[item.number];
+        return value?.kind === "episode" && findEpisode(state, value.episodeId)?.season !== state.season;
+      });
+      const menus = all.filter(item => state.draft[item.number]?.kind === "dismissed" || item.menu && !state.draft[item.number]);
+      const rows = all.filter(item => !otherSeason.includes(item) && !menus.includes(item));
+      const unresolved = openTitles(state).length;
+      const proposed = suggestions(state);
+      const needsReview = unresolved - proposed.length;
+      const episodeSuggestions = proposed.filter(([, value]) => value.kind === "episode").length;
+      const countLabel = episodeSuggestions ? `Accept ${episodeSuggestions} ${episodeSuggestions === 1 ? "suggestion" : "suggestions"}` : "Accept dismissal";
+      const inboxStatus = needsReview === 1 ? "1 title needs review" : needsReview ? `${needsReview} titles need review`
+        : proposed.length ? "Ready to confirm" : "All titles reviewed";
+      return `<section class="panel"><div class="panel-header"><div class="panel-title"><h2>Disc inbox</h2>${badge(inboxStatus, needsReview ? "warm" : "good")}</div>
+        <p>${all.length} inspected titles · ${state.season === null ? "Choose a Season" : seasonLabel(state.season)}</p></div>
+        <div class="panel-body">
+          ${state.editing && proposed.length ? `${button(countLabel, "accept", "full")}${proposed.some(([, value]) => value.automatic) ? '<p class="inline-help">Includes one proposed menu dismissal below.</p>' : '<div class="inline-help"></div>'}` : ""}
+          ${rows.length ? `<ul class="title-list">${rows.map(renderTitle).join("")}</ul>` : '<p class="muted">No titles to place in this Season.</p>'}
+          ${menus.length ? `<details class="transparent-section"><summary>${menus.length} ${menus.length === 1 ? "dismissed or proposed dismissal" : "dismissals"}</summary><ul class="title-list">${menus.map(renderTitle).join("")}</ul></details>` : ""}
+          ${otherSeason.length ? `<details class="transparent-section"><summary>${otherSeason.length} mappings from other Seasons</summary><ul class="title-list">${otherSeason.map(renderTitle).join("")}</ul></details>` : ""}
+        </div>
+      </section>`;
+    }
+
+    function renderEpisode(episode, proposed) {
+      const mapped = Object.entries(state.draft).find(([, value]) => value.kind === "episode" && value.episodeId === episode.id);
+      const suggestion = proposed.find(([, value]) => value.kind === "episode" && value.episodeId === episode.id);
+      const alternate = episode.otherDiscs.length;
+      const uncertain = fixtureFor(state).ambiguous && fixtureFor(state).titles.some(item =>
+        item.episode === episode.number && item.season === episode.season && !isResolved(state.draft[item.number]));
+      let coverage = "Missing";
+      let rowState = "missing";
+      if (mapped || suggestion) {
+        rowState = mapped ? "this" : "proposed";
+        coverage = mapped ? `This disc · title ${mapped[0]}${state.editing ? " (draft)" : ""}` : `Proposed · title ${suggestion[0]}`;
+      } else if (alternate) {
+        rowState = "other";
+        coverage = `On ${episode.otherDiscs.join(", ")}`;
+      } else if (uncertain) {
+        rowState = "uncertain";
+        coverage = "Uncertain placement";
+      }
+      if (alternate && (mapped || suggestion)) coverage += ` · Also on ${episode.otherDiscs.join(", ")}`;
+      if (episode.placeholder) coverage += " · Name unverified";
+      return `<li class="episode-row" data-state="${rowState}">
+        <span class="code">${seasonCode(episode.season, episode.number)}</span><div><strong>${html(episode.name)}</strong><small>${html(coverage)}</small></div>
+        <button type="button" class="quiet" data-action="episode" data-id="${html(episode.id)}" aria-label="Edit Episode details for ${seasonCode(episode.season, episode.number)}">Edit</button>
+      </li>`;
+    }
+
+    function renderRoster() {
+      const episodes = activeRoster(state);
+      const imported = state.rosters[rosterKey(state.show, state.season)];
+      const provider = state.metadataLoading || fixtureFor(state).offline ? null : roster(state.show, state.season);
+      const existingCoverage = episodes.filter(episode => episode.otherDiscs.length ||
+        Object.values(state.completed || {}).some(value => value.kind === "episode" && value.episodeId === episode.id)).length;
+      const proposed = suggestions(state);
+      const providerLabel = state.metadataLoading ? "Loading metadata…" : fixtureFor(state).offline ? "TMDB unavailable"
+        : imported ? episodes.some(episode => episode.manual) ? "Local numbers · includes overrides" : "Local numbers · TMDB"
+        : provider ? "TMDB roster available" : "Manual roster";
+      return `<section class="panel"><div class="panel-header"><div class="panel-title"><h2>${state.season === null ? "Season Roster" : seasonLabel(state.season)}</h2>
+        ${badge(providerLabel)} </div><p>${episodes.length ? "Season Roster · approved local numbering" : "Season Roster"}</p></div>
+        <div class="panel-body">
+          ${episodes.length ? `<div class="roster-info"><strong>${existingCoverage} of ${episodes.length} have a cataloged source</strong>
+            ${state.editing ? button("Add Episode", "episode") : ""}</div>
+            <div class="coverage" aria-hidden="true"><span style="width:${existingCoverage / episodes.length * 100}%"></span></div>
+            <ul class="episode-list">${episodes.map(episode => renderEpisode(episode, proposed)).join("")}</ul>`
+            : state.season === null ? '<p class="muted">Select a Season to see its Episodes.</p>'
+            : state.metadataLoading ? '<p class="muted" role="status">Looking up Episode names and numbers.</p>'
+            : `<p class="muted">${provider ? `TMDB found ${provider.length} Episodes. Confirm the roster once to use these local numbers.` : "No Episodes have been added. A verified Episode can be added manually."}</p>
+              ${provider ? `<ol class="inline-help" style="padding-left:1.35rem">${provider.map(episode => `<li>${seasonCode(episode.season, episode.number)} · ${html(episode.name)}</li>`).join("")}</ol>` : ""}
+              <div class="actions" style="margin-top:.5rem">${provider ? button("Accept TMDB roster", "roster", "primary") : ""}${button("Add Episode manually", "episode")}</div>`}
+        </div>
+      </section>`;
+    }
+
+    function renderMovie() {
+      const rows = fixtureFor(state).titles.map(item => {
+        const saved = state.draft[item.number];
+        const value = saved || proposal(state, item);
+        return `<article class="title-card">
+          <h3>${item.feature ? "Main feature" : "Extras"} <span class="title-meta">DVD title ${item.number} · ${html(item.duration)}</span></h3>
+          <div class="destination">${badge(saved ? saved.kind === "dismissed" ? "Dismissed" : "Mapped" : value ? "Proposed" : "Unresolved", saved ? "good" : "warm")}
+          <strong>${html(dispositionLabel(value))}</strong></div>
+          ${item.feature ? "<small>Whole title · longest feature-length title</small>" : "<small>Named DVD extra</small>"}
+          ${state.editing ? button("Review selection", "movie-selection", "quiet", item.number) : ""}
+        </article>`;
+      });
+      return `<section class="panel movie"><div class="panel-header"><h2>Movie Cataloging</h2><p>Review the feature and any named extras.</p></div><div class="panel-body">${rows.join("")}</div></section>`;
+    }
+
+    function renderFooter() {
+      const unresolved = openTitles(state).length;
+      const proposed = suggestions(state).length;
+      const summary = !state.editing ? `Revision ${state.revision} complete`
+        : unresolved === 0 ? "All titles reviewed"
+        : unresolved === proposed ? `${proposed} ${proposed === 1 ? "suggestion" : "suggestions"} ready`
+        : `${unresolved - proposed} of ${fixtureFor(state).titles.length} titles need review`;
+      const help = !state.editing ? "Cataloging is complete on this Disc Record."
+        : unresolved === proposed ? proposed ? "Confirm the visible suggestions to complete the Disc Catalog." : "Ready to complete the Disc Catalog."
+        : `${unresolved - proposed} ${unresolved - proposed === 1 ? "title needs" : "titles need"} an Episode or an explicit dismissal.`;
+      return `<footer class="workspace-footer"><div><strong>${html(summary)}</strong><small>${html(help)}</small></div><div class="actions">
+        ${state.editing
+          ? `${button("Save draft", "save")}${state.kind === "tv" && unresolved > proposed ? button("Save & map another Season", "next") : ""}
+            ${button(proposed ? "Confirm & complete" : "Complete Cataloging", "complete", "primary", "", !canComplete(state))}`
+          : button("Open correction draft", "reopen")}
+      </div></footer>`;
+    }
+
+    function renderWalkthrough(fixture) {
+      return `<details class="walkthrough" id="walkthrough"><summary>Walkthrough & simulated events</summary>
+        <p class="inline-help">Try placing whole DVD titles against the Season Roster. The disc, metadata, saves, and archive events are simulated.</p>
+        <ol>${fixture.steps.map(step => `<li>${html(step)}</li>`).join("")}</ol>
+        <div class="actions">
+          ${button("Start archiving", "simulate-archive", "quiet", "copying", state.archive === "copying")}
+          ${button("Save archive", "simulate-archive", "quiet", "saved", state.archive === "saved")}
+          ${button("Archive fails", "simulate-archive", "quiet", "failed", state.archive === "failed")}
+          ${button("Remove disc", "simulate-presence", "quiet", "removed", state.presence === "removed")}
+          ${button("Replace disc", "simulate-presence", "quiet", "replaced", state.presence === "replaced")}
+          ${button("Reinsert original", "simulate-presence", "quiet", "same", state.presence === "same")}
+          ${button("Fail next save", "simulate-fail", "quiet", "", state.failNext)}
+          ${state.kind === "tv" ? button(state.metadataLoading ? "Finish metadata lookup" : "Load metadata", "simulate-loading") : ""}
+        </div>
+      </details>`;
+    }
+
+    function render() {
+      const showWalkthrough = app.querySelector("#walkthrough")?.open;
+      app.innerHTML = renderIdentity() + (state.show ? (state.kind === "movie" ? renderMovie() :
+        `<div class="workspace">${renderLibrary()}${renderInbox()}${renderRoster()}</div>`) + renderFooter()
+        : '<section class="panel"><div class="panel-body"><h2>No identified Show or Movie</h2><p class="muted">Open Identify disc to choose a known title or enter a new local title.</p></div></section>')
+        + renderWalkthrough(fixtureFor(state));
+      app.querySelector("#walkthrough").open = showWalkthrough || false;
+    }
+
+    function setScenario(scenario, updateUrl = true) {
+      state = model(scenario);
+      picker.value = scenario;
+      if (updateUrl && location.protocol !== "file:") {
+        const url = new URL(location.href);
+        url.searchParams.set("scenario", scenario);
+        history.replaceState(null, "", url);
+      }
+      render();
+    }
+
+    const dialogBody = (heading, copy, content = "") =>
+      `<h2 id="dialog-title">${html(heading)}</h2><p class="muted">${html(copy)}</p>${content}`;
+
+    function showDialog(action, source, heading, copy, content, submitLabel = "Save") {
+      editorAction = action;
+      focusAfterDialog = { action: source.dataset.action, id: source.dataset.id };
+      editor.innerHTML = `<form>${dialogBody(heading, copy, content)}
+        ${submitLabel ? `<details class="transparent-section"><summary>Simulate a disc change</summary>
+          <div class="actions"><button type="button" data-editor-presence="removed">Remove disc</button><button type="button" data-editor-presence="replaced">Replace disc</button></div>
+          <p data-editor-status class="muted" role="status"></p></details>` : ""}
+        <p class="dialog-error" role="alert" hidden></p>
+        <div class="actions"><button class="quiet" type="button" data-close>${submitLabel ? "Cancel" : "Close"}</button>
+        ${submitLabel ? `<button class="primary" type="submit">${html(submitLabel)}</button>` : ""}</div></form>`;
+      editor.showModal();
+    }
+
+    function openDialog(action, source) {
+      const fixture = fixtureFor(state);
+      const id = source.dataset.id;
+      if (action === "identify") {
+        const choices = [...new Set([defaultShow, "Signal House", "The Tern Signal", ...(state.show ? [state.show] : [])])];
+        showDialog({ type: action }, source, "Disc Identification", `Editing the original Disc Record for ${fixture.disc}. Changing the Show or Season keeps prior title mappings visible for review.`,
+          `<label>Known title<select name="known">${option("", "Choose a match")}${choices.map(name => option(name, name, state.show === name)).join("")}</select></label>
+          ${nameField("Or enter a local title", "local", "", false)}
+          <label>Content type<select name="kind">${option("tv", "TV Show", state.kind === "tv")}${option("movie", "Movie", state.kind === "movie")}</select></label>
+          <label>Known Season (optional)<input name="season" type="number" min="0" max="999" value="${html(state.identifiedSeason)}"></label>`, "Save identification");
+      } else if (action === "season-dialog" || action === "next") {
+        const next = action === "next";
+        showDialog({ type: next ? "save" : "switch" }, source, next ? "Save & map another Season" : "Choose a Season",
+          "Earlier title mappings stay with this Disc Record. The next Season shows its own roster and the unresolved titles.",
+          numberField("Season number (0 for Specials)", "season", state.season === null ? 1 : next ? state.season + 1 : state.season, 0), next ? "Save & switch" : "Open Season");
+      } else if (action === "release") {
+        const release = state.release;
+        showDialog({ type: action }, source, "Release membership", `Save membership for ${fixture.disc} independently of title mappings.`,
+          `<label>Existing Release<select name="existing">${option("", "Choose a package")}${["Complete Series Box Set", "Collector’s Edition"].map(label => option(label, label, release?.label === label)).join("")}</select></label>
+          ${nameField("Or enter a package label", "label", release && !["Complete Series Box Set", "Collector’s Edition"].includes(release.label) ? release.label : "", false)}
+          ${nameField("Printed disc number (optional)", "number", release?.number, false)}
+          ${nameField("Disc role (optional)", "role", release?.role, false)}`, "Save membership");
+      } else if (action === "episode") {
+        const episode = id ? findEpisode(state, id) : null;
+        const nextNumber = activeRoster(state).length ? Math.max(...activeRoster(state).map(entry => entry.number)) + 1 : "";
+        showDialog({ type: action, episode }, source, episode ? "Edit Episode details" : "Add local Episode",
+          episode ? "These details apply to every disc linked to this Episode. Published files stay where they are."
+            : "Enter a verified Episode number. If its name is unknown, you can explicitly accept a numbered placeholder.",
+          numberField("Episode number", "number", episode?.number ?? nextNumber, 1) +
+            nameField("Episode name", "name", episode?.placeholder ? "" : episode?.name, false) +
+            `<label class="checkbox"><input name="placeholder" type="checkbox"${episode?.placeholder ? " checked" : ""}> Accept a numbered placeholder if the name is blank</label>`,
+          "Save Episode");
+      } else if (action === "map") {
+        const item = fixture.titles.find(title => title.number === Number(id));
+        const previous = state.draft[id] || proposal(state, item);
+        showDialog({ type: "disposition", number: id, previous }, source, `Map DVD title ${id}`,
+          `Choose a verified Episode from ${state.season === null ? "the active Season" : seasonLabel(state.season)}, or record another disposition.`,
+          `<label>Title disposition<select name="mapping">${option("", "Leave unresolved")}
+            ${activeRoster(state).map(episode => option(episode.id, `${seasonCode(episode.season, episode.number)} · ${episode.name}`, previous?.episodeId === episode.id)).join("")}
+            ${option("extra", "Named extra", previous?.kind === "extra")}${option("dismissed", "Dismiss this title", previous?.kind === "dismissed")}</select></label>
+            ${nameField("Name for extra or reason for dismissal", "note", previous?.name || previous?.rationale || "", false)}`, "Save disposition");
+      } else if (action === "movie-selection") {
+        const item = fixture.titles.find(title => title.number === Number(id));
+        const value = state.draft[id] || proposal(state, item);
+        showDialog({ type: action, number: id }, source, `Review DVD title ${id}`, "Choose the feature, a named extra, or a dismissal.",
+          `<label>Title disposition<select name="mapping">${option("feature", "Main feature", value?.kind === "feature")}
+            ${option("extra", "Named extra", value?.kind === "extra")}${option("dismissed", "Dismiss this title", value?.kind === "dismissed")}</select></label>
+            ${nameField("Extra name or dismissal reason", "note", value?.name || "", false)}`, "Save selection");
+      } else if (action === "archive") {
+        showDialog(null, source, "Archive Review", `Reviewing the saved source for ${fixture.disc}.`,
+          `<p>${state.completed ? "The completed Disc Catalog is available. The saved source still needs its own playback compatibility and eligibility checks."
+            : "The saved source is available for review. Encoding still needs completed Cataloging and an eligible saved source."}</p>`, "");
+      } else if (action === "intake") {
+        const current = state.presence === "replaced" ? "The drive now shows a different disc: Winter Crossing." :
+          state.presence === "removed" ? "The drive is empty." : `The drive shows ${fixture.disc}.`;
+        showDialog(null, source, "Disc intake", current,
+          `<p>Resume work on the original Disc Record for ${html(fixture.disc)}.</p>
+            <button type="button" class="primary" data-close>${state.completed && !state.editing ? "View Disc Catalog" : "Resume Cataloging"}</button>`, "");
+      }
+    }
+
+    function findButton(action, id) {
+      return [...app.querySelectorAll("button[data-action]")].find(control => control.dataset.action === action && control.dataset.id === id);
+    }
+
+    function send(action, origin) {
+      state = transition(state, action);
+      render();
+      if (!origin) return;
+      const replacement = findButton(origin.action, origin.id);
+      if (replacement && !replacement.disabled) replacement.focus();
+      else if (origin.action === "accept" || origin.action === "complete") {
+        const status = app.querySelector(".workspace-footer strong");
+        status?.setAttribute("tabindex", "-1");
+        status?.focus();
+      }
+    }
+
+    picker.innerHTML = Object.entries(scenarios).map(([key, fixture]) => option(key, fixture.label)).join("");
+    picker.addEventListener("change", () => setScenario(picker.value));
+    document.querySelector("#reset").addEventListener("click", () => setScenario(state.scenario));
+    editor.addEventListener("click", event => {
+      if (event.target.closest("[data-close]")) editor.close();
+      const control = event.target.closest("[data-editor-presence]");
+      if (control) {
+        send({ type: "presence", presence: control.dataset.editorPresence });
+        editor.querySelector("[data-editor-status]").textContent = "You can still save to the original Disc Record.";
+      }
+    });
+    editor.addEventListener("close", () => {
+      if (focusAfterDialog) findButton(focusAfterDialog.action, focusAfterDialog.id)?.focus();
+      focusAfterDialog = null;
+    });
+    editor.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!editorAction) return;
+      const data = new FormData(event.target);
+      const read = key => String(data.get(key) || "").trim();
+      const error = message => {
+        const target = editor.querySelector(".dialog-error");
+        target.textContent = message;
+        target.hidden = false;
+      };
+      const action = { ...editorAction };
+      switch (action.type) {
+        case "identify":
+          action.show = read("local") || read("known");
+          action.kind = read("kind");
+          action.season = action.kind === "tv" && read("season") ? Number(read("season")) : null;
+          if (!action.show) return error("Choose a known title or enter a local title.");
+          break;
+        case "save":
+        case "switch":
+          action.season = Number(read("season"));
+          if (action.type === "save" && action.season === state.season) return error("Choose a different Season to continue.");
+          break;
+        case "release":
+          action.release = { label: read("label") || read("existing"), number: read("number"), role: read("role") };
+          if (!action.release.label) return error("Choose or enter a package label.");
+          break;
+        case "episode": {
+          const number = Number(read("number"));
+          const name = read("name");
+          const placeholder = !name && data.has("placeholder");
+          if (!name && !placeholder) return error("Enter the Episode name or explicitly accept a numbered placeholder.");
+          if (activeRoster(state).some(episode => episode.id !== action.episode?.id && episode.number === number)) {
+            return error(`${seasonCode(state.season, number)} already belongs to another Episode.`);
+          }
+          action.episode = { show: state.show, season: state.season, otherDiscs: [], ...action.episode,
+            id: action.episode?.id ?? `${rosterKey(state.show, state.season)}:local-${number}-${activeRoster(state).length}`,
+            number, name: name || `Episode ${number}`, manual: true, placeholder };
+          break;
+        }
+        case "movie-selection":
+        case "disposition": {
+          const choice = read("mapping");
+          const note = read("note");
+          if (["extra", "dismissed"].includes(choice) && !note) return error("Enter a name or a reason for this disposition.");
+          if (choice === "extra") action.value = { kind: "extra", name: note };
+          else if (choice === "dismissed") action.value = { kind: "dismissed", rationale: note };
+          else if (choice === "feature") {
+            if (Object.entries(state.draft).some(([number, value]) => Number(number) !== Number(action.number) && value.kind === "feature")) return error("This Movie already has a main feature selection.");
+            action.value = { kind: "feature" };
+          } else if (choice) {
+            if (Object.entries(state.draft).some(([number, value]) => Number(number) !== Number(action.number) && value.kind === "episode" && value.episodeId === choice)) {
+              return error("Another title on this disc already maps to that Episode. Review the two titles before continuing.");
+            }
+            action.value = { kind: "episode", episodeId: choice };
+          } else action.value = { kind: "review", previous: action.previous?.kind === "review" ? action.previous.previous : action.previous };
+          action.type = "disposition";
+          break;
+        }
+      }
+      editor.close();
+      send(action);
+    });
+
+    app.addEventListener("click", event => {
+      const source = event.target.closest("button[data-action]");
+      if (!source || source.disabled) return;
+      const { action, id } = source.dataset;
+      const origin = { action, id };
+      if (["identify", "season-dialog", "next", "release", "episode", "map", "movie-selection", "archive", "intake"].includes(action)) {
+        openDialog(action, source);
+      } else if (action === "season") {
+        send({ type: "switch", season: Number(id) }, origin);
+      } else if (action === "roster") {
+        send({ type: "roster", episodes: roster(state.show, state.season) }, origin);
+      } else if (action === "undo") {
+        send({ type: "reconsider", number: id, previous: state.draft[id] || menuSuggestion }, origin);
+      } else if (action === "simulate-archive") {
+        send({ type: "archive", archive: id }, origin);
+      } else if (action === "simulate-presence") {
+        send({ type: "presence", presence: id }, origin);
+      } else {
+        send({ type: action.replace("simulate-", "") }, origin);
+      }
+    });
+    setScenario(initialScenario, false);
+  </script>
+</body>
+</html>
