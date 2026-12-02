@@ -959,6 +959,10 @@ trusted Origin/Host mutation policy as the other dashboard actions and is
 exposed at `POST /api/filesystem-verification`; its path-free inventory is read
 from `GET /api/filesystem-verification`.
 
+The [replacement Cataloging and Archive Review specification](docs/plans/cataloging-and-archive-review-contracts.md)
+describes planned contracts. The operator instructions below describe the
+current archive-centric Catalog Review.
+
 The Catalog page defaults to a paged **Needs review** queue; creating the first
 selection does not hide a partially cataloged multi-episode disc. Its bounded
 **Reviewed** view keeps completed archives reachable, searches disc labels and
