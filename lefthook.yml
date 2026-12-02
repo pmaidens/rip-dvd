@@ -9,7 +9,7 @@ pre-push:
     - name: workspace checks
       env:
         # The workspace runs several Vitest suites concurrently.
-        VITEST_MAX_WORKERS: "2"
+        VITEST_MAX_WORKERS: "1"
       # Media cleanup checks compare fixture paths against their physical paths.
       run: TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" pnpm check
       args: '# {files}'
