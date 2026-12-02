@@ -1,6 +1,8 @@
 packages:
   - apps/*
   - packages/*
+# Run postinstall even when dependencies are up to date.
+optimisticRepeatInstall: false
 overrides:
   # GHSA-6g55-p6wh-862q and GHSA-r28c-9q8g-f849 affect PostCSS releases before 8.5.18.
   postcss: 8.5.23
@@ -8,6 +10,8 @@ overrides:
   sharp: 0.35.0
 allowBuilds:
   esbuild: true
+  # The project postinstall installs Git hooks.
+  lefthook: false
   sharp: true
 minimumReleaseAgeExclude:
   - '@next/env@16.2.11'

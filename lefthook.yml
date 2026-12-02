@@ -1,0 +1,18 @@
+# The project postinstall installs missing hooks and preserves existing hooks.
+no_auto_install: true
+
+pre-push:
+  parallel: true
+  # These commands check the whole workspace even when Lefthook finds no push diff.
+  files: git ls-files -- package.json
+  jobs:
+    - name: workspace checks
+      env:
+        # The workspace runs several Vitest suites concurrently.
+        VITEST_MAX_WORKERS: "1"
+      # Media cleanup checks compare fixture paths against their physical paths.
+      run: TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" pnpm check
+      args: '# {files}'
+    - name: Python tests
+      run: python3 -B -m unittest discover -s tests
+      args: '# {files}'
