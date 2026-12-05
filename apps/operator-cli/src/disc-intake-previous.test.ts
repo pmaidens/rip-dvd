@@ -1,6 +1,7 @@
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { DiscIntakeOverview } from "@rip-dvd/application";
-import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
+import { createCleanReadArchiveIntegrityEvidence, DVD_RECOVERY_EVIDENCE_FORMAT } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 import { expect, it, vi } from "vitest";
 
@@ -156,6 +157,53 @@ it("shows one terminal Last outcome while empty and clears it at insertion or di
     expect(inserted.drives[0]).not.toHaveProperty("lastOutcome");
   } finally {
     vi.useRealTimers();
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("retains a failed inspection on an unavailable drive even when capacity was never measured", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const devicePath = "/dev/synthetic-unmeasured-drive";
+    const drive = access.catalog.upsertOpticalDrive({ devicePath, isEnabled: true, isPresent: true });
+    const { claim, inspection } = access.discInspections.beginOrResume({
+      opticalDriveId: drive.id, mediaGeneration: "synthetic-unmeasured", mediaCapacityBytes: null,
+    });
+    access.discInspections.record(claim!, { type: "fail", reasonCode: "drive_not_ready" });
+    access.catalog.upsertOpticalDrive({ devicePath, isEnabled: false, isPresent: false });
+    expect(await fixture.run(["disc-intake", "previous"])).toMatchObject({
+      exitCode: 0, result: { totalCount: 1, items: [{
+        reason: { code: "inspection_failed" }, target: { kind: "disc-inspections", id: inspection.id },
+      }] },
+    });
+    expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({
+      exitCode: 0, result: { previousDiscs: { totalCount: 1 }, counts: { active: 0, saved: 0, needAttention: 1 } },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("reports the admission gate when an absent pending request uses historical DVD Recovery evidence", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  const sqlite = new DatabaseSync(fixture.databasePath);
+  try {
+    const { drive, disc } = inspectSyntheticDvd(access, { driveName: "previous-closed-admission" });
+    const request = access.archiveRequests.create({ detectedDiscId: disc.id });
+    sqlite.prepare("UPDATE archive_requests SET evidence_format = ? WHERE id = ?").run(DVD_RECOVERY_EVIDENCE_FORMAT, request.id);
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    expect(await fixture.run(["disc-intake", "previous"])).toMatchObject({ exitCode: 0, result: {
+      items: [{ reason: { code: "archive_admission_closed" }, target: { kind: "archive-requests", id: request.id } }],
+    } });
+    expect(await fixture.run(["inspect", "archive-requests", request.id, "--view", "summary"])).toMatchObject({
+      exitCode: 0, result: { item: { waiting: { code: "dvd_recovery_evidence_admission_closed" } } },
+    });
+  } finally {
+    sqlite.close();
     access.close();
     fixture.dispose();
   }

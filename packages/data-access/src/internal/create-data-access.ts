@@ -15720,6 +15720,7 @@ export function createDataAccessInternal(
             access.catalog.listOpticalDrives(options),
           listOpticalDriveEmptyObservations: () =>
             access.catalog.listOpticalDriveEmptyObservations(),
+          listDetectedDiscVolumeLabels: (ids) => access.catalog.listDetectedDiscVolumeLabels(ids),
           findLastDiscIntakeOutcomes: (id) => access.catalog.findLastDiscIntakeOutcomes(id),
           findOriginalDiscArchiveIdForDetectedDisc: (id) =>
             access.catalog.findOriginalDiscArchiveIdForDetectedDisc(id),
@@ -16155,6 +16156,18 @@ export function createDataAccessInternal(
           .where(condition)
           .orderBy(asc(opticalDrives.devicePath))
           .all();
+      },
+
+      listDetectedDiscVolumeLabels(ids) {
+        const labels = new Map<DetectedDiscId, string | null>();
+        const uniqueIds = [...new Set(ids)];
+        for (let offset = 0; offset < uniqueIds.length; offset += RELATED_ACTIVITY_ROOT_LIMIT) {
+          const batch = uniqueIds.slice(offset, offset + RELATED_ACTIVITY_ROOT_LIMIT);
+          const rows = database.select({ id: detectedDiscs.id, label: detectedDiscs.volumeLabel })
+            .from(detectedDiscs).where(inArray(detectedDiscs.id, batch)).all();
+          for (const { id, label } of rows) labels.set(id, label);
+        }
+        return labels;
       },
 
       findLastDiscIntakeOutcomes(id) {

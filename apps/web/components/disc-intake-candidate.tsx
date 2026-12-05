@@ -206,7 +206,13 @@ export function DiscIntakeCandidate() {
         setOverview(snapshot);
         if (snapshot.counts) setCounts(snapshot.counts);
       },
-      onStatus: setObservationStatus,
+      onStatus(status) {
+        const focused = document.activeElement;
+        if (status !== "current" && focused instanceof HTMLElement && focused.dataset.intakeFocus?.startsWith("outcome:")) {
+          (selectedHeading.current ?? intakeHeading.current)?.focus();
+        }
+        setObservationStatus(status);
+      },
     });
     return () => {
       watcher.current?.dispose();

@@ -2206,6 +2206,7 @@ export interface CatalogAccess {
     historicalLimit?: number;
   }): OpticalDrive[];
   listOpticalDriveEmptyObservations(): ReadonlyMap<OpticalDriveId, Date>;
+  listDetectedDiscVolumeLabels(ids: readonly DetectedDiscId[]): ReadonlyMap<DetectedDiscId, string | null>;
   findLastDiscIntakeOutcomes(id: OpticalDriveId): {
     inspection: {
       id: DiscInspectionId;
@@ -3132,6 +3133,7 @@ export type SnapshotCatalogAccess = Pick<
   CatalogAccess,
   | "listOpticalDrives"
   | "listOpticalDriveEmptyObservations"
+  | "listDetectedDiscVolumeLabels"
   | "findLastDiscIntakeOutcomes"
   | "findOriginalDiscArchiveIdForDetectedDisc"
   | "listDetectedDiscs"

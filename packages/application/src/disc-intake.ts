@@ -10,7 +10,6 @@ import {
   type CatalogReviewOutcome,
   type ConsistentReadAccess,
   type DataAccess,
-  type DetectedDisc,
   type DiscInspection,
   type DvdArchiveEvidenceHeader,
   type OriginalDiscArchiveId,
@@ -93,7 +92,6 @@ function readArchive(
   id: OriginalDiscArchiveId,
   observedAt: Date,
   currentInspections: ReadonlyMap<string, DiscInspection>,
-  detectedDisc: (id: DetectedDisc["id"]) => DetectedDisc | undefined,
 ) {
   const unavailable: Unavailable[] = [];
   const archive = access.catalog.listOriginalDiscArchives({ ids: [id] })[0];
@@ -206,7 +204,7 @@ function readArchive(
   }
   return {
     headerToVerify, verificationExecuting, originalDiscArchive, archiveRecovery, present,
-    label: usableObservedLabel(detectedDisc(archive.detectedDiscId)?.volumeLabel),
+    detectedDiscId: archive.detectedDiscId,
     changedAt: Math.max(
       archive.archivedAt.getTime(),
       recoveryChangedAt?.getTime() ?? 0,
@@ -262,13 +260,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
   const saved = new Set<string>();
   const needAttention = new Set<string>();
   const retained: RetainedWork[] = [];
-  const detectedDiscs = new Map<DetectedDisc["id"], DetectedDisc | undefined>();
   let countsAvailable = true;
-
-  function detectedDisc(id: DetectedDisc["id"]) {
-    if (!detectedDiscs.has(id)) detectedDiscs.set(id, access.catalog.listDetectedDiscs(undefined, { ids: [id] })[0]);
-    return detectedDiscs.get(id);
-  }
 
   function retain(target: DiscIntakeDetailTarget, conditions: Condition[], changedAt: number, label: string | null) {
     const { status, attention } = intakePresentation(conditions, null);
@@ -288,7 +280,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
   }
 
   function savedArchive(id: OriginalDiscArchiveId) {
-    if (!savedArchives.has(id)) savedArchives.set(id, readArchive(access, id, observedAt, byInsertion, detectedDisc));
+    if (!savedArchives.has(id)) savedArchives.set(id, readArchive(access, id, observedAt, byInsertion));
     return savedArchives.get(id) ?? null;
   }
 
@@ -311,14 +303,16 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
     const latestJob = represented || request.status === "running"
       ? access.archiveJobs.listLatestForRequests([request.id])[0] ?? null : null;
     const waiting = request.status === "pending"
-      ? represented ? access.archiveRequests.waitingStatus(request.id) : { code: "matching_disc_required" as const }
+      ? (represented || request.evidenceFormat !== null)
+        ? access.archiveRequests.waitingStatus(request.id)
+        : { code: "matching_disc_required" as const }
       : null;
     return { latestJob, waiting, conditions: requestConditions(request, latestJob, waiting, observedAt) };
   }
 
   function readInsertedDisc(inspection: DiscInspection) {
     const disc = inspection.detectedDiscId === null ? undefined :
-      detectedDisc(inspection.detectedDiscId);
+      access.catalog.listDetectedDiscs(undefined, { ids: [inspection.detectedDiscId] })[0];
     const unavailable: Unavailable[] = [];
     const request = disc === undefined ? null : readRelated(unavailable, "archive_request", () =>
       access.archiveRequests.findRelevantForDetectedDisc(disc.id, { includeArchivedDiscContinuation: true }));
@@ -421,7 +415,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
     if (current && inspection) {
       const target = { kind: "disc-inspections", id: inspection.id } as const;
       addMembership(target, [current]);
-      if ((!enabled || disconnected) && !awaitingInsertion(inspection)) {
+      if ((!enabled || disconnected) && (current.attention || !awaitingInsertion(inspection))) {
         retain(target, [current], (inspection.manualRetryRequestedAt ?? inspection.completedAt ?? inspection.phaseStartedAt).getTime(),
           usableObservedLabel(inspection.volumeLabel));
       }
@@ -439,12 +433,18 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
 
   // Outstanding absent work comes from the same transaction as the drive
   // associations, with no recency window or dependence on a displayed page.
-  for (const request of access.archiveRequests.list(["pending", "running", "needs_attention", "cancellation_requested"])) {
-    if (requests.has(request.id)) continue;
+  const absentRequests = access.archiveRequests.list(["pending", "running", "needs_attention", "cancellation_requested"])
+    .filter(({ id }) => !requests.has(id));
+  const volumeLabels = access.catalog.listDetectedDiscVolumeLabels([
+    ...absentRequests.map(({ detectedDiscId }) => detectedDiscId),
+    ...[...savedArchives].flatMap(([id, archive]) =>
+      archive && !associatedArchives.has(id) ? [archive.detectedDiscId] : []),
+  ]);
+  for (const request of absentRequests) {
     const target = { kind: "archive-requests", id: request.id } as const;
     const { conditions } = readRequest(request, false);
     addMembership(target, conditions);
-    retain(target, conditions, request.updatedAt.getTime(), usableObservedLabel(detectedDisc(request.detectedDiscId)?.volumeLabel));
+    retain(target, conditions, request.updatedAt.getTime(), usableObservedLabel(volumeLabels.get(request.detectedDiscId)));
   }
 
   return {
@@ -463,7 +463,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
           const conditions = observation.conditions.filter((condition) => condition !== intakeConditions.saved);
           if (archive.reconciliationPending) conditions.push(intakeConditions.reconciling);
           retain(target, conditions.length ? conditions : [intakeConditions.recoveryUnfinished],
-            archive.changedAt, archive.label);
+            archive.changedAt, usableObservedLabel(volumeLabels.get(archive.detectedDiscId)));
         }
       }
       const previous = orderPreviousDiscs(retained);

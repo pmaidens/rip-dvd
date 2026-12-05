@@ -175,7 +175,9 @@ export function DiscInspectionDetails({ id }: { id: string }) {
                         </p>}
                         <time dateTime={attempt.startedAt}>{new Date(attempt.startedAt).toLocaleString()}</time>
                         {attempt.hasReport ? (
-                          <Link href={inspectionHref(id, { driveId, attemptId: attempt.id, triggeringAttemptId })} scroll={false}
+                          <Link href={inspectionHref(id, {
+                            driveId, attemptId: attempt.id, triggeringAttemptId, focus, previousCursor,
+                          })} scroll={false}
                             aria-current={attemptId === attempt.id ? "true" : undefined}>
                             View report for attempt {attempt.attemptNumber}
                           </Link>
