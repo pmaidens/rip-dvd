@@ -49,13 +49,14 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   const verificationInputs = { archiveRecoveryId: recoveryId, discInspectionId: firstInspection, checkpointRevision: 1, checkpointDigest: digest };
   let status: "queued" | "running" | "completed" | null = null;
   let revision = 1;
-  let stale = false;
+  let currentness: "current" | "stale" | "unavailable" = "current";
   let recorded = false;
   const evidence = () => ({
     ...verificationInputs,
     id: `synthetic-verification-${revision}`,
     status,
-    current: !stale,
+    current: currentness === "current",
+    currentness,
     outcome: status === "completed" ? revision === 1 ? "mismatch" : "inconclusive" : null,
     checkpointRevision: revision,
     discInspectionId: `synthetic-recovery-insertion-${revision}`,
@@ -100,7 +101,7 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
       await route.fulfill({ status: 201, json: { confirmation } });
       return;
     }
-    const available = status === "completed" && !stale && !recorded;
+    const available = status === "completed" && currentness === "current" && !recorded;
     await route.fulfill({ json: {
       archiveRecovery: { attemptOrdinal: revision },
       confirmation: recorded ? confirmation : null,
@@ -135,7 +136,7 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   await acknowledge.check();
   await expect(submit).toBeEnabled();
 
-  stale = true;
+  currentness = "stale";
   await expect(dialog).toContainText("The evidence or availability changed.", { timeout: 8_000 });
   await expect(submit).toBeDisabled();
   await expect(acknowledge).not.toBeChecked();
@@ -144,7 +145,10 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   await expect(open).toBeFocused();
   await expect(verification).toContainText("Stale verification");
 
-  stale = false;
+  currentness = "unavailable";
+  await expect(verification).toContainText("Could not validate the current checkpoint");
+  await expect(verification).not.toContainText("Stale verification");
+  currentness = "current";
   revision = 2;
   await open.click();
   await expect(dialog).toContainText("Recovery attempt 2 · Checkpoint revision 2");
@@ -172,6 +176,7 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   const latest = { ...original, id: "synthetic-later-reconciliation", status: "running", phase: "rolling_back", outcome: null, evidence: null };
   let record: object | null = null;
   let submitted: string | null = null;
+  let rateLimited = false;
   await page.route(`${apiUrl}/reconciliation`, async (route) => {
     if (route.request().method() === "POST") {
       if (submitted === null) {
@@ -182,6 +187,11 @@ test("replays a lost reconciliation request after reload and shows its recorded 
         return;
       }
       expect(route.request().postData()).toBe(submitted);
+      if (!rateLimited) {
+        rateLimited = true;
+        await route.fulfill({ status: 429, body: "Synthetic intermediary rate limit" });
+        return;
+      }
       await route.fulfill({ status: 201, json: { reconciliation: original } });
       return;
     }
@@ -203,7 +213,11 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   await page.reload();
   await expect(reconciliation).toContainText("Running · Rolling back the interrupted update");
   await expect(reconcile).toBeDisabled();
-  await page.getByRole("button", { name: "Replay original request" }).click();
+  const replay = page.getByRole("button", { name: "Replay original request" });
+  await replay.click();
+  await expect(page.getByText("Outcome not yet confirmed", { exact: false })).toBeVisible();
+  await expect(reconcile).toBeDisabled();
+  await replay.click();
   await expect(reconciliation).toContainText("Checkpoint rolled forward");
   await expect(reconciliation).toContainText("Result of the original request");
   await reconciliation.getByText("Reconciliation evidence", { exact: true }).last().click();

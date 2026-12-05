@@ -115,13 +115,13 @@ async function inspectDvdDiscConfirmation(
       code: "DISC_VERIFICATION_REQUIRED",
       message: "A completed mismatch or inconclusive verification is required.",
     });
-  } else if (
+  } else if (verification.currentness !== "unavailable" && (
     !verification.current ||
     verification.status !== "completed" ||
     verification.outcome === null ||
     verification.outcome === "match" ||
     verification.workerExecutionId === null
-  ) {
+  )) {
     blockingReasons.push({
       code: verification.outcome === "match"
         ? "DISC_CONFIRMATION_NOT_REQUIRED"

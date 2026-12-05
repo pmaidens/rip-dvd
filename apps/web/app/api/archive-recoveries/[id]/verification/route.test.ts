@@ -148,6 +148,41 @@ it("keeps web inspection and replayed submission equal to the JSON CLI", async (
   }
 });
 
+it("distinguishes a blocked checkpoint read from a stale verification", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  fixtures.push(fixture);
+  const seeded = await seedDvdDiscVerificationFixture(fixture);
+  const access = fixture.openAccess();
+  try {
+    const submitted = await fixture.run([
+      "archive-recovery", "verify-disc", seeded.recoveryId,
+      "--key", "00000000-0000-4000-8000-000000000578",
+      "--disc-inspection-id", seeded.inspection.id,
+      "--checkpoint-revision", "1", "--checkpoint-digest", seeded.manifest.manifestDigest,
+    ]);
+    expect(submitted.exitCode).toBe(0);
+    const reconciliation = await fixture.run([
+      "archive-recovery", "reconcile", seeded.recoveryId, "--key", "00000000-0000-4000-8000-000000000579",
+    ]);
+    expect(reconciliation.exitCode).toBe(0);
+    const unavailable = await fixture.run(["archive-recovery", "inspect-verification", seeded.recoveryId]);
+    const unavailableWeb = await createDvdDiscVerificationInspectionRoute(seeded.recoveryId, () => access);
+    expect(await unavailableWeb.json()).toEqual(unavailable.result);
+    expect(unavailable.result).toMatchObject({
+      verification: { current: false, currentness: "unavailable" },
+      checkpoint: null,
+    });
+
+    access.discInspections.clearCurrent({ opticalDriveId: seeded.inspection.opticalDriveId });
+    const stale = await fixture.run(["archive-recovery", "inspect-verification", seeded.recoveryId]);
+    const staleWeb = await createDvdDiscVerificationInspectionRoute(seeded.recoveryId, () => access);
+    expect(await staleWeb.json()).toEqual(stale.result);
+    expect(stale.result).toMatchObject({ verification: { current: false, currentness: "stale" } });
+  } finally {
+    access.close();
+  }
+});
+
 it("withholds write authority after the Recovery attempt rotates", async () => {
   const fixture = createOperatorWorkflowFixture();
   fixtures.push(fixture);

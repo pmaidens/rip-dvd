@@ -66,6 +66,7 @@
 }
 
 .sourceSection h3 { font-size: 1.1rem; margin: 0 0 .65rem; }
+.sourceFacts dd:first-letter { text-transform: none; }
 
 .sourceDialog {
   width: min(36rem, calc(100% - 2rem));
@@ -80,6 +81,7 @@
 
 .sourceDialog::backdrop { background: rgb(0 0 0 / 70%); }
 .sourceDialog .controls { margin-block-end: 0; }
+.sourceDialog button:disabled { opacity: .55; cursor: default; }
 .acknowledgement { display: flex; align-items: baseline; gap: .6rem; margin-block-start: .75rem; }
 
 .panel pre {

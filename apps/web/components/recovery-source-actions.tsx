@@ -15,10 +15,13 @@ type VerificationRead = Awaited<ReturnType<Operations["inspectDvdDiscVerificatio
 type ConfirmationRead = Awaited<ReturnType<Operations["previewDvdDiscConfirmation"]>>;
 type ReconciliationRead = ReturnType<Operations["inspectDvdRecoveryReconciliation"]>;
 type ConfirmationInputs = NonNullable<ConfirmationRead["action"]["expectedInputs"]>;
+type Mutation = ReturnType<typeof useRecoverySourceSubmission>;
+type Operation = Parameters<Mutation["submit"]>[0];
 
 function Reasons({ reasons }: { reasons: readonly { code: string; message: string }[] }) {
   if (reasons.length === 0) return null;
-  return <ul>{reasons.map(({ code, message }) => <li key={code}>{message}</li>)}</ul>;
+  const messages = new Map(reasons.map(({ code, message }) => [code, message]));
+  return <ul>{Array.from(messages, ([code, message]) => <li key={code}>{message}</li>)}</ul>;
 }
 
 function current<T>(read: IntakeRead<T>) {
@@ -39,12 +42,12 @@ function VerificationResult({ verification, lastKnown }: { verification: Verific
   return <>
     <p className={styles.outcome} role="status">
       {lastKnown && "Last known · "}{words(verification.status)}{verification.outcome && ` · ${verification.outcome}`}
-      {!lastKnown && (verification.current ? " · Current insertion and checkpoint" : " · Stale verification")}
+      {!lastKnown && ` · ${verificationCurrentness[verification.currentness]}`}
     </p>
     <p>Checkpoint revision {verification.checkpointRevision} · <Link href={inspectionHref(verification.discInspectionId)}>Verified Disc Inspection</Link></p>
     <details className={styles.disclosure}>
       <summary>Verification evidence</summary>
-      <dl className={styles.facts}>
+      <dl className={`${styles.facts} ${styles.sourceFacts}`}>
         <div><dt>Verification ID</dt><dd>{verification.id}</dd></div>
         <div><dt>Recorded checkpoint digest</dt><dd>{verification.checkpointDigest}</dd></div>
       </dl>
@@ -56,6 +59,12 @@ function VerificationResult({ verification, lastKnown }: { verification: Verific
     </details>
   </>;
 }
+
+const verificationCurrentness = {
+  current: "Current insertion and checkpoint",
+  stale: "Stale verification",
+  unavailable: "Could not validate the current checkpoint",
+};
 
 function ConfirmationDialog({ inputs, attemptOrdinal, label, evidenceChanged, checking, onClose, onConfirm }: {
   inputs: ConfirmationInputs;
@@ -85,7 +94,7 @@ function ConfirmationDialog({ inputs, attemptOrdinal, label, evidenceChanged, ch
     <p id="confirm-source-warning">Continuing Recovery with this insertion could mix bytes from different discs in the saved archive. The automatic verification result will remain in the evidence.</p>
     <details className={styles.disclosure}>
       <summary>Reviewed identities</summary>
-      <dl className={styles.facts}>
+      <dl className={`${styles.facts} ${styles.sourceFacts}`}>
         <div><dt>Original Disc Archive</dt><dd>{inputs.originalDiscArchiveId}</dd></div>
         <div><dt>Archive Recovery attempt</dt><dd>{inputs.archiveRecoveryAttemptId}</dd></div>
         <div><dt>Disc Inspection</dt><dd>{inputs.discInspectionId}</dd></div>
@@ -137,7 +146,7 @@ function ReconciliationResult({ record }: { record: Reconciliation }) {
     </p>
     <details className={styles.disclosure}>
       <summary>Reconciliation evidence</summary>
-      <dl className={styles.facts}>
+      <dl className={`${styles.facts} ${styles.sourceFacts}`}>
         <div><dt>Reconciliation ID</dt><dd>{record.id}</dd></div>
         {evidence && <>
           <div><dt>Authoritative checkpoint revision</dt><dd>{evidence.authoritativeCheckpoint.revision}</dd></div>
@@ -149,6 +158,40 @@ function ReconciliationResult({ record }: { record: Reconciliation }) {
         </>}
       </dl>
     </details>
+  </>;
+}
+
+const operationLabel = {
+  verification: "DVD Disc Verification",
+  confirmation: "Operator Disc Confirmation",
+  reconciliation: "checkpoint reconciliation",
+};
+
+function OperationFeedback({ operation, mutation }: { operation: Operation; mutation: Mutation }) {
+  const feedback = useRef<HTMLDivElement>(null);
+  const result = mutation.result;
+  const pending = (result?.state === "sending" || result?.state === "uncertain") && result.submission.operation === operation;
+  const rejected = result?.state === "rejected" && result.operation === operation;
+  const receipt = result?.state === "recorded" && result.operation === operation ? result.receipt : null;
+  if (!pending && !rejected && !receipt) return null;
+
+  return <>
+    <div role="status" tabIndex={-1} ref={feedback}>
+      {pending && (result.state === "sending" ? <p>Submitting {operationLabel[operation]}…</p> :
+        <p>Outcome not yet confirmed for {operationLabel[operation]}. Replay the original request to recover its result.</p>)}
+      {rejected && <>
+        <p>{operationLabel[operation]} was not accepted. {operation === "confirmation" && "Review the current evidence before confirming again."}</p>
+        <ul>{result.messages.map((message) => <li key={message}>{message}</li>)}</ul>
+      </>}
+      {receipt && "verification" in receipt && <p>DVD Disc Verification accepted. Verification ID {receipt.verification.id}.</p>}
+      {receipt && "confirmation" in receipt && <p>Operator Disc Confirmation recorded. Confirmation ID {receipt.confirmation.id}.</p>}
+      {receipt && "reconciliation" in receipt && <p>Checkpoint reconciliation accepted. Reconciliation ID {receipt.reconciliation.id}.</p>}
+    </div>
+    {pending && <button type="button" aria-disabled={result.state === "sending"} onClick={() => {
+      if (result.state !== "uncertain") return;
+      feedback.current?.focus({ preventScroll: true });
+      mutation.replay();
+    }}>Replay original request</button>}
   </>;
 }
 
@@ -167,7 +210,6 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const verificationHeading = useRef<HTMLHeadingElement>(null);
   const confirmationHeading = useRef<HTMLHeadingElement>(null);
   const reconciliationHeading = useRef<HTMLHeadingElement>(null);
-  const feedback = useRef<HTMLDivElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
   const [review, setReview] = useState<{ inputs: ConfirmationInputs; attemptOrdinal: number } | null>(null);
   const [reviewChanged, setReviewChanged] = useState(false);
@@ -189,6 +231,9 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const receipt = result?.state === "recorded" ? result.receipt : null;
   const lastVerification = verification.value?.verification;
   const lastConfirmation = confirmation.value?.confirmation;
+  const confirmedVerification = confirmation.value?.verification;
+  const confirmationUnchecked = lastConfirmation?.expiredAt === null && confirmedVerification?.id === lastConfirmation.verificationId
+    ? confirmedVerification.currentness === "unavailable" : false;
   const lastReconciliation = reconciliation.value?.reconciliation;
   const replayedReconciliation = receipt && "reconciliation" in receipt &&
     lastReconciliation?.id !== receipt.reconciliation.id ? receipt.reconciliation : null;
@@ -198,24 +243,6 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   }, [staleReview]);
 
   return <>
-    <div role="status" tabIndex={-1} ref={feedback}>
-      {result?.state === "sending" && <p>Submitting {operationLabel[result.submission.operation]}…</p>}
-      {result?.state === "uncertain" && <p>Outcome not yet confirmed for {operationLabel[result.submission.operation]}. Replay the original request to recover its result.</p>}
-      {result?.state === "rejected" && <>
-        <p>{operationLabel[result.operation]} was not accepted. {result.operation === "confirmation" && "Review the current evidence before confirming again."}</p>
-        <ul>{result.messages.map((message) => <li key={message}>{message}</li>)}</ul>
-      </>}
-      {receipt && "verification" in receipt && <p>DVD Disc Verification accepted. Verification ID {receipt.verification.id}.</p>}
-      {receipt && "confirmation" in receipt && <p>Operator Disc Confirmation recorded. Confirmation ID {receipt.confirmation.id}.</p>}
-      {receipt && "reconciliation" in receipt && <p>Checkpoint reconciliation accepted. Reconciliation ID {receipt.reconciliation.id}.</p>}
-    </div>
-    {(result?.state === "sending" || result?.state === "uncertain") &&
-      <button type="button" aria-disabled={result.state === "sending"} onClick={() => {
-        if (result.state !== "uncertain") return;
-        feedback.current?.focus({ preventScroll: true });
-        mutation.replay();
-      }}>Replay original request</button>}
-
     <section className={styles.sourceSection} aria-labelledby="disc-verification-heading">
       <h3 id="disc-verification-heading" ref={verificationHeading} tabIndex={-1}>DVD Disc Verification</h3>
       <SpecialistReadStatus read={verification} heading={verificationHeading} label="DVD Disc Verification" />
@@ -226,6 +253,7 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
       <button type="button" aria-disabled={!verifyInputs || mutation.blocked} onClick={() => {
         if (verifyInputs) mutation.submit("verification", verifyInputs);
       }}>Run DVD Disc Verification</button>
+      <OperationFeedback operation="verification" mutation={mutation} />
       <Reasons reasons={verifyAction?.blockingReasons ?? []} />
     </section>
 
@@ -233,7 +261,8 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
       <h3 id="disc-confirmation-heading" ref={confirmationHeading} tabIndex={-1}>Operator Disc Confirmation</h3>
       <SpecialistReadStatus read={confirmation} heading={confirmationHeading} label="Operator Disc Confirmation" />
       {lastConfirmation && <p role="status">
-        {!current(confirmation) ? "Last known Operator Disc Confirmation" : lastConfirmation.current ? "Current Operator Disc Confirmation" : "Previous Operator Disc Confirmation"}
+        {!current(confirmation) ? "Last known Operator Disc Confirmation" : lastConfirmation.current ? "Current Operator Disc Confirmation" :
+          confirmationUnchecked ? "Recorded Operator Disc Confirmation" : "Previous Operator Disc Confirmation"}
         {` · ${lastConfirmation.verificationOutcome} · Checkpoint revision ${lastConfirmation.checkpointRevision}. `}
         <Link href={inspectionHref(lastConfirmation.discInspectionId)}>Confirmed Disc Inspection</Link>
       </p>}
@@ -254,6 +283,7 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
           setReview({ inputs: confirmInputs, attemptOrdinal: preview.archiveRecovery.attemptOrdinal });
         }
       }}>Record Operator Disc Confirmation</button>
+      <OperationFeedback operation="confirmation" mutation={mutation} />
       <Reasons reasons={confirmAction?.blockingReasons ?? []} />
       {review && <ConfirmationDialog inputs={review.inputs} attemptOrdinal={review.attemptOrdinal} label={label}
         evidenceChanged={reviewChanged || staleReview} checking={!current(confirmation) || mutation.blocked}
@@ -277,13 +307,8 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
       <button type="button" aria-disabled={!reconcileInputs || mutation.blocked} onClick={() => {
         if (reconcileInputs) mutation.submit("reconciliation", reconcileInputs);
       }}>Reconcile checkpoint</button>
+      <OperationFeedback operation="reconciliation" mutation={mutation} />
       <Reasons reasons={reconcileAction?.blockingReasons ?? []} />
     </section>
   </>;
 }
-
-const operationLabel = {
-  verification: "DVD Disc Verification",
-  confirmation: "Operator Disc Confirmation",
-  reconciliation: "checkpoint reconciliation",
-};

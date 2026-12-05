@@ -56,6 +56,31 @@ export function dvdRecoveryReconciliationBlockingReasons(
   ];
 }
 
+function reconciliationRequirement(recovery: ArchiveRecovery, latest: DvdRecoveryReconciliation | null) {
+  if (latest?.status === "failed" && latest.failureCode !== null) {
+    return {
+      code: latest.failureCode,
+      message: "The last reconciliation left a checkpoint fault. Resolve the fault and reconcile again before using the checkpoint.",
+    };
+  }
+  const stopCheckpointReconciled = latest?.status === "completed" && latest.completedAt !== null &&
+    latest.completedAt >= recovery.updatedAt;
+  if (recovery.status === "faulted" && recovery.stopOperationId !== null &&
+      recovery.faultCode !== null && !stopCheckpointReconciled) {
+    return {
+      code: recovery.faultCode,
+      message: "Recovery Stop could not settle the archive. Reconcile the checkpoint to finish checking the saved source.",
+    };
+  }
+  if (recovery.work?.status === "claimed" && (recovery.status === "faulted" || recovery.pauseReason === "storage_fault")) {
+    return {
+      code: recovery.faultCode ?? "RECOVERY_STORAGE_FAULT",
+      message: "A Recovery pass still has work reserved after a fault. Reconcile the checkpoint to settle the interrupted update.",
+    };
+  }
+  return null;
+}
+
 export function inspectDvdRecoveryReconciliation(
   access: DataAccess,
   archiveRecoveryId: ArchiveRecoveryId,
@@ -68,20 +93,9 @@ export function inspectDvdRecoveryReconciliation(
     recovery,
     latest,
   );
-  const requirement = latest?.status === "failed" && latest.failureCode !== null
-    ? {
-        code: latest.failureCode,
-        message: "The last reconciliation left a checkpoint fault. Resolve the fault and reconcile again before using the checkpoint.",
-      }
-    : recovery.status === "faulted" && recovery.stopOperationId !== null && recovery.faultCode !== null
-    ? {
-        code: recovery.faultCode,
-        message: "Recovery Stop could not settle the archive. Reconcile the checkpoint to finish checking the saved source.",
-      }
-    : null;
   return {
     archiveRecovery: visibleArchiveRecovery(recovery),
-    requirement,
+    requirement: reconciliationRequirement(recovery, latest),
     checkpoint: access.catalog.findDvdArchiveEvidenceHeader(
       recovery.originalDiscArchiveId,
     ),

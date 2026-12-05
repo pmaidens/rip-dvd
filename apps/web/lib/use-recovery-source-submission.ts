@@ -5,16 +5,15 @@ import { createMutationKey } from "./mutation-key";
 
 type Operations = ReturnType<typeof createApplicationOperations>;
 export type Verification = NonNullable<Awaited<ReturnType<Operations["inspectDvdDiscVerification"]>>["verification"]>;
-export type Confirmation = NonNullable<Awaited<ReturnType<Operations["previewDvdDiscConfirmation"]>>["confirmation"]>;
 export type Reconciliation = NonNullable<ReturnType<Operations["inspectDvdRecoveryReconciliation"]>["reconciliation"]>;
 
 type Operation = "verification" | "confirmation" | "reconciliation";
-type Receipt = { verification: Verification } | { confirmation: Confirmation } | { reconciliation: Reconciliation };
+type Receipt = Awaited<ReturnType<Operations["verifyDisc"] | Operations["confirmDisc"] | Operations["reconcileDvdRecovery"]>>;
 type Submission = { operation: Operation; body: string };
 type Result =
   | { state: "sending" | "uncertain"; submission: Submission }
   | { state: "rejected"; operation: Operation; messages: string[] }
-  | { state: "recorded"; receipt: Receipt };
+  | { state: "recorded"; operation: Operation; receipt: Receipt };
 
 function savedSubmission(storageKey: string): Submission | null {
   try {
@@ -51,7 +50,7 @@ export function useRecoverySourceSubmission(recoveryId: string, reload: () => vo
     setReady(true);
   }, [storageKey]);
 
-  async function send(submission: Submission) {
+  async function send(submission: Submission, replaying = false) {
     if (sending.current) return;
     sending.current = true;
     rememberSubmission(storageKey, submission);
@@ -63,24 +62,28 @@ export function useRecoverySourceSubmission(recoveryId: string, reload: () => vo
         body: submission.body,
         signal: AbortSignal.timeout(12_000),
       });
-      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+      if (!response.ok) {
         const body = await response.json().catch(() => null);
         const error = body?.error;
+        const rejected = response.status === 409 ||
+          (!replaying && [400, 403, 404, 415].includes(response.status));
+        if (!rejected || typeof error?.code !== "string" || typeof error.message !== "string") {
+          throw new Error("Recovery source response unavailable");
+        }
         const messages = [...new Set<string>([
-          error?.message ?? "The operation was rejected.",
-          ...(error?.reasons ?? error?.blockingReasons ?? []).map(({ message }: { message: string }) => message),
+          error.message,
+          ...(error.reasons ?? error.blockingReasons ?? []).map(({ message }: { message: string }) => message),
         ])];
         forgetSubmission(storageKey, submission);
         setResult({ state: "rejected", operation: submission.operation, messages });
       } else {
-        if (!response.ok) throw new Error("Recovery source response unavailable");
         const receipt = await response.json();
         const record = receipt[submission.operation];
         if (typeof record?.id !== "string" || record.archiveRecoveryId !== recoveryId) {
           throw new Error("Recovery source receipt unavailable");
         }
         forgetSubmission(storageKey, submission);
-        setResult({ state: "recorded", receipt });
+        setResult({ state: "recorded", operation: submission.operation, receipt });
       }
     } catch {
       setResult({ state: "uncertain", submission });
@@ -97,6 +100,6 @@ export function useRecoverySourceSubmission(recoveryId: string, reload: () => vo
     submit: (operation: Operation, input: object) => {
       if (!blocked) void send({ operation, body: JSON.stringify({ ...input, mutationKey: createMutationKey() }) });
     },
-    replay: () => { if (result?.state === "uncertain") void send(result.submission); },
+    replay: () => { if (result?.state === "uncertain") void send(result.submission, true); },
   };
 }
