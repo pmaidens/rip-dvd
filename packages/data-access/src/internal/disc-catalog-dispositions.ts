@@ -40,8 +40,9 @@ export function applyDispositions(input: {
   seasonId: MediaItemId | null;
   resolveTarget: (edit: MapEdit) => MediaItemId;
   reviewedMovieOverlaps: DiscCatalogChanges["reviewedMovieOverlaps"];
+  createMappingId?: () => string;
 }): TitleDisposition[] {
-  const { kind, layout, previous, edits, seasonId, resolveTarget, reviewedMovieOverlaps } = input;
+  const { kind, layout, previous, edits, seasonId, resolveTarget, reviewedMovieOverlaps, createMappingId = newId } = input;
   const dispositions = [...previous];
   const titlesById = new Map(layout.titles.map((title) => [title.layoutTitleId, title]));
   const edited = new Set<string>();
@@ -115,7 +116,7 @@ export function applyDispositions(input: {
     }
     const sameMapping = existing?.mediaItemId === mediaItemId && existing.role === edit.role;
     dispositions.push({
-      action: "map", mappingId: sameMapping ? existing.mappingId : newId(), role: edit.role, source,
+      action: "map", mappingId: sameMapping ? existing.mappingId : createMappingId(), role: edit.role, source,
       mediaItemId, seasonId, label: edit.label?.trim() || null, evidence,
       ...(sameMapping && existing.reviewedOtherSources ? { reviewedOtherSources: existing.reviewedOtherSources } : {}),
     });
@@ -131,6 +132,42 @@ export function applyDispositions(input: {
   }
   return dispositions.sort((a, b) =>
     titlesById.get(dispositionTitleId(a))!.number - titlesById.get(dispositionTitleId(b))!.number);
+}
+
+export function checkProposedTvSources(input: {
+  layout: DiscCatalogLayout;
+  previous: readonly TitleDisposition[];
+  reviewRequired: readonly TitleDisposition[];
+  seasonId: MediaItemId | null;
+  edits: readonly { edit: TvCatalogEdit; mediaItemId: MediaItemId | null }[];
+}) {
+  const needsReview = new Set(input.reviewRequired.map(canonicalJson));
+  const planned = new Map<Edit, MediaItemId | null>(input.edits.map(({ edit, mediaItemId }) => [edit, mediaItemId]));
+  const resolveTarget = (edit: MapEdit) => planned.get(edit) ?? `proposal:${canonicalJson(edit.target)}` as MediaItemId;
+  let generatedIds = 0;
+  try {
+    applyDispositions({
+      kind: "tv_show", layout: input.layout, seasonId: input.seasonId,
+      previous: input.previous.filter((item) => !needsReview.has(canonicalJson(item))),
+      edits: input.edits.map(({ edit }) => ({ edit, evidence: { kind: "manual" } })),
+      resolveTarget, reviewedMovieOverlaps: undefined,
+      createMappingId: () => `proposal-mapping-${++generatedIds}`,
+    });
+    return null;
+  } catch (error) {
+    if (!(error instanceof DiscCatalogError)) throw error;
+    const { layoutTitleId, episodeId } = error.details;
+    const proposedTitles = input.edits.flatMap(({ edit }) =>
+      edit.action === "map" && resolveTarget(edit) === episodeId ? [edit.source.layoutTitleId] : []);
+    const persistedTitles = input.previous.flatMap((item) =>
+      item.action === "map" && item.mediaItemId === episodeId ? [item.source.layoutTitleId] : []);
+    return {
+      code: error.code,
+      message: error.message,
+      episodeId: input.edits.find(({ mediaItemId }) => mediaItemId !== null && mediaItemId === episodeId)?.mediaItemId ?? null,
+      layoutTitleIds: typeof layoutTitleId === "string" ? [layoutTitleId] : [...new Set([...proposedTitles, ...persistedTitles])],
+    };
+  }
 }
 
 export function reviewAlternateSources(input: {

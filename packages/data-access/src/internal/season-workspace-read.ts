@@ -6,6 +6,7 @@ import { alias } from "drizzle-orm/sqlite-core";
 import type { DiscCatalogExpected, DiscCatalogKind, TmdbRosterSnapshot } from "../disc-catalog.js";
 import type { DiscRecordId, MediaItemId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
+import { checkProposedTvSources } from "./disc-catalog-dispositions.js";
 import {
   discCatalogDispositions, discCatalogProposals, discCatalogs, discSelections, episodeRosterMetadata,
   legacyCatalogAssociation, legacyCatalogSelectionLinks, mediaItems, tmdbRosterSnapshots,
@@ -42,6 +43,7 @@ function legacySelectionSources(reader: Reader) {
 
 export function createSeasonWorkspaceReads(reader: Reader) {
   return {
+    checkProposedTvSources,
     findSeasons(showId: MediaItemId, selector: { id: MediaItemId } | { number: number }) {
       return reader.select().from(mediaItems).where(and(
         eq(mediaItems.kind, "season"),
@@ -99,7 +101,6 @@ export function createSeasonWorkspaceReads(reader: Reader) {
         showId: show.id,
         seasonId: season.id,
         seasonNumber,
-        rosterRevision: sql<string | null>`json_extract(${changes}, '$.season.expectedRosterRevision')`,
       }).from(discCatalogProposals)
         .leftJoin(show, and(eq(show.id, sql`coalesce(${input.knownShowId}, ${showChoice})`),
           eq(show.kind, "tv_show"), isNull(show.parentId)))

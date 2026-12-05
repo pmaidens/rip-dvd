@@ -489,6 +489,7 @@ it("uses an explicitly proposed local Show and stops offering a consumed proposa
     const episode = access.catalog.createMediaItem({
       kind: "episode", parentId: season.id, episodeNumber: 1, title: "Station One",
     });
+    access.catalog.createMediaItem({ kind: "episode", parentId: season.id, episodeNumber: 2, title: "Station Two" });
     access.discIdentification.save({
       discRecordId: originalId, mutationKey: "synthetic-text-identification", expectedDecisionRevision: 0,
       identity: { kind: "tv_show", title: "Unresolved synthetic label", seasonNumber: null },
@@ -504,11 +505,16 @@ it("uses an explicitly proposed local Show and stops offering a consumed proposa
       }],
     });
     for (const flags of [[], ["--season-id", season.id]]) {
-      expect(await fixture.run(["disc-catalog", "show", originalId, ...flags], null)).toMatchObject({ exitCode: 0, result: {
+      expect(await fixture.run(["disc-catalog", "show", originalId, "--limit", "1", ...flags], null)).toMatchObject({ exitCode: 0, result: {
         resolvedSubjectId: null, proposedSubjectId: show.id, season: { id: season.id },
         proposal: { proposalRef: ref }, page: { items: [{ id: episode.id, coverage: { status: "proposed" } }] },
       } });
     }
+    const page = await fixture.run(["disc-catalog", "show", originalId, "--season-id", season.id, "--limit", "1"], null);
+    const { page: { nextCursor } } = page.result as { page: { nextCursor: string } };
+    access.catalog.createMediaItem({ kind: "episode", parentId: season.id, episodeNumber: 3, title: "Station Three" });
+    expect(await fixture.run(["disc-catalog", "show", originalId, "--season-id", season.id, "--cursor", nextCursor], null))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { seasonId: season.id } } } });
 
     const subject = { source: "catalog", id: show.id, kind: "tv_show" } as const;
     const candidate = { discRecordId: localId, expectedDecisionRevision: 0, queryId: "synthetic-query", subject, title: show.title };
@@ -519,7 +525,8 @@ it("uses an explicitly proposed local Show and stops offering a consumed proposa
     });
     const local = access.discCatalog.read(localId);
     const completion = {
-      discRecordId: localId, expected: local.expected, kind: "tv_show", intent: "complete", season: selectedSeason,
+      discRecordId: localId, expected: local.expected, kind: "tv_show", intent: "complete",
+      season: { seasonId: season.id, expectedRosterRevision: access.discCatalog.readRoster(season.id).rosterRevision },
       edits: [{ action: "dismiss", layoutTitleId: local.layout!.titles[0]!.layoutTitleId, reason: "Synthetic menu" }],
     } as const;
     const consumed = access.discCatalog.recordProposal(completion);
@@ -533,6 +540,97 @@ it("uses an explicitly proposed local Show and stops offering a consumed proposa
         }] },
       },
     });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("checks pending edits against the current draft and names proposed extras", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "proposed-title-edit", titleCount: 2 });
+    const id = inspection.discRecordId!;
+    const title = "Synthetic Clifftop";
+    const tmdbId = 254;
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
+    const season = access.catalog.createMediaItem({ kind: "season", parentId: show.id, title: "Season 1", seasonNumber: 1 });
+    const episode = access.catalog.createMediaItem({ kind: "episode", parentId: season.id, title: "A Clear Day", episodeNumber: 1 });
+    const extra = access.catalog.createMediaItem({ kind: "bonus_feature", parentId: season.id, title: "Behind the Synthetic Storm" });
+    identifyShow(access, id, title, tmdbId);
+    const initial = access.discCatalog.read(id);
+    const [first, second] = initial.layout!.titles;
+    const input = {
+      discRecordId: id, expected: initial.expected, kind: "tv_show", intent: "save_draft",
+      season: { seasonId: season.id, expectedRosterRevision: access.discCatalog.readRoster(season.id).rosterRevision },
+      edits: [{
+        action: "map", role: "episode", source: { kind: "whole_title", layoutTitleId: first!.layoutTitleId },
+        target: { episodeId: episode.id },
+      }],
+    } as const;
+    const saved = access.discCatalog.save({ ...input, mutationKey: "synthetic-save-clifftop" });
+    const secondMapping = { ...input.edits[0], source: { kind: "whole_title", layoutTitleId: second!.layoutTitleId } } as const;
+    access.discCatalog.recordProposal({ ...input, expected: saved.expected, edits: [secondMapping] });
+    const run = (...flags: string[]) => fixture.run(["disc-catalog", "show", id, ...flags], null);
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      proposal: { status: "needs_review", sourceIssue: { code: "CATALOG_SOURCE_OVERLAP" } },
+      page: { items: [{
+        id: episode.id, coverage: { status: "conflicting", conflicts: [{ code: "PROPOSAL_SOURCE_OVERLAP" }] },
+      }] },
+    } });
+
+    const move = {
+      ...input, expected: saved.expected,
+      edits: [{ action: "remove_disposition", layoutTitleId: first!.layoutTitleId }, secondMapping, {
+        action: "map", role: "bonus_feature", source: { kind: "whole_title", layoutTitleId: first!.layoutTitleId },
+        target: { mediaItemId: extra.id },
+      }],
+    } as const;
+    const proposalRef = access.discCatalog.recordProposal(move);
+    expect(await run("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+      proposal: { proposalRef, status: "proposed", sourceIssue: null },
+      page: { items: [{ titleNumber: 1, proposedDispositions: [
+        { action: "remove_disposition" },
+        { action: "map", role: "bonus_feature", targetName: "Behind the Synthetic Storm" },
+      ] }, { titleNumber: 2 }] },
+    } });
+    expect(access.discCatalog.save({ ...move, proposalRef, mutationKey: "synthetic-move-episode", edits: [] }))
+      .toMatchObject({ draft: { dispositions: [
+        { role: "bonus_feature", mediaItemId: extra.id }, { role: "episode", mediaItemId: episode.id },
+      ] } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("marks a proposal for a displaced local Show as needing review", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "proposal-show-changed" });
+    const id = inspection.discRecordId!;
+    const title = "Synthetic Station";
+    const tmdbId = 253;
+    const proposed = access.catalog.createMediaItem({ kind: "tv_show", title });
+    identifyShow(access, id, title, tmdbId);
+    const initial = access.discCatalog.read(id);
+    const ref = access.discCatalog.recordProposal({
+      discRecordId: id, expected: initial.expected, kind: "tv_show", intent: "save_draft",
+      season: { seasonNumber: 1, create: true }, subject: { mediaItemId: proposed.id },
+      rosterChanges: { manual: [{ clientRef: "synthetic-arrival", episodeNumber: 1, title: "Arrival" }] },
+      edits: [{
+        action: "map", role: "episode", target: { clientRef: "synthetic-arrival" },
+        source: { kind: "whole_title", layoutTitleId: initial.layout!.titles[0]!.layoutTitleId },
+      }],
+    });
+    const canonical = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
+    expect(await fixture.run(["disc-catalog", "show", id], null)).toMatchObject({ exitCode: 0, result: {
+      proposedSubjectId: canonical.id, resolvedSubjectId: null,
+      proposal: { proposalRef: ref, status: "needs_review", subjectState: "changed" },
+      page: { items: [{ name: "Arrival", coverage: { status: "conflicting" } }] },
+    } });
   } finally {
     access.close();
     fixture.dispose();

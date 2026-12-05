@@ -51,7 +51,7 @@ function readProposedContext(
   });
   if (!context) return null;
   const roster = context.seasonId ? access.discCatalog.readRoster(context.seasonId) : null;
-  return roster && roster.rosterRevision !== context.rosterRevision ? null : { ...context, roster };
+  return { ...context, roster };
 }
 
 function selectSeason(
@@ -131,8 +131,9 @@ function titleRows(state: DiscCatalogState, proposal: WorkspaceProposal) {
       audioStreams: title?.audioStreams ?? null,
       subtitles: title?.subtitles ?? null,
       catalogCandidate: title !== undefined,
-      state: reviewRequiredDispositions.length || proposedDispositions.some((edit) =>
-        proposal?.snapshotNeedsReview || (edit.action === "map" && edit.role === "episode" && !edit.targetEpisode) ||
+      state: reviewRequiredDispositions.length || proposal?.header.sourceIssue?.layoutTitleIds.includes(id) ||
+        proposedDispositions.some((edit) =>
+        proposal?.evidenceNeedsReview || (edit.action === "map" && edit.role === "episode" && !edit.targetEpisode) ||
         edit.targetEpisode?.conflicts.length || (edit.targetEpisode?.id && proposal?.needsOverlapReview.has(edit.targetEpisode.id)))
         ? "needs_mapping_review" as const
         : unresolved.has(id) || effective.length === 0
@@ -154,6 +155,9 @@ function nameDispositions(access: ConsistentReadAccess, rows: ReturnType<typeof 
       ids.add(disposition.mediaItemId);
       if (disposition.seasonId) ids.add(disposition.seasonId);
     }
+    for (const edit of row.proposedDispositions) {
+      if (edit.action === "map" && "mediaItemId" in edit.target) ids.add(edit.target.mediaItemId);
+    }
   }
   const items = new Map(access.catalog.listMediaItems({ ids: [...ids] }).map((item) => [item.id, item]));
   const nameTarget = (disposition: TitleDisposition) => {
@@ -167,11 +171,19 @@ function nameDispositions(access: ConsistentReadAccess, rows: ReturnType<typeof 
       episodeNumber: item?.episodeNumber ?? null,
     };
   };
+  const nameProposedTarget = (edit: WorkspaceProposalEdit) => {
+    if (edit.action !== "map") return edit;
+    const targetName = edit.targetEpisode?.name ??
+      ("mediaItemId" in edit.target ? items.get(edit.target.mediaItemId)?.title : undefined) ??
+      ("createExtra" in edit.target ? edit.target.createExtra.title : null);
+    return { ...edit, targetName };
+  };
   return rows.map((row) => ({
     ...row,
     draftDispositions: row.draftDispositions?.map(nameTarget) ?? null,
     completedDispositions: row.completedDispositions.map(nameTarget),
     reviewRequiredDispositions: row.reviewRequiredDispositions.map(nameTarget),
+    proposedDispositions: row.proposedDispositions.map(nameProposedTarget),
   }));
 }
 
@@ -280,8 +292,13 @@ function readEpisodePage(
         ? [{ code: "MAPPING_REVIEW_REQUIRED", affectedIds: [id] }] : []),
       ...(proposal?.needsOverlapReview.has(id) || otherSourcesChanged(currentDisc.draft ?? [], currentDisc.completed, recordedSources)
         ? [{ code: "ALTERNATE_SOURCES_CHANGED", affectedIds: [id] }] : []),
-      ...(proposal?.snapshotNeedsReview && currentDisc.proposed.length
-        ? [{ code: "PROPOSAL_ROSTER_EVIDENCE_UNAVAILABLE", affectedIds: [id] }] : []),
+      ...(proposal?.evidenceNeedsReview && currentDisc.proposed.length
+        ? [{
+          code: proposal.header.subjectState === "available" ? "PROPOSAL_ROSTER_EVIDENCE_UNAVAILABLE" : "PROPOSAL_SUBJECT_CHANGED",
+          affectedIds: [id],
+        }] : []),
+      ...(proposal?.header.sourceIssue?.episodeId === id
+        ? [{ code: "PROPOSAL_SOURCE_OVERLAP", affectedIds: [id] }] : []),
     ];
     const evidence = providerEvidence.get(id);
     const status = conflicts.length ? "conflicting" as const
@@ -314,15 +331,21 @@ function readEpisodePage(
 function proposedEpisodeRows(proposal: NonNullable<WorkspaceProposal>, seasonNumber: number | null, offset: number, end: number) {
   const planByEntry = groupById(proposal.edits.filter(({ targetEpisode }) => targetEpisode?.id === null),
     ({ targetEpisode }) => targetEpisode!.clientRef);
-  return proposal.entries.slice(offset, end).map((entry) => ({
-    kind: "proposed_episode" as const,
-    ...entry,
-    code: episodeCode(seasonNumber, entry.episodeNumber),
-    coverage: {
-      status: proposal.snapshotNeedsReview || entry.conflicts.length ? "conflicting" as const : "proposed" as const,
-      titleEdits: planByEntry.get(entry.clientRef) ?? [],
-    },
-  }));
+  return proposal.entries.slice(offset, end).map((entry) => {
+    const titleEdits = planByEntry.get(entry.clientRef) ?? [];
+    const conflicts = proposal.header.sourceIssue?.layoutTitleIds;
+    const sourceNeedsReview = titleEdits.some((edit) => conflicts?.includes(layoutTitleId(edit)));
+    return {
+      kind: "proposed_episode" as const,
+      ...entry,
+      code: episodeCode(seasonNumber, entry.episodeNumber),
+      coverage: {
+        status: proposal.evidenceNeedsReview || entry.conflicts.length || sourceNeedsReview
+          ? "conflicting" as const : "proposed" as const,
+        titleEdits,
+      },
+    };
+  });
 }
 
 export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonWorkspaceQuery) {
@@ -338,7 +361,8 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   const seasonId = season?.id ?? null;
   const roster = seasonId ? context?.roster?.season.id === seasonId ? context.roster : access.discCatalog.readRoster(seasonId) : null;
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
-  const proposal = season?.state === "conflicting" ? null : readWorkspaceProposal(access, state, seasonNumber, roster);
+  const proposal = season?.state === "conflicting" ? null
+    : readWorkspaceProposal(access, state, seasonNumber, roster, subject.resolved ?? proposedSubjectId);
   const titles = titleRows(state, proposal);
   const migrationIssues = state.migrationIssues.map((issue) => ({ kind: "legacy_issue" as const, ...issue }));
   const coverage = seasonId ? access.seasonWorkspace.readCoverageSummary(state.discRecordId, seasonId) : null;
