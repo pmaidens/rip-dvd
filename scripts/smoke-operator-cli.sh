@@ -112,6 +112,13 @@ invoke disc-intake previous | assert_json_fields 'schemaVersion=1' 'totalCount=1
   'items.length=1' 'items.0.target.kind=archive-requests' "items.0.target.id=$timing_request" \
   'items.0.reason.code=archive_failed' 'previousCursor=null' 'nextCursor=null'
 
+reviewed_retry="$(node -p 'JSON.stringify({ status: "needs_attention", attemptId: process.argv[1] })' "$timing_job")"
+for retry_response in 1 2; do
+  invoke retry-archive-request --archive-request-id "$timing_request" \
+    --key synthetic-installed-archive-retry --json "$reviewed_retry" | assert_json_fields \
+    "archiveRequest.id=$timing_request" 'archiveRequest.status=pending'
+done
+
 drive_order="$(invoke optical-drive-order get)"
 printf '%s\n' "$drive_order" | assert_json_fields 'schemaVersion=1' 'revision=0' 'driveIds.length=1'
 drive_order_review="$(printf '%s\n' "$drive_order" | node -e '

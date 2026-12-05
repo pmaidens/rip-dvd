@@ -2620,6 +2620,23 @@ export interface ArchiveJobAccess {
   abort(claim: RunningArchiveJob, errorMessage: string): ArchiveJob;
 }
 
+export interface ArchiveSourceReview {
+  inspectionId: string;
+  previousRequestId: string | null;
+}
+
+export interface ArchiveRequestReview {
+  status: "pending" | "running" | "needs_attention";
+  attemptId: string | null;
+}
+
+export interface ArchiveIntakeSource {
+  inspectionId: DiscInspectionId | null;
+  requestId: ArchiveRequestId | null;
+  requestStatus: ArchiveRequestStatus | null;
+  blockingReason: { code: string; message: string } | null;
+}
+
 export interface DiscInspectionAccess {
   beginOrResume(input: {
     opticalDriveId: OpticalDriveId;
@@ -2639,6 +2656,7 @@ export interface DiscInspectionAccess {
   requestRetryWithReplay(input: {
     mutationKey: string;
     id: DiscInspectionId;
+    review?: { attemptId: string };
   }): Pick<DiscInspection, "id" | "status" | "phase">;
   clearCurrent(input: {
     opticalDriveId: OpticalDriveId;
@@ -2666,6 +2684,8 @@ export interface DiscInspectionAccess {
 }
 
 export interface ArchiveRequestAccess {
+  reviewIntakeSource(id: DetectedDiscId): ArchiveIntakeSource;
+  findSavedArchiveId(request: ArchiveRequest, attempt: ArchiveJob | null): OriginalDiscArchiveId | null;
   find(id: ArchiveRequestId): ArchiveRequest | null;
   findRelevantForDetectedDisc(id: DetectedDiscId, options?: { includeArchivedDiscContinuation?: boolean }): ArchiveRequest | null;
   listForDetectedDisc(id: DetectedDiscId): ArchiveRequest[];
@@ -2685,6 +2705,7 @@ export interface ArchiveRequestAccess {
     mutationKey: string;
     detectedDiscId: DetectedDiscId;
     evidenceFormat?: DvdArchiveEvidenceFormat;
+    review?: ArchiveSourceReview;
   }): ArchiveRequest;
   submitRearchive(input: {
     mutationKey: string;
@@ -2695,10 +2716,12 @@ export interface ArchiveRequestAccess {
   cancelWithReplay(input: {
     mutationKey: string;
     id: ArchiveRequestId;
+    review?: ArchiveRequestReview;
   }): Pick<ArchiveRequest, "id" | "status">;
   retryWithReplay(input: {
     mutationKey: string;
     id: ArchiveRequestId;
+    review?: ArchiveRequestReview;
   }): Pick<ArchiveRequest, "id" | "status">;
   list(
     statuses?: ArchiveRequestStatus[],
@@ -3199,6 +3222,8 @@ export interface ConsistentReadAccess {
     ArchiveRequestAccess,
     | "find"
     | "findRelevantForDetectedDisc"
+    | "reviewIntakeSource"
+    | "findSavedArchiveId"
     | "list"
     | "listForDetectedDisc"
     | "listForRearchiveSources"

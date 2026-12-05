@@ -1,3 +1,5 @@
+import { InvalidArchivingReviewError } from "@rip-dvd/application";
+import { StaleArchivingReviewError } from "@rip-dvd/data-access";
 import { runBrowserRendition } from "./encode-output-rendition.js";
 import { runNotifications } from "./notifications.js";
 import { runDamagePreview } from "./damage-preview.js";
@@ -111,27 +113,38 @@ type RecoveryOperations = ReturnType<typeof createApplicationOperations>;
 type RecoveryCommandSpec = {
   description: string;
   targetFlag: "--archive-request-id" | "--disc-inspection-id";
-  run(operations: RecoveryOperations, mutationKey: string, id: string): unknown;
+  reviewSchema: Record<string, string>;
+  exampleReview: Record<string, string | null>;
+  run(operations: RecoveryOperations, mutationKey: string, id: string, review: unknown): unknown;
 };
 
 const recoveryCommands = {
   "cancel-archive-request": {
     description: "Cancel an Archive Request.",
     targetFlag: "--archive-request-id",
-    run: (operations, mutationKey, id) =>
-      operations.cancelArchiveRequest({ mutationKey, archiveRequestId: id }),
+    reviewSchema: {
+      status: "pending | running | needs_attention",
+      attemptId: "Current Archive Job ID, or null when no job exists. Required for running cancellation.",
+    },
+    exampleReview: { status: "pending", attemptId: null },
+    run: (operations, mutationKey, id, review) =>
+      operations.cancelArchiveRequest({ mutationKey, archiveRequestId: id, review }),
   },
   "retry-archive-request": {
     description: "Retry an Archive Request needing attention.",
     targetFlag: "--archive-request-id",
-    run: (operations, mutationKey, id) =>
-      operations.retryArchiveRequest({ mutationKey, archiveRequestId: id }),
+    reviewSchema: { status: "needs_attention", attemptId: "Current Archive Job ID, or null when no job exists." },
+    exampleReview: { status: "needs_attention", attemptId: "<archive-job-id>" },
+    run: (operations, mutationKey, id, review) =>
+      operations.retryArchiveRequest({ mutationKey, archiveRequestId: id, review }),
   },
   "retry-disc-inspection": {
     description: "Request a Disc Inspection retry.",
     targetFlag: "--disc-inspection-id",
-    run: (operations, mutationKey, id) =>
-      operations.retryDiscInspection({ mutationKey, discInspectionId: id }),
+    reviewSchema: { attemptId: "Current failed Disc Inspection attempt ID." },
+    exampleReview: { attemptId: "<inspection-attempt-id>" },
+    run: (operations, mutationKey, id, review) =>
+      operations.retryDiscInspection({ mutationKey, discInspectionId: id, review }),
   },
 } satisfies Record<string, RecoveryCommandSpec>;
 
@@ -233,9 +246,15 @@ const commandDefinitions = [
   {
     name: "submit-archive-request",
     description: "Submit an Archive Request for a Detected Disc.",
-    usage: "rip-dvd submit-archive-request --key <key> --detected-disc-id <id> [--evidence-format dvd-recovery-evidence-v1]",
-    inputs: { arguments: [], options: ["--key", "--detected-disc-id", "--evidence-format"] },
-    example: "rip-dvd submit-archive-request --key 00000000-0000-4000-8000-000000000001 --detected-disc-id <id>",
+    usage: "rip-dvd submit-archive-request --key <key> --detected-disc-id <id> [--evidence-format dvd-recovery-evidence-v1] [--json <review>]",
+    inputs: {
+      arguments: [], options: ["--key", "--detected-disc-id", "--evidence-format", "--json"],
+      reviewSchema: {
+        inspectionId: "Current completed Disc Inspection ID for the Detected Disc.",
+        previousRequestId: "Null for a first request, or the cancelled Archive Request ID for Request archive again.",
+      },
+    },
+    example: `rip-dvd submit-archive-request --key 00000000-0000-4000-8000-000000000001 --detected-disc-id <id> --json '{"inspectionId":"<inspection-id>","previousRequestId":null}'`,
   },
   {
     name: "request-rearchive",
@@ -248,9 +267,9 @@ const commandDefinitions = [
     .map(([name, command]) => ({
       name,
       description: command.description,
-      usage: `rip-dvd ${name} --key <key> ${command.targetFlag} <id>`,
-      inputs: { arguments: [], options: ["--key", command.targetFlag] },
-      example: `rip-dvd ${name} --key 00000000-0000-4000-8000-000000000001 ${command.targetFlag} <id>`,
+      usage: `rip-dvd ${name} --key <key> ${command.targetFlag} <id> [--json <review>]`,
+      inputs: { arguments: [], options: ["--key", command.targetFlag, "--json"], reviewSchema: command.reviewSchema },
+      example: `rip-dvd ${name} --key 00000000-0000-4000-8000-000000000001 ${command.targetFlag} <id> --json '${JSON.stringify(command.exampleReview)}'`,
     })),
   {
     name: "filesystem-verification-inventory",
@@ -521,41 +540,35 @@ export class CommandFailure extends Error {
   }
 }
 
+function archivingReviewJson(json: string | undefined): unknown {
+  if (json === undefined) return undefined;
+  try {
+    return JSON.parse(json);
+  } catch {
+    throw new InvalidArchivingReviewError();
+  }
+}
+
 function recoveryInputs(name: RecoveryCommand, args: readonly string[]) {
   const idFlag = recoveryCommands[name].targetFlag;
-  const options = new Map<string, string>();
-  for (let index = 0; index < args.length; index += 2) {
-    const option = args[index];
-    const value = args[index + 1];
-    if ((option !== "--key" && option !== idFlag) || !value ||
-      value.startsWith("--") || options.has(option)) {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Invalid recovery action options.", 2);
-    }
-    options.set(option, value);
-  }
-  let mutationKey: string;
-  try {
-    mutationKey = parseMutationKey(options.get("--key"));
-  } catch (error) {
-    if (error instanceof InvalidMutationKeyError) {
-      throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);
-    }
-    throw error;
-  }
+  const { options, mutationKey } = mutationOptions(
+    args, ["--key", idFlag, "--json"], "Invalid recovery action options.",
+  );
   const id = options.get(idFlag)?.trim();
-  if (options.size !== 2 || !id || id.length > 256) {
+  if (!id || id.length > 256) {
     throw new CommandFailure("INVALID_ARGUMENTS", `${idFlag} is required.`, 2);
   }
-  return { mutationKey, id };
+  return { mutationKey, id, review: archivingReviewJson(options.get("--json")) };
 }
 
 function runRecoveryCommand(name: RecoveryCommand, input: ReturnType<typeof recoveryInputs>, io: CommandIO) {
   try {
     return withAccess(io.openAccess, (access) => {
       const operations = createApplicationOperations(access);
-      return recoveryCommands[name].run(operations, input.mutationKey, input.id);
+      return recoveryCommands[name].run(operations, input.mutationKey, input.id, input.review);
     });
   } catch (error) {
+    if (error instanceof StaleArchivingReviewError || error instanceof InvalidArchivingReviewError) throw error;
     if (error instanceof MutationKeyConflictError) {
       throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
     }
@@ -1250,9 +1263,10 @@ function submissionInputs(args: readonly string[]): {
   mutationKey: string;
   detectedDiscId: string;
   evidenceFormat?: string;
+  review?: unknown;
 } {
   const { options, mutationKey } = mutationOptions(
-    args, ["--key", "--detected-disc-id", "--evidence-format"], "Invalid Archive Request options.",
+    args, ["--key", "--detected-disc-id", "--evidence-format", "--json"], "Invalid Archive Request options.",
   );
   const detectedDiscId = options.get("--detected-disc-id")?.trim();
   if (!detectedDiscId) {
@@ -1262,6 +1276,7 @@ function submissionInputs(args: readonly string[]): {
   return {
     mutationKey,
     detectedDiscId,
+    review: archivingReviewJson(options.get("--json")),
     ...(evidenceFormat === undefined ? {} : { evidenceFormat }),
   };
 }
@@ -1276,6 +1291,7 @@ function submitArchiveRequest(
     return createApplicationOperations(access).submitArchiveRequest(input);
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
+    if (error instanceof StaleArchivingReviewError || error instanceof InvalidArchivingReviewError) throw error;
     if (error instanceof MutationKeyConflictError) {
       throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
     }
@@ -2770,6 +2786,13 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     emit(io.stdout, runOperation(name, io.openAccess));
     return 0;
   } catch (error) {
+    if (error instanceof StaleArchivingReviewError || error instanceof InvalidArchivingReviewError) {
+      emit(io.stdout, { error: { code: error.code, message: error.message,
+        ...(error instanceof StaleArchivingReviewError ? { current: error.current } : {}),
+      } });
+      io.stderr(`${error.message}\n`);
+      return 2;
+    }
     if (error instanceof CommandFailure) {
       emit(io.stdout, { error: { code: error.code, message: error.message,
         ...(error.details ?? {}),

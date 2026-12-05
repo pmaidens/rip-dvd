@@ -1,3 +1,5 @@
+import { StaleArchivingReviewError } from "../errors.js";
+import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
 import { matchesEncodeOutputFilesystemIdentity } from "../encode-output-filesystem-identity.js";
@@ -7414,9 +7416,10 @@ export function createDataAccessInternal(
     operation: string,
     targetId: string,
     mutate: (transaction: MutationTransaction) => T,
+    review?: ArchiveRequestReview | { attemptId: string },
   ): T {
     const result = database.transaction((transaction): { id: string; status: string; phase?: string } => {
-      const semanticInput = JSON.stringify({ targetId });
+      const semanticInput = JSON.stringify({ targetId, review });
       const previous = readMutationInvocation(transaction, mutationKey, operation,
         semanticInput, (stored) => JSON.parse(stored) as T);
       if (previous !== undefined) return previous;
@@ -7452,6 +7455,46 @@ export function createDataAccessInternal(
       )).returning().get(),
       "archive request", id,
     );
+  }
+
+  function latestArchiveJobForRequest(reader: Pick<MutationTransaction, "select">, id: ArchiveRequestId) {
+    return reader.select().from(archiveJobs).where(eq(archiveJobs.archiveRequestId, id))
+      .orderBy(desc(archiveJobs.attemptOrdinal), desc(archiveJobs.id)).limit(1).get();
+  }
+
+  function savedArchiveIdForRequest(
+    request: ArchiveRequest,
+    attempt: ArchiveJob | null,
+    reader: Pick<MutationTransaction, "select"> = database,
+  ): OriginalDiscArchiveId | null {
+    if (request.status !== "fulfilled") return null;
+    if (attempt?.originalDiscArchiveId) return attempt.originalDiscArchiveId;
+    if (request.rearchiveSourceArchiveId !== null) return null;
+
+    // Recognizing an already saved disc can fulfill a waiting request without starting a job.
+    const disc = reader.select({ fingerprint: detectedDiscs.fingerprint, discKind: detectedDiscs.discKind })
+      .from(detectedDiscs).where(eq(detectedDiscs.id, request.detectedDiscId)).get();
+    if (!disc) return null;
+    const archive = findOriginalArchiveByFingerprintOrContentIdAlias(disc.fingerprint, reader);
+    return archive?.discKind === disc.discKind ? archive.id : null;
+  }
+
+  function requireArchiveRequestReview(
+    transaction: MutationTransaction,
+    request: ArchiveRequest,
+    review: ArchiveRequestReview,
+    operation: "cancel" | "retry",
+  ) {
+    const attempt = latestArchiveJobForRequest(transaction, request.id);
+    const attemptId = attempt?.id ?? null;
+    if (request.status === review.status && attemptId === review.attemptId &&
+      (request.status !== "running" || attempt?.status === "running")) return;
+    const savedArchiveId = savedArchiveIdForRequest(request, attempt ?? null, transaction);
+    const message = savedArchiveId ? "Archive already saved."
+      : operation === "cancel" && request.status === "running" && review.status !== "running"
+        ? "Archiving has started. Review running cancellation before proceeding."
+        : "The Archive Request changed. Review its current state before trying again.";
+    throw new StaleArchivingReviewError(message, { id: request.id, status: request.status, attemptId, savedArchiveId });
   }
 
   const activeArchiveRequestStatuses = [
@@ -7612,6 +7655,7 @@ export function createDataAccessInternal(
     return reader.select({
       disc: detectedDiscs,
       totalBytes: discInspections.totalBytes,
+      inspectionId: discInspections.id,
     }).from(discInspections)
       .innerJoin(opticalDrives, eq(opticalDrives.id, discInspections.opticalDriveId))
       .innerJoin(detectedDiscs, and(
@@ -7732,17 +7776,41 @@ export function createDataAccessInternal(
     }, { behavior: "immediate" });
   }
 
+  function reviewArchiveIntakeSource(
+    id: DetectedDiscId,
+    reader: Pick<MutationTransaction, "select"> = database,
+  ): ArchiveIntakeSource {
+    const source = currentDvdArchiveSource(reader, eq(discInspections.detectedDiscId, id));
+    const request = source && findRelevantArchiveRequestForDetectedDisc(id);
+    const blockingReason = !source
+      ? { code: "INSERTION_UNAVAILABLE", message: "The inspected DVD is no longer eligible in its Optical Drive." }
+      : request && request.status !== "cancelled"
+        ? { code: "ARCHIVE_REQUEST_EXISTS", message: `Archive Request is ${request.status.replaceAll("_", " ")}.` }
+        : findOriginalArchiveByFingerprintOrContentIdAlias(source.disc.fingerprint, reader) ||
+            dvdArchiveIdentityReconciliationRequired(source.disc.discKind, source.disc.fingerprint, reader)
+          ? { code: "ARCHIVE_PROVENANCE", message: "Existing archive provenance prevents a new Archive Request." }
+          : null;
+    return {
+      inspectionId: source?.inspectionId ?? null,
+      requestId: request?.id ?? null,
+      requestStatus: request?.status ?? null,
+      blockingReason,
+    };
+  }
+
   function createArchiveRequest(input: {
     detectedDiscId: DetectedDiscId;
     evidenceFormat?: DvdArchiveEvidenceFormat;
     priority?: number;
     approveReusedDisc?: true;
+    review?: ArchiveSourceReview;
   }, mutationKey?: string) {
     const timestamp = now();
     return database.transaction((transaction) => {
       const semanticInput = JSON.stringify({
         detectedDiscId: input.detectedDiscId,
         evidenceFormat: input.evidenceFormat ?? null,
+        review: input.review,
       });
       if (mutationKey !== undefined) {
         const previous = readMutationInvocation(transaction, mutationKey,
@@ -7767,6 +7835,16 @@ export function createDataAccessInternal(
         if (previous !== undefined) return previous;
       }
       assertDvdRecoveryEvidenceAdmissionAvailable(input.evidenceFormat);
+      if (input.review) {
+        const current = reviewArchiveIntakeSource(input.detectedDiscId, transaction);
+        if (current.blockingReason || current.inspectionId !== input.review.inspectionId ||
+          current.requestId !== input.review.previousRequestId) {
+          throw new StaleArchivingReviewError(
+            current.blockingReason?.message ?? "The archive review changed. Review the original Detected Disc again.",
+            { id: input.detectedDiscId, ...current },
+          );
+        }
+      }
       const saveOutcome = (outcome: ArchiveRequest): ArchiveRequest =>
         mutationKey === undefined ? outcome : recordMutationInvocation(
           transaction, mutationKey, "archive_request.submit", semanticInput,
@@ -7831,6 +7909,12 @@ export function createDataAccessInternal(
           transaction, disc,
           declaredByteCountFromCompletedInspections(transaction, disc.id, true),
         );
+        if (input.review && reusableRequests.length > 0) {
+          const { request } = reusableRequests[0]!;
+          throw new StaleArchivingReviewError("Matching archive work is already active for this disc.", {
+            id: disc.id, requestId: request.id, requestStatus: request.status,
+          });
+        }
         if (reusableRequests.length > 1) {
           throw new DomainInvariantError(
             "Disc identity matches multiple reusable Archive Requests",
@@ -15800,6 +15884,8 @@ export function createDataAccessInternal(
         },
         archiveRequests: {
           find: (id) => access.archiveRequests.find(id),
+          reviewIntakeSource: (id) => access.archiveRequests.reviewIntakeSource(id),
+          findSavedArchiveId: (request, attempt) => access.archiveRequests.findSavedArchiveId(request, attempt),
           findRelevantForDetectedDisc: (id, options) =>
             access.archiveRequests.findRelevantForDetectedDisc(id, options),
           list: (statuses, options) =>
@@ -22595,10 +22681,19 @@ export function createDataAccessInternal(
         return requested;
       },
 
-      requestRetryWithReplay({ mutationKey, id }) {
+      requestRetryWithReplay({ mutationKey, id, review }) {
         return replayRecoveryMutation(mutationKey, "disc_inspection.retry", id, () => {
           const current = database.select().from(discInspections)
             .where(eq(discInspections.id, id)).get();
+          if (review && current) {
+            const attemptId = discInspectionAttemptId(current.id, current.attemptCount);
+            const retryRequested = current.manualRetryRequestedAt !== null;
+            if (attemptId !== review.attemptId || !current.isCurrent || current.status !== "failed" || retryRequested) {
+              throw new StaleArchivingReviewError("The reviewed Disc Inspection attempt is no longer eligible for retry.", {
+                id, attemptId, status: current.status, isCurrent: current.isCurrent, retryRequested,
+              });
+            }
+          }
           if (current?.manualRetryRequestedAt !== null && current?.manualRetryRequestedAt !== undefined) {
             throw new InvalidStatusTransitionError(
               "disc inspection", "retry already requested", "retry requested",
@@ -22606,7 +22701,7 @@ export function createDataAccessInternal(
           }
           const retried = this.requestRetry(id);
           return { id: retried.id, status: retried.status, phase: retried.phase };
-        });
+        }, review);
       },
 
       clearCurrent(input) {
@@ -22824,6 +22919,8 @@ export function createDataAccessInternal(
     },
 
     archiveRequests: {
+      reviewIntakeSource: reviewArchiveIntakeSource,
+      findSavedArchiveId: savedArchiveIdForRequest,
       find(id) {
         return database.select().from(archiveRequests)
           .where(eq(archiveRequests.id, id)).get() ?? null;
@@ -22862,9 +22959,10 @@ export function createDataAccessInternal(
       create: createArchiveRequest,
       admitAutomatically: admitAutomaticArchiveRequest,
       findRelevantForDetectedDisc: findRelevantArchiveRequestForDetectedDisc,
-      submit: ({ mutationKey, detectedDiscId, evidenceFormat }) =>
+      submit: ({ mutationKey, detectedDiscId, evidenceFormat, review }) =>
         createArchiveRequest({
           detectedDiscId,
+          ...(review === undefined ? {} : { review }),
           ...(evidenceFormat === undefined ? {} : { evidenceFormat }),
         }, mutationKey),
       submitRearchive({ mutationKey, sourceArchiveId }) {
@@ -23052,10 +23150,11 @@ export function createDataAccessInternal(
         return retried;
       },
 
-      cancelWithReplay({ mutationKey, id }) {
+      cancelWithReplay({ mutationKey, id, review }) {
         return replayRecoveryMutation(mutationKey, "archive_request.cancel", id, (transaction) => {
           const current = transaction.select().from(archiveRequests)
             .where(eq(archiveRequests.id, id)).get();
+          if (review && current) requireArchiveRequestReview(transaction, current, review, "cancel");
           if (current && !["pending", "running", "needs_attention"].includes(current.status)) {
             throw new InvalidStatusTransitionError(
               "archive request", current.status, "cancelled",
@@ -23063,14 +23162,19 @@ export function createDataAccessInternal(
           }
           const cancelled = cancelArchiveRequest(transaction, id);
           return { id: cancelled.id, status: cancelled.status };
-        });
+        }, review);
       },
 
-      retryWithReplay({ mutationKey, id }) {
-        return replayRecoveryMutation(mutationKey, "archive_request.retry", id, () => {
+      retryWithReplay({ mutationKey, id, review }) {
+        return replayRecoveryMutation(mutationKey, "archive_request.retry", id, (transaction) => {
+          if (review) {
+            const current = requireRow(transaction.select().from(archiveRequests)
+              .where(eq(archiveRequests.id, id)).get(), "archive request", id);
+            requireArchiveRequestReview(transaction, current, review, "retry");
+          }
           const retried = this.retry(id);
           return { id: retried.id, status: retried.status };
-        });
+        }, review);
       },
 
         list: listArchiveRequests,
@@ -23755,16 +23859,7 @@ export function createDataAccessInternal(
             );
           }
           return uniqueIds.flatMap((archiveRequestId) => {
-            const job = database
-              .select()
-              .from(archiveJobs)
-              .where(eq(archiveJobs.archiveRequestId, archiveRequestId))
-              .orderBy(
-                desc(archiveJobs.attemptOrdinal),
-                desc(archiveJobs.id),
-              )
-              .limit(1)
-              .get();
+            const job = latestArchiveJobForRequest(database, archiveRequestId);
             return job === undefined ? [] : [job];
           });
         },

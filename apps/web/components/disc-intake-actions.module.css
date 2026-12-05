@@ -1,0 +1,63 @@
+.actions,
+.feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: .65rem;
+}
+
+.actions button,
+.investigate,
+.feedback button {
+  min-height: 44px;
+  border: 1px solid currentColor;
+  border-radius: .6rem;
+  padding: .55rem .8rem;
+  font: inherit;
+  font-weight: 600;
+}
+
+.primary,
+.investigate {
+  background: #195b50;
+  color: #fff;
+}
+
+.investigate {
+  display: inline-flex;
+  align-items: center;
+}
+
+.actions button[aria-disabled="true"] {
+  opacity: .65;
+  cursor: default;
+}
+
+.control p,
+.feedback p {
+  margin: .35rem 0 0;
+}
+
+.feedback {
+  align-items: center;
+  padding: .75rem 0;
+}
+
+.feedback p {
+  flex-basis: 100%;
+}
+
+.dialog {
+  width: min(30rem, calc(100% - 2rem));
+  border-radius: 1rem;
+  border: 1px solid currentColor;
+  padding: 1.25rem;
+}
+
+.dialog h2 {
+  margin-top: 0;
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / .55);
+}

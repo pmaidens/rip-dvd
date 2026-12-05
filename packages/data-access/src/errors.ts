@@ -22,6 +22,14 @@ export class DomainInvariantError extends Error {
   }
 }
 
+export class StaleArchivingReviewError extends DomainInvariantError {
+  readonly code = "STALE_ARCHIVING_REVIEW";
+
+  constructor(message: string, readonly current: Record<string, unknown>) {
+    super(message);
+  }
+}
+
 export class MutationKeyConflictError extends DomainInvariantError {
   constructor() {
     super("Mutation key has already been used for different operation or inputs");

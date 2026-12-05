@@ -1,3 +1,6 @@
+export type { DiscIntakeAction, DiscIntakeMutationAction } from "./disc-intake-actions.js";
+export { InvalidArchivingReviewError } from "./archiving-review.js";
+import { parseArchiveRequestReview, parseArchiveSourceReview, parseInspectionRetryReview } from "./archiving-review.js";
 export {
   readDiscIntakeHistory,
   readDiscIntakeReport,
@@ -591,6 +594,7 @@ export function createApplicationOperations(
       mutationKey: unknown;
       detectedDiscId: string;
       evidenceFormat?: unknown;
+      review?: unknown;
     }) => {
       const mutationKey = parseMutationKey(input.mutationKey);
       const detectedDiscId = input.detectedDiscId.trim();
@@ -606,6 +610,7 @@ export function createApplicationOperations(
       const request = access.archiveRequests.submit({
         mutationKey,
         detectedDiscId: detectedDiscId as DetectedDiscId,
+        review: parseArchiveSourceReview(input.review),
         ...(input.evidenceFormat === undefined
           ? {}
           : { evidenceFormat: input.evidenceFormat }),
@@ -649,24 +654,27 @@ export function createApplicationOperations(
         },
       };
     },
-    cancelArchiveRequest: (input: { mutationKey: unknown; archiveRequestId: string }) => {
+    cancelArchiveRequest: (input: { mutationKey: unknown; archiveRequestId: string; review?: unknown }) => {
       const mutationKey = parseMutationKey(input.mutationKey);
       const archiveRequest = access.archiveRequests.cancelWithReplay({
         mutationKey, id: input.archiveRequestId as ArchiveRequestId,
+        review: parseArchiveRequestReview(input.review, "cancel"),
       });
       return { archiveRequest };
     },
-    retryArchiveRequest: (input: { mutationKey: unknown; archiveRequestId: string }) => {
+    retryArchiveRequest: (input: { mutationKey: unknown; archiveRequestId: string; review?: unknown }) => {
       const mutationKey = parseMutationKey(input.mutationKey);
       const archiveRequest = access.archiveRequests.retryWithReplay({
         mutationKey, id: input.archiveRequestId as ArchiveRequestId,
+        review: parseArchiveRequestReview(input.review, "retry"),
       });
       return { archiveRequest };
     },
-    retryDiscInspection: (input: { mutationKey: unknown; discInspectionId: string }) => {
+    retryDiscInspection: (input: { mutationKey: unknown; discInspectionId: string; review?: unknown }) => {
       const mutationKey = parseMutationKey(input.mutationKey);
       const inspection = access.discInspections.requestRetryWithReplay({
         mutationKey, id: input.discInspectionId as DiscInspectionId,
+        review: parseInspectionRetryReview(input.review),
       });
       return { inspection };
     },

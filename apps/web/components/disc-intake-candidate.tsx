@@ -13,6 +13,7 @@ import { DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdenti
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { PreviousDiscs, type PreviousDiscReturn } from "./previous-discs";
+import { DiscIntakeActions } from "./disc-intake-actions";
 import styles from "./disc-intake-candidate.module.css";
 
 const selectionKey = "rip-dvd.disc-intake.drive";
@@ -127,6 +128,8 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
         </details>
       )}
       {!archive && attentionDetails}
+      {insertion.state === "inserted" && insertion.archiveRequest?.waiting?.message &&
+        <p className={styles.savedArchive}>{insertion.archiveRequest.waiting.message}</p>}
       {insertion.state === "inserted" && insertion.unavailable.filter((kind) => unavailableLabels[kind] !== status.label).map((kind) => (
         <p className={styles.savedArchive} key={kind}>{unavailableLabels[kind]}</p>
       ))}
@@ -289,10 +292,11 @@ export function DiscIntakeCandidate() {
   }
 
   function handleArrow(event: KeyboardEvent<HTMLElement>) {
-    if (!multiple || event.target === identifyButton.current || (event.target as HTMLElement).closest("dialog") ||
+    const focusTarget = event.target as HTMLElement;
+    if (!multiple || focusTarget === identifyButton.current || focusTarget.closest("dialog") ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    const focusedChip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-drive-id]");
+    const focusedChip = focusTarget.closest<HTMLButtonElement>("button[data-drive-id]");
     const from = focusedChip?.dataset.driveId ?? selectedId;
     if (!from) return;
     event.preventDefault();
@@ -319,8 +323,8 @@ export function DiscIntakeCandidate() {
   }
 
   const inspection = selected?.insertion.state === "empty" ? null : selected?.insertion.inspection;
-  const reportAttemptId = inspection?.reportAttemptId;
   const insertion = selected?.insertion.state === "inserted" ? selected.insertion : null;
+  const actions = selected && "actions" in selected.insertion ? selected.insertion.actions : [];
   const recordId = insertion?.discRecord.state === "associated" ? insertion.discRecord.id : null;
 
   function openIdentification(target: Omit<DiscIdentificationTarget, "historyId">) {
@@ -374,7 +378,6 @@ export function DiscIntakeCandidate() {
   const request = insertion?.archiveRequest;
   const archive = insertion?.originalDiscArchive;
   const recoveryControls = insertion?.archiveRecovery?.controls;
-  const failedJob = insertion?.archiveJob?.status === "failed" ? insertion.archiveJob : null;
 
   const previous = multiple && selected ? adjacent(selected.id, -1) : null;
   const next = multiple && selected ? adjacent(selected.id, 1) : null;
@@ -467,6 +470,10 @@ export function DiscIntakeCandidate() {
               {insertion.identification ? "Edit identification" : "Identify disc"}
             </button>
           } />
+          <DiscIntakeActions actions={actions} scope="carousel" driveId={selected.id}
+            label={insertion?.identification?.title ?? insertion?.label ?? null} lastKnown={lastKnown}
+            rememberFocus={rememberFocus} refresh={() => watcher.current?.refresh()}
+            focusFallback={() => selectedHeading.current ?? intakeHeading.current} />
           <ArchiveRecoveryControls
             target={archive && recoveryControls ? {
               controls: recoveryControls,
@@ -482,23 +489,11 @@ export function DiscIntakeCandidate() {
               <Link href={inspectionHref(inspection.id, { driveId: selected.id })}
                 onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id))}
                 data-intake-focus={inspectionReturnFocus(inspection.id)}>View details</Link>
-              {reportAttemptId && (
-                <Link href={inspectionHref(inspection.id, {
-                  driveId: selected.id, attemptId: reportAttemptId, triggeringAttemptId: reportAttemptId,
-                })}
-                  onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id, reportAttemptId))}
-                  data-intake-focus={inspectionReturnFocus(inspection.id, reportAttemptId)}>Investigate problem</Link>
-              )}
             </div>
           )}
           {(request || archive) && <div className={styles.inspectionLinks}>
             {request && <Link href={archiveDetailHref("archive-requests", request.id, { driveId: selected.id })}
               onNavigate={() => rememberFocus(`archive:${request.id}`)} data-intake-focus={`archive:${request.id}`}>View Archive Request</Link>}
-            {failedJob && request?.id === failedJob.archiveRequestId &&
-              <Link href={archiveDetailHref("archive-requests", request.id, {
-                driveId: selected.id, attemptId: failedJob.id, focus: `archive:${request.id}:report:${failedJob.id}`,
-              })} onNavigate={() => rememberFocus(`archive:${request.id}:report:${failedJob.id}`)}
-                data-intake-focus={`archive:${request.id}:report:${failedJob.id}`}>Investigate Archive Job</Link>}
             {archive && <Link href={archiveDetailHref("original-disc-archives", archive.id, { driveId: selected.id })}
               onNavigate={() => rememberFocus(`archive:${archive.id}`)} data-intake-focus={`archive:${archive.id}`}>View Original Disc Archive</Link>}
           </div>}

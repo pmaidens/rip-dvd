@@ -5,7 +5,7 @@ import type { DataAccess } from "@rip-dvd/data-access";
 import { getDataAccess } from "../../../../lib/data-access";
 import {
   recoveryMutationResponse,
-  requiredMutationKey,
+  reviewedMutationInput,
   runTrustedMutationRoute,
 } from "../../../../lib/server/trusted-mutation-route";
 
@@ -24,10 +24,10 @@ export async function createArchiveRequestCancellationRoute(
       unavailableError: "Archive Request cancellation is unavailable",
     },
     async () => {
-      const mutationKey = await requiredMutationKey(request);
-      if (mutationKey instanceof Response) return mutationKey;
+      const input = await reviewedMutationInput(request);
+      if (input instanceof Response) return input;
       return recoveryMutationResponse(() =>
-        createApplicationOperations(getAccess()).cancelArchiveRequest({ mutationKey, archiveRequestId: id }));
+        createApplicationOperations(getAccess()).cancelArchiveRequest({ ...input, archiveRequestId: id }));
     },
   );
 }

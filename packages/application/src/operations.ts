@@ -1,3 +1,4 @@
+import { archiveRequestAgainActions, archiveRequestIntakeActions, archiveSourceAction, inspectionIntakeActions } from "./disc-intake-actions.js";
 import {
   describeCurrentDiscInspectionAttempt,
   describeDiscInspectionCollectionAvailability,
@@ -542,6 +543,13 @@ function summarizeDiscInspection(
   } = inspection;
   const [drive] = access.catalog.listOpticalDrives({ ids: [opticalDriveId] });
   const hasActiveProgress = isCurrent && status === "running" && phase !== "retry_wait";
+  const attempt = describeCurrentDiscInspectionAttempt(access, inspection);
+  const intakeActions = inspectionIntakeActions(inspection, attempt.hasCurrentReport ? attempt.currentAttemptId : null);
+  if (isCurrent && status === "completed" && detectedDiscId) {
+    const action = archiveSourceAction(access, detectedDiscId);
+    if ((!action.review || action.review.inspectionId === id) &&
+      action.blockingReason?.code !== "ARCHIVE_REQUEST_EXISTS") intakeActions.push(action);
+  }
   return {
     id, opticalDriveId, detectedDiscId, status, phase, isCurrent, volumeLabel,
     discRecord: describeInspectionDiscRecord(inspection),
@@ -555,7 +563,8 @@ function summarizeDiscInspection(
     bytesHashed: hasActiveProgress ? bytesHashed : null,
     totalBytes: hasActiveProgress ? totalBytes : null,
     reasonCode,
-    ...describeCurrentDiscInspectionAttempt(access, inspection),
+    ...attempt,
+    intakeActions,
     availableActions: inspectionActions(inspection),
     collectionAvailability: describeDiscInspectionCollectionAvailability(access, id),
   };
@@ -825,8 +834,9 @@ function summarizeArchiveRequest(access: ConsistentReadAccess, request: ArchiveR
     cancellationRequestedAt: request.cancellationRequestedAt?.toISOString() ?? null,
     waiting: describeArchiveRequestWaitingStatus(access.archiveRequests.waitingStatus(request.id)),
     currentAttemptId: latest?.id ?? null,
-    savedArchiveId: request.status === "fulfilled" ? latest?.originalDiscArchiveId ?? null : null,
+    savedArchiveId: access.archiveRequests.findSavedArchiveId(request, latest ?? null),
     collectionAvailability: { attempts: "available" as const },
+    intakeActions: [...archiveRequestIntakeActions(request, latest ?? null), ...archiveRequestAgainActions(access, request)],
     availableActions: requestActions(request).map((action) => ({
       ...action,
       target: { kind: "archive-requests" as const, id: request.id },
