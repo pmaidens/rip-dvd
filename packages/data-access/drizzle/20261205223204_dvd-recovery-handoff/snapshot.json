@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "9bd24a70-68e7-434e-846a-6c3ae320a1cb",
+  "id": "03efce88-c246-41f4-93f2-968968b83c15",
   "prevIds": [
-    "096e5922-8e4c-4bf1-8430-dba8d0d1e158"
+    "6742eb82-bd17-46a9-85cf-6a4f41d89a84"
   ],
   "ddl": [
     {
@@ -52,6 +52,10 @@
     },
     {
       "name": "detected_discs",
+      "entityType": "tables"
+    },
+    {
+      "name": "disc_identification_signing_key",
       "entityType": "tables"
     },
     {
@@ -1783,6 +1787,26 @@
       "name": "updated_at",
       "entityType": "columns",
       "table": "detected_discs"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "disc_identification_signing_key"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "(lower(hex(randomblob(32))))",
+      "generated": null,
+      "name": "secret",
+      "entityType": "columns",
+      "table": "disc_identification_signing_key"
     },
     {
       "type": "text",
@@ -8686,6 +8710,15 @@
         "id"
       ],
       "nameExplicit": false,
+      "name": "disc_identification_signing_key_pk",
+      "table": "disc_identification_signing_key",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
       "name": "disc_inspection_attempts_pk",
       "table": "disc_inspection_attempts",
       "entityType": "pks"
@@ -11294,6 +11327,12 @@
       "name": "detected_discs_status_check",
       "entityType": "checks",
       "table": "detected_discs"
+    },
+    {
+      "value": "\"id\" = 1",
+      "name": "disc_identification_signing_key_singleton",
+      "entityType": "checks",
+      "table": "disc_identification_signing_key"
     },
     {
       "value": "\"id\" is not null",

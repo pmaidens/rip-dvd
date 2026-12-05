@@ -1,10 +1,11 @@
 "use client";
 
-import type { DiscIdentificationReview } from "@rip-dvd/application";
+import type { DiscIdentificationCandidate, DiscIdentificationReview } from "@rip-dvd/application";
 import type { DiscIdentificationDecision } from "@rip-dvd/data-access";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { createMutationKey } from "../lib/mutation-key";
+import { DiscIdentificationSearchFields } from "./disc-identification-search";
 import styles from "./disc-identification-dialog.module.css";
 
 export const discIdentificationHistoryKey = "discIdentificationRecord";
@@ -53,6 +54,9 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const inFlight = useRef(false);
   const [review, setReview] = useState<DiscIdentificationReview | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [queryDraft, setQueryDraft] = useState<string | null>(null);
+  const [candidate, setCandidate] = useState<DiscIdentificationCandidate | null>(null);
+  const [manual, setManual] = useState(false);
   const [archive, setArchive] = useState<Archive>(null);
   const [lastKnown, setLastKnown] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
@@ -62,9 +66,13 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const url = `/api/disc-identification/${encodeURIComponent(target.discRecordId)}`;
   const initial = draftFor(review?.identity ?? null);
   const fields = draft ?? initial;
-  const dirty = fields.kind !== initial.kind || fields.title !== initial.title || fields.season !== initial.season;
+  const suggestedQuery = review?.suggestedQuery ?? "";
+  const query = queryDraft ?? suggestedQuery;
+  const dirty = candidate !== null || query !== suggestedQuery ||
+    fields.kind !== initial.kind || fields.title !== initial.title || fields.season !== initial.season;
   const saving = saveState === "saving";
   const canSave = review !== null && !saving && saveState !== "conflict";
+  const canSaveIdentity = canSave && (manual ? Boolean(fields.title.trim()) : candidate !== null);
 
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -163,17 +171,17 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   }
 
   async function save(action: "save" | "mark-unidentified") {
-    if (!review || !canSave || inFlight.current || finishing.current) return;
+    if (!review || !(action === "save" ? canSaveIdentity : canSave) || inFlight.current || finishing.current) return;
     const title = fields.title.trim();
     const seasonNumber = fields.kind === "tv_show" && fields.season !== "" ? Number(fields.season) : null;
-    if (action === "save" && (!title || (seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)))) {
-      setSaveError(!title ? "Enter a title." : "Enter a non-negative whole Season number, or leave it blank.");
+    if (action === "save" && manual && seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)) {
+      setSaveError("Enter a non-negative whole Season number, or leave it blank.");
       return;
     }
     const input = {
       action,
       expectedDecisionRevision: review.decisionRevision,
-      ...(action === "save" ? { kind: fields.kind, title, seasonNumber } : {}),
+      ...(action === "save" ? manual ? { kind: fields.kind, title, seasonNumber } : { candidate: candidate?.selection } : {}),
     };
     const serialized = JSON.stringify(input);
     const key = pending.current?.input === serialized ? pending.current.key : createMutationKey();
@@ -239,8 +247,15 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
       </dl>
       <p role="status" className={styles.driveMessage}>{driveMessage}</p>
       {!review && <p role="status">{readFailed ? "Disc Identification is unavailable. Retrying…" : "Loading identification…"}</p>}
-      {review && <form onSubmit={(event) => { event.preventDefault(); void save("save"); }}>
-        <fieldset disabled={saving} className={styles.fields}>
+      {review && <>
+        <DiscIdentificationSearchFields url={url} query={query} onQueryChange={setQueryDraft} selected={manual ? null : candidate}
+          choose={(choice) => { setCandidate(choice); setManual(false); }} disabled={saving} />
+        {!manual && candidate && <p className={styles.selection} role="status">Selected candidate · {candidate.title} · {candidate.subject.kind === "movie" ? "Movie" : "TV Show"}
+          {candidate.year !== null && ` · ${candidate.year}`}</p>}
+        <button type="button" aria-expanded={manual} aria-controls="manual-disc-identification"
+          disabled={saving} onClick={() => setManual(!manual)}>{manual ? "Use search results" : "Enter a title manually"}</button>
+        <form onSubmit={(event) => { event.preventDefault(); void save("save"); }}>
+        <fieldset id="manual-disc-identification" hidden={!manual} disabled={!manual || saving} className={styles.fields}>
           <legend>Manual identification</legend>
           <label>Type
             <select value={fields.kind} onChange={(event) => setDraft({
@@ -251,7 +266,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
             </select>
           </label>
           <label>Title
-            <input type="text" required value={fields.title}
+            <input type="text" required maxLength={500} value={fields.title}
               onChange={(event) => setDraft({ ...fields, title: event.target.value })} />
           </label>
           {fields.kind === "tv_show" && <label><span className={styles.fieldLabel}>Season <small>(optional)</small></span>
@@ -264,9 +279,10 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
         <div className={styles.actions}>
           <button ref={unidentifiedButton} type="button" aria-disabled={!canSave}
             onClick={() => void save("mark-unidentified")}>Mark unidentified</button>
-          <button ref={saveButton} type="submit" className={styles.save} aria-disabled={!canSave}>Save</button>
+          <button ref={saveButton} type="submit" className={styles.save} aria-disabled={!canSaveIdentity}>Save</button>
         </div>
-      </form>}
+        </form>
+      </>}
     </div>
   </dialog>;
 }

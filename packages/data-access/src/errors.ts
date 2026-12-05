@@ -36,6 +36,13 @@ export class DiscIdentificationRevisionChangedError extends DomainInvariantError
   }
 }
 
+export class InvalidDiscIdentificationCandidateError extends DomainInvariantError {
+  constructor() {
+    super("The selected candidate is no longer valid for this decision. Search and select it again.");
+    this.name = "InvalidDiscIdentificationCandidateError";
+  }
+}
+
 export class OpticalDriveOrderSaveError extends DomainInvariantError {
   constructor(
     readonly code: "INVALID_ARGUMENTS" | "DRIVE_ORDER_REVISION_CHANGED" | "DRIVE_ORDER_MEMBERSHIP_CHANGED",

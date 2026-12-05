@@ -1482,7 +1482,7 @@ it("inspects a Catalog Review and exposes metadata candidates through read-only 
   });
 
   const lookup: CatalogMetadataLookup = {
-    search: async () => [{ id: 42, kind: "movie", title: "Example Film", year: 2020 }],
+    search: async () => [{ id: 42, kind: "movie", title: "Example Film", year: 2020, titleVariant: "Example Original Title" }],
     getTvDetails: async () => ({ seasons: [] }),
     getTvSeason: async () => { throw new Error("Unexpected season request"); },
   };
@@ -1493,6 +1493,7 @@ it("inspects a Catalog Review and exposes metadata candidates through read-only 
     candidates: [{ id: 42, kind: "movie", title: "Example Film", year: 2020 }],
     proposal: { kind: "movie", tmdbId: 42 },
   });
+  expect(suggestion.result).toHaveProperty("candidates.0", { id: 42, kind: "movie", title: "Example Film", year: 2020 });
   const selected = await current.run(
     ["catalog-review", "suggest", archive.id, "--tmdb-id", "42", "--media-type", "movie"],
     lookup,

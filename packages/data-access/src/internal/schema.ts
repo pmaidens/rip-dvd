@@ -234,6 +234,11 @@ export const discRecords = sqliteTable("disc_records", {
   createdAt: createdAt(),
 }, (table) => [check("disc_records_id_not_null", sql`${table.id} is not null`)]);
 
+export const discIdentificationSigningKey = sqliteTable("disc_identification_signing_key", {
+  id: integer("id").primaryKey(),
+  secret: text("secret").notNull().default(sql`(lower(hex(randomblob(32))))`),
+}, (table) => [check("disc_identification_signing_key_singleton", sql`${table.id} = 1`)]);
+
 export const detectedDiscs = sqliteTable(
   "detected_discs",
   {

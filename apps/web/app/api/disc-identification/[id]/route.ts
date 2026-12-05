@@ -1,7 +1,11 @@
-import { createApplicationOperations, InvalidDiscIdentificationInputError, InvalidMutationKeyError } from "@rip-dvd/application";
+import {
+  configuredTmdbCatalogLookup, createApplicationOperations, InvalidDiscIdentificationInputError, InvalidMutationKeyError,
+  type CatalogMetadataLookup,
+} from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
 import {
-  DiscIdentificationRevisionChangedError, MutationKeyConflictError, RecordNotFoundError, type DataAccess,
+  DiscIdentificationRevisionChangedError, InvalidDiscIdentificationCandidateError, MutationKeyConflictError,
+  RecordNotFoundError, type DataAccess,
 } from "@rip-dvd/data-access";
 
 import { getDataAccess } from "../../../../lib/data-access";
@@ -15,11 +19,13 @@ function errorResponse(code: string, message: string, status: number) {
   return noStoreJsonResponse({ error: { code, message } }, status);
 }
 
-function respond(operation: () => unknown) {
+async function respond(operation: () => unknown) {
   try {
-    return noStoreJsonResponse(operation());
+    return noStoreJsonResponse(await operation());
   } catch (error) {
-    if (error instanceof InvalidDiscIdentificationInputError) return errorResponse("INVALID_ARGUMENTS", error.message, 400);
+    if (error instanceof InvalidDiscIdentificationInputError || error instanceof InvalidDiscIdentificationCandidateError) {
+      return errorResponse("INVALID_ARGUMENTS", error.message, 400);
+    }
     if (error instanceof InvalidMutationKeyError) return errorResponse("INVALID_MUTATION_KEY", error.message, 400);
     if (error instanceof RecordNotFoundError) return errorResponse("NOT_FOUND", error.message, 404);
     if (error instanceof DiscIdentificationRevisionChangedError) {
@@ -35,10 +41,23 @@ export async function createDiscIdentificationRoute(
   id: string,
   getAccess: () => DataAccess = getDataAccess,
   getTrustedOrigin: () => string = () => loadConfig().webTrustedOrigin,
+  getLookup: () => Pick<CatalogMetadataLookup, "search"> | null = configuredTmdbCatalogLookup,
 ): Promise<Response> {
   if (request.method === "GET") {
-    const inspection = new URL(request.url).searchParams.get("inspection") ?? undefined;
-    return respond(() => createApplicationOperations(getAccess()).readDiscIdentification(id, inspection));
+    const parameters = new URL(request.url).searchParams;
+    return respond(() => {
+      const operations = createApplicationOperations(getAccess());
+      if (parameters.has("query") || parameters.has("source")) {
+        if ([...parameters.keys()].some((name) => name !== "query" && name !== "source") ||
+            parameters.getAll("query").length > 1 || parameters.getAll("source").length > 1) {
+          throw new InvalidDiscIdentificationInputError("Provide one title query and optionally one search source.");
+        }
+        return operations.searchDiscIdentification(id, {
+          query: parameters.get("query") ?? undefined, source: parameters.get("source") ?? undefined,
+        }, getLookup);
+      }
+      return operations.readDiscIdentification(id, parameters.get("inspection") ?? undefined);
+    });
   }
   const response = await runTrustedMutationRoute(request, {
     method: "POST", getTrustedOrigin, notFoundError: "Disc Record not found.", unavailableError: unavailableMessage,

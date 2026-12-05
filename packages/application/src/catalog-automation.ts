@@ -23,6 +23,10 @@ export interface CatalogMetadataCandidate {
   year: number | null;
 }
 
+export interface CatalogMetadataSearchCandidate extends CatalogMetadataCandidate {
+  titleVariant?: string;
+}
+
 export type CatalogMetadataSelection = Pick<
   CatalogMetadataCandidate,
   "id" | "kind"
@@ -45,7 +49,7 @@ export interface CatalogMetadataSeason {
 }
 
 export interface CatalogMetadataLookup {
-  search(query: string): Promise<CatalogMetadataCandidate[]>;
+  search(query: string): Promise<CatalogMetadataSearchCandidate[]>;
   getTvDetails(id: number): Promise<CatalogMetadataTvDetails>;
   getTvSeason(id: number, seasonNumber: number): Promise<CatalogMetadataSeason>;
 }
@@ -199,10 +203,7 @@ function likelyDiscKind(titles: readonly DvdTitle[]): CatalogDiscHints["likelyKi
   return "unknown";
 }
 
-export function catalogDiscHints(
-  discLabel: string,
-  titles: readonly DvdTitle[],
-): CatalogDiscHints {
+export function catalogDiscLabelHints(discLabel: string): Omit<CatalogDiscHints, "likelyKind"> {
   const formattedLabel = formatVolumeLabel(discLabel);
   const combined = consumeMarker(formattedLabel, COMBINED_SEASON_DISC_MARKER);
   const season = consumeMarker(combined.remainder, SEASON_MARKER);
@@ -230,14 +231,18 @@ export function catalogDiscHints(
     : null;
   const query = year === null ? titleAndYear : titleWithoutYear;
   return {
-    query: query || formattedLabel,
+    query,
     formattedLabel,
     year,
     seasonNumber,
     discNumber,
     discCount,
-    likelyKind: likelyDiscKind(titles),
   };
+}
+
+export function catalogDiscHints(discLabel: string, titles: readonly DvdTitle[]): CatalogDiscHints {
+  const hints = catalogDiscLabelHints(discLabel);
+  return { ...hints, query: hints.query || hints.formattedLabel, likelyKind: likelyDiscKind(titles) };
 }
 
 function candidateScore(
@@ -553,7 +558,7 @@ export async function suggestCatalog(
   }
   let candidates: CatalogMetadataCandidate[];
   try {
-    candidates = await lookup.search(hints.query);
+    candidates = (await lookup.search(hints.query)).map(({ id, kind, title, year }) => ({ id, kind, title, year }));
   } catch {
     return needsReview(
       hints,

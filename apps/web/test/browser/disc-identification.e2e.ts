@@ -74,7 +74,8 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
     const close = dialog.getByRole("button", { name: "Close", exact: true });
     const save = dialog.getByRole("button", { name: "Save", exact: true });
-    const title = dialog.getByLabel("Title");
+    const title = dialog.getByLabel("Title", { exact: true });
+    const manual = dialog.getByRole("button", { name: "Enter a title manually" });
     const selectedDriveHeading = page.getByRole("heading", { name: driveName, exact: true });
 
     await action.press("ArrowRight");
@@ -83,7 +84,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await action.click();
     await expect(close).toBeFocused();
     await expect(dialog.getByText(originalLabel, { exact: true })).toBeVisible();
-    await expect(title).toBeVisible();
+    await expect(dialog.getByLabel("Title search")).toBeVisible();
     if (info.project.name === "narrow-mobile") {
       expect((await dialog.boundingBox())?.height).toBeGreaterThan(page.viewportSize()!.height * 0.95);
     }
@@ -101,6 +102,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(action).toBeFocused();
 
     await action.click();
+    await manual.click();
     await dialog.getByLabel("Type").selectOption("tv_show");
     await title.fill("Lantern Harbour");
     await dialog.getByLabel(/Season/).fill("2");
@@ -171,6 +173,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await action.click();
     await expect(dialog.getByText("No identification saved", { exact: true })).toBeVisible();
     await expect(dialog.getByText(replacementLabel, { exact: true })).toBeVisible();
+    await manual.click();
     await title.fill("Pending title");
 
     const newer = await page.evaluate(async ({ id, key }) => {
@@ -192,6 +195,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(edit).toBeFocused();
     await edit.click();
     await expect(dialog.getByText("Operator decision")).toBeVisible();
+    await manual.click();
     await expect(title).toHaveValue("The Paper Observatory");
     await dialog.getByRole("button", { name: "Mark unidentified" }).click();
     await expect(dialog).toBeHidden();
@@ -234,6 +238,136 @@ test("moves restored action focus to the drive heading when a delayed observatio
     releaseRefresh();
     await expect(page.getByRole("heading", { name: replacementLabel })).toBeVisible();
     await expect(page.getByRole("heading", { name: driveName, exact: true })).toBeFocused();
+  } finally {
+    access.close();
+  }
+});
+
+test("searches titles, retries TMDB and keeps candidate saves on the original disc", async ({ page }, info) => {
+  test.setTimeout(45_000);
+  const access = await openAccess();
+  try {
+    const variant = `${info.project.name}-${info.retry}`;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-title-search-${variant}`, isEnabled: true, isPresent: true,
+    });
+    const duration = (info.project.name === "desktop" ? 3500 : 3550) + info.retry * 100;
+    const original = await inspectDvd(access, drive.id, "TERN_SIGNAL_S01D02", duration);
+    const localTitle = `A Tern Signal ${variant}`;
+    const localItem = access.catalog.createMediaItem({ kind: "movie", title: localTitle, year: 2020 });
+    access.discIdentification.save({
+      discRecordId: original.inspection.discRecordId!, mutationKey: `synthetic-search-previous-${variant}`,
+      expectedDecisionRevision: 0, identity: { kind: "movie", title: "The Cloud Compass", seasonNumber: null },
+    });
+    const { identificationBaseURL } = info.config.metadata;
+    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.getByRole("button", { name: "Edit identification" }).click();
+    const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+    const query = dialog.getByLabel("Title search");
+    const search = dialog.getByRole("button", { name: "Search", exact: true });
+    const provider = dialog.getByRole("group", { name: "TMDB" });
+    const local = dialog.getByRole("group", { name: "Local Catalog" });
+    const providerMatch = provider.getByRole("radio", { name: /The Tern Signal.*TV Show.*2018.*Signal of the Terns/ });
+    const manual = dialog.getByRole("button", { name: "Enter a title manually" });
+    const manualTitle = dialog.getByLabel("Title", { exact: true });
+    await expect(query).toHaveValue("Tern Signal");
+    await query.fill("!!!");
+    await search.click();
+    await expect(dialog.getByRole("alert")).toHaveText("Enter a title with at least one letter or number.");
+    await expect(provider).toHaveCount(0);
+    await query.fill("Tern\tSignal");
+    await search.click();
+    await expect(dialog.getByRole("alert")).toHaveText("Remove control characters from the title query.");
+    await expect(provider).toHaveCount(0);
+    await query.fill("Tern Signal");
+
+    let failProvider = false;
+    let releaseOlder!: () => void;
+    let startedOlder!: () => void;
+    const olderStarted = new Promise<void>((resolve) => { startedOlder = resolve; });
+    const holdOlder = new Promise<void>((resolve) => { releaseOlder = resolve; });
+    await page.route("**/api/disc-identification/*", async (route) => {
+      const { searchParams } = new URL(route.request().url());
+      if (searchParams.get("source") === "provider") {
+        const title = searchParams.get("query");
+        if (title === "Tern Signal" && failProvider) {
+          failProvider = false;
+          return route.fulfill({ status: 503 });
+        }
+        if (title === "Paper Observatory") {
+          startedOlder();
+          await holdOlder;
+          return route.continue().catch(() => {}); // The editor has already aborted this request.
+        }
+      }
+      await route.continue();
+    });
+    await search.click();
+    await local.getByRole("radio", { name: new RegExp(localTitle) }).check();
+    await expect(local.getByRole("status")).toContainText(/local Catalog match/);
+    await expect(provider.getByRole("status")).toHaveText("1 TMDB match.");
+    await expect(providerMatch).toBeVisible();
+    const renamedTitle = `The Renewed Tern Signal ${variant}`;
+    access.catalog.updateMediaItem(localItem.id, { title: renamedTitle });
+    await search.click();
+    const refreshedLocal = local.getByRole("radio", { name: new RegExp(renamedTitle) });
+    await expect(refreshedLocal).not.toBeChecked();
+    await refreshedLocal.check();
+    await expect(dialog.getByText(new RegExp(`Selected candidate · ${renamedTitle}`))).toBeVisible();
+    await providerMatch.check();
+    await expect(dialog.getByText("The Cloud Compass · Movie")).toBeVisible();
+    await capture(page, `identification-search-${info.project.name}-success`);
+
+    await manual.click();
+    await manualTitle.fill("Synthetic preserved draft");
+    await expect(providerMatch).not.toBeChecked();
+    await providerMatch.check();
+    await expect(manualTitle).toBeHidden();
+    failProvider = true;
+    await search.click();
+    await expect(provider.getByText("TMDB search failed.")).toBeVisible();
+    await expect(refreshedLocal).toBeVisible();
+    await expect(dialog.getByText(/Selected candidate · The Tern Signal/)).toBeVisible();
+    await capture(page, `identification-search-${info.project.name}-retry`);
+    await provider.getByRole("button", { name: "Retry search" }).click();
+    await expect(providerMatch).toBeChecked();
+    await expect(query).toHaveValue("Tern Signal");
+    await manual.click();
+    await expect(manualTitle).toHaveValue("Synthetic preserved draft");
+    await dialog.getByRole("button", { name: "Use search results" }).click();
+
+    await query.fill("Paper Observatory");
+    await search.click();
+    await olderStarted;
+    await expect(provider.getByText("Searching TMDB…")).toBeVisible();
+    await query.fill("Tern Signal");
+    await search.click();
+    releaseOlder();
+    await expect(providerMatch).toBeChecked();
+    await expect(provider.getByRole("radio")).toHaveCount(1);
+
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    const replacement = await inspectDvd(access, drive.id, "DVD_VIDEO", duration + 10);
+    await expect(dialog.getByText(/Another disc is in the drive/)).toBeVisible();
+    await expect(providerMatch).toBeChecked();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(access.discIdentification.find(original.inspection.discRecordId!)?.identity).toMatchObject({
+      title: "The Tern Signal", subject: { kind: "tv_show", source: "tmdb", id: 205 },
+    });
+    expect(access.discIdentification.find(replacement.inspection.discRecordId!)?.identity).toBeNull();
+
+    await page.getByRole("button", { name: "Identify disc", exact: true }).click();
+    await expect(query).toHaveValue("");
+    await query.fill("Silent Quay");
+    await search.click();
+    await expect(provider.getByText("TMDB search failed.")).toBeVisible();
+    await manual.click();
+    await manualTitle.fill("Silent Quay");
+    await capture(page, `identification-search-${info.project.name}-manual`);
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText("Identification saved for Silent Quay.")).toBeVisible();
   } finally {
     access.close();
   }

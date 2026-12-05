@@ -1,6 +1,6 @@
 import type {
-  CatalogMetadataCandidate,
   CatalogMetadataLookup,
+  CatalogMetadataSearchCandidate,
   CatalogMetadataSeason,
   CatalogMetadataTvDetails,
 } from "./catalog-automation.js";
@@ -42,34 +42,22 @@ function yearFromDate(value: unknown): number | null {
     : null;
 }
 
-function candidate(value: unknown): CatalogMetadataCandidate | null {
+function candidate(value: unknown): CatalogMetadataSearchCandidate | null {
   const item = record(value);
   const id = integer(item?.id);
   const mediaType = item?.media_type;
   if (!item || id === null || id < 1) return null;
-  if (mediaType === "movie") {
-    const title = textValue(item.title) ?? textValue(item.original_title);
-    return title === null
-      ? null
-      : {
-        id,
-        kind: "movie",
-        title,
-        year: yearFromDate(item.release_date),
-      };
-  }
-  if (mediaType === "tv") {
-    const title = textValue(item.name) ?? textValue(item.original_name);
-    return title === null
-      ? null
-      : {
-        id,
-        kind: "tv_show",
-        title,
-        year: yearFromDate(item.first_air_date),
-      };
-  }
-  return null;
+  if (mediaType !== "movie" && mediaType !== "tv") return null;
+  const movie = mediaType === "movie";
+  const originalTitle = textValue(movie ? item.original_title : item.original_name);
+  const title = textValue(movie ? item.title : item.name) ?? originalTitle;
+  return title === null ? null : {
+    id,
+    kind: movie ? "movie" : "tv_show",
+    title,
+    year: yearFromDate(movie ? item.release_date : item.first_air_date),
+    ...(originalTitle && originalTitle !== title ? { titleVariant: originalTitle } : {}),
+  };
 }
 
 function tvDetails(value: unknown): CatalogMetadataTvDetails {
@@ -142,6 +130,11 @@ export function tmdbCredentialFromEnvironment(
     : apiKey
     ? { kind: "api_key", apiKey }
     : null;
+}
+
+export function configuredTmdbCatalogLookup(): CatalogMetadataLookup | null {
+  const credential = tmdbCredentialFromEnvironment();
+  return credential ? createTmdbCatalogLookup(credential) : null;
 }
 
 export function createTmdbCatalogLookup(

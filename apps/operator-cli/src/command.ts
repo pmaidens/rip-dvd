@@ -5,6 +5,7 @@ import { readStructuredObject, StructuredInputError } from "./structured-input.j
 import {
   CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
+  configuredTmdbCatalogLookup,
   DiscIntakeEvidenceError,
   PreviousDiscsListChangedError,
   InvalidDiscIdentificationInputError,
@@ -57,6 +58,7 @@ import {
 import { loadConfig } from "@rip-dvd/config";
 import {
   DiscIdentificationRevisionChangedError,
+  InvalidDiscIdentificationCandidateError,
   DomainInvariantError,
   EncodeWorkConflictError,
   DvdRecoveryStorageUnavailableError,
@@ -191,12 +193,13 @@ const commandDefinitions = [
   },
   {
     name: "disc-identification",
-    description: "Read or save the identification of a durable Disc Record.",
-    usage: "rip-dvd disc-identification show <disc-record-id> [--inspection <disc-inspection-id>] | save|mark-unidentified <disc-record-id> --key <key> (--json <object>|--stdin|--file <path>)",
+    description: "Read, search, or save the identification of a durable Disc Record.",
+    usage: "rip-dvd disc-identification show <disc-record-id> [--inspection <disc-inspection-id>] | search <disc-record-id> --query <title> [--source <local|provider|both>] | save|mark-unidentified <disc-record-id> --key <key> (--json <object>|--stdin|--file <path>)",
     inputs: {
-      arguments: ["show|save|mark-unidentified", "disc-record-id"],
-      options: ["--inspection (show)", "--key", "--json", "--stdin", "--file"],
+      arguments: ["show|search|save|mark-unidentified", "disc-record-id"],
+      options: ["--inspection (show)", "--query (search)", "--source (search, defaults to both)", "--key", "--json", "--stdin", "--file"],
       saveBody: { expectedDecisionRevision: "non-negative integer", kind: "movie|tv_show", title: "required", seasonNumber: "optional non-negative integer for TV" },
+      candidateSaveBody: { expectedDecisionRevision: "non-negative integer", candidate: "selection object from a search result" },
       markUnidentifiedBody: ["expectedDecisionRevision"],
     },
     example: `rip-dvd disc-identification save synthetic-record --key synthetic-decision --json '{"expectedDecisionRevision":0,"kind":"movie","title":"The Tern Signal"}'`,
@@ -1820,7 +1823,7 @@ function runArchivingSettings(args: readonly string[], io: CommandIO) {
   }
 }
 
-function runDiscIdentification(args: readonly string[], io: CommandIO) {
+async function runDiscIdentification(args: readonly string[], io: CommandIO) {
   const [action, id, ...flags] = args;
   const invalidOptions = "Invalid Disc Identification options.";
   try {
@@ -1829,8 +1832,16 @@ function runDiscIdentification(args: readonly string[], io: CommandIO) {
       return withAccess(io.openAccess, (access) =>
         createApplicationOperations(access).readDiscIdentification(id, options.get("--inspection")));
     }
+    if (action === "search") {
+      const options = parseNamedOptions(flags, ["--query", "--source"], invalidOptions);
+      const { getLookup = configuredTmdbCatalogLookup } = io;
+      return await withAccessAsync(io.openAccess, (access) =>
+        createApplicationOperations(access).searchDiscIdentification(
+          id, { query: options.get("--query"), source: options.get("--source") }, getLookup,
+        ));
+    }
     if (action !== "save" && action !== "mark-unidentified") {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-identification show, save or mark-unidentified.", 2);
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-identification show, search, save or mark-unidentified.", 2);
     }
     const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], invalidOptions);
     const mutationKey = mutationKeyFromOptions(options);
@@ -1842,7 +1853,8 @@ function runDiscIdentification(args: readonly string[], io: CommandIO) {
       createApplicationOperations(access).saveDiscIdentification(id, action, { ...decision, mutationKey }));
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
-    if (error instanceof InvalidDiscIdentificationInputError || error instanceof StructuredInputError) {
+    if (error instanceof InvalidDiscIdentificationInputError || error instanceof InvalidDiscIdentificationCandidateError ||
+        error instanceof StructuredInputError) {
       throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
     }
     if (error instanceof InvalidMutationKeyError) throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);
@@ -2493,7 +2505,7 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     }
     if (name === "disc-identification") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
-        ? help(name) : runDiscIdentification(rest, io));
+        ? help(name) : await runDiscIdentification(rest, io));
       return 0;
     }
     if (name === "optical-drive-order") {
