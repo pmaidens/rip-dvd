@@ -11,6 +11,7 @@ import { formatDuration } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdentificationTarget } from "./disc-identification-dialog";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
+import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { PreviousDiscs, type PreviousDiscReturn } from "./previous-discs";
 import styles from "./disc-intake-candidate.module.css";
 
@@ -288,7 +289,7 @@ export function DiscIntakeCandidate() {
   }
 
   function handleArrow(event: KeyboardEvent<HTMLElement>) {
-    if (!multiple || event.target === identifyButton.current ||
+    if (!multiple || event.target === identifyButton.current || (event.target as HTMLElement).closest("dialog") ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     const focusedChip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-drive-id]");
@@ -372,6 +373,7 @@ export function DiscIntakeCandidate() {
   const outcomeFocus = lastOutcome ? `outcome:${lastOutcome.target.kind}:${lastOutcome.target.id}` : null;
   const request = insertion?.archiveRequest;
   const archive = insertion?.originalDiscArchive;
+  const recoveryControls = insertion?.archiveRecovery?.controls;
   const failedJob = insertion?.archiveJob?.status === "failed" ? insertion.archiveJob : null;
 
   const previous = multiple && selected ? adjacent(selected.id, -1) : null;
@@ -465,6 +467,16 @@ export function DiscIntakeCandidate() {
               {insertion.identification ? "Edit identification" : "Identify disc"}
             </button>
           } />
+          <ArchiveRecoveryControls
+            target={archive && recoveryControls ? {
+              controls: recoveryControls,
+              label: insertion?.identification?.title ?? insertion?.label ?? "Unlabelled disc",
+              href: archiveDetailHref("original-disc-archives", archive.id, { driveId: selected.id }),
+            } : null}
+            lastKnown={lastKnown}
+            focusFallback={selectedHeading}
+            refresh={() => watcher.current?.refresh()}
+          />
           {inspection && (
             <div className={styles.inspectionLinks}>
               <Link href={inspectionHref(inspection.id, { driveId: selected.id })}

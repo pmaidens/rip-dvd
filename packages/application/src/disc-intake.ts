@@ -1,8 +1,6 @@
 import {
   DomainInvariantError,
   DVD_RECOVERY_EVIDENCE_ENCODING,
-  DvdCheckpointReadFault,
-  RecordNotFoundError,
   dvdDiscVerificationCheckpointIsCurrent,
   dvdDiscVerificationInsertionIsCurrent,
   type ArchiveJob,
@@ -16,10 +14,13 @@ import {
   type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
 import {
-  ArchiveImageOwnershipError, defaultArchiveImageOwnership, type ArchiveImageOwnership,
+  defaultArchiveImageOwnership, type ArchiveImageOwnership,
 } from "@rip-dvd/worker-runtime";
 
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
+import {
+  observeRecoveryCheckpoint, readArchiveRecoveryControls, verifyRecoveryControlCheckpoint, type RecoveryCheckpointObservation,
+} from "./archive-recovery-controls.js";
 import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
 import { describeInspectionDiscRecord } from "./disc-record.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
@@ -34,10 +35,7 @@ import {
 
 type Unavailable = "archive_request" | "original_disc_archive" | "archive_recovery" | "checkpoint";
 type Condition = ReturnType<typeof intakePresentation>["status"];
-type CheckpointResult = "verified" | "unconfirmed" | "fault";
-type CheckedCheckpoints = ReadonlyMap<OriginalDiscArchiveId, CheckpointResult>;
-// An unavailable measurement must not hold up the rest of the observation.
-const checkpointObservationTimeoutMs = 2_000;
+type CheckedCheckpoints = ReadonlyMap<OriginalDiscArchiveId, RecoveryCheckpointObservation>;
 
 function readRelated<T>(unavailable: Unavailable[], kind: Unavailable, read: () => T) {
   try {
@@ -153,6 +151,9 @@ function readArchive(
     workStatus: currentWork?.status ?? null,
     passAttempted: passAttempted(recovery),
   } : null;
+  function readControls() {
+    return recovery ? readArchiveRecoveryControls(access, recovery, header, reconciliation) : null;
+  }
 
   // A running pass can advance the durable checkpoint without changing lifecycle state.
   const recoveryChangedAt = recovery?.status === "running" && currentWork
@@ -161,7 +162,7 @@ function readArchive(
 
   // These observations all use the captured database facts. Filesystem checks
   // happen outside the transaction and can only corroborate that exact header.
-  function present(authority: CheckpointResult | undefined) {
+  function present(authority: RecoveryCheckpointObservation | undefined) {
     const authoritative = authority === "verified" ? header : null;
     const checkpointFault = authority === "fault";
     const visibleVerification = verificationTerminal && !authoritative ? null : verification;
@@ -204,7 +205,7 @@ function readArchive(
     };
   }
   return {
-    headerToVerify, verificationExecuting, originalDiscArchive, archiveRecovery, present,
+    headerToVerify, verificationExecuting, originalDiscArchive, archiveRecovery, present, readControls,
     detectedDiscId: archive.detectedDiscId,
     changedAt: Math.max(
       archive.archivedAt.getTime(),
@@ -372,9 +373,11 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       archiveJob: currentJob ? describeJob(currentJob, observedAt) : null,
     };
     const copyMetric = currentJob?.status === "running" ? archivingMetric(currentJob) : null;
+    const controls = archive?.readControls();
 
     return (checked: CheckedCheckpoints) => {
-      const archiveView = archive ? archive.present(checked.get(archive.originalDiscArchive.id)) : null;
+      const authority = archive ? checked.get(archive.originalDiscArchive.id) : undefined;
+      const archiveView = archive?.present(authority);
       const archiveOnDrive = archiveView?.forInspection(inspection.id);
       const elsewhere = otherVerifications.map((entry) => entry.present(checked.get(entry.originalDiscArchive.id)));
       const conditions = [
@@ -391,7 +394,10 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
           originalDiscArchive: archive && archiveView ? {
             ...archive.originalDiscArchive, sourceContinuityRisk: archiveView.sourceContinuityRisk,
           } : null,
-          archiveRecovery: archive?.archiveRecovery ? { ...archive.archiveRecovery, verification: archiveOnDrive?.verification ?? null } : null,
+          archiveRecovery: archive?.archiveRecovery ? {
+            ...archive.archiveRecovery, verification: archiveOnDrive?.verification ?? null,
+            controls: controls ? verifyRecoveryControlCheckpoint(controls, authority) : null,
+          } : null,
           recoveryVerifications: elsewhere.flatMap(({ observedVerification }) => observedVerification ? [observedVerification] : []),
           checkpoint: archiveView?.checkpoint ?? null,
           unavailable: [...unavailable, ...archiveView?.unavailable ?? []],
@@ -493,32 +499,6 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
   };
 }
 
-async function verifyIntakeCheckpoint(
-  access: DataAccess,
-  header: DvdArchiveEvidenceHeader,
-  ownership: ArchiveImageOwnership,
-  signal?: AbortSignal,
-): Promise<CheckpointResult> {
-  const deadline = AbortSignal.timeout(checkpointObservationTimeoutMs);
-  const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  try {
-    const checkpoint = await access.readDvdCheckpoint(header.originalDiscArchiveId, ownership, { signal: readSignal, passive: true });
-    signal?.throwIfAborted();
-    if (deadline.aborted) return "unconfirmed";
-    return checkpoint?.id === header.currentManifestId && checkpoint.revision === header.currentManifestRevision &&
-      checkpoint.manifestDigest === header.currentManifestDigest ? "verified" : "unconfirmed";
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (deadline.aborted ||
-      (error instanceof DvdCheckpointReadFault && error.code === "DVD_EVIDENCE_CHANGED_DURING_READ") ||
-      (error instanceof ArchiveImageOwnershipError && error.code === "WRITER_NOT_QUIESCENT") ||
-      error instanceof RecordNotFoundError) return "unconfirmed";
-    if (error instanceof DomainInvariantError || error instanceof DvdCheckpointReadFault ||
-      error instanceof ArchiveImageOwnershipError) return "fault";
-    throw error;
-  }
-}
-
 async function observeDiscIntake(
   access: DataAccess,
   includeLastOutcomes: boolean,
@@ -528,7 +508,7 @@ async function observeDiscIntake(
   signal?.throwIfAborted();
   const snapshot = access.readConsistentSnapshot((reader) => readDiscIntakeSnapshot(reader, includeLastOutcomes));
   const checked = await Promise.all([...snapshot.headersToVerify].map(async ([id, header]) =>
-    [id, await verifyIntakeCheckpoint(access, header, ownership, signal)] as const));
+    [id, await observeRecoveryCheckpoint(access, header, ownership, signal)] as const));
   signal?.throwIfAborted();
   return snapshot.present(new Map(checked));
 }

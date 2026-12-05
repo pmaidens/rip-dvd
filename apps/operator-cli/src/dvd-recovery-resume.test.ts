@@ -153,6 +153,11 @@ it("replays Resume after process restart and reports stale identities", async ()
       },
     },
   });
+  expect(await fixture.run([
+    "archive-recovery", "stop", seeded.recoveryId, "--key", "synthetic-stop-after-resume",
+    "--attempt-id", committed.archiveRecovery.attemptId,
+  ])).toMatchObject({ exitCode: 0, result: { operation: { status: "stopping" } } });
+  expect(invokeInNewProcess(fixture, args)).toEqual({ exitCode: 0, result: expected });
 }, 20_000);
 
 it("waits durably for a disc and allows Stop while waiting", async () => {

@@ -26,6 +26,7 @@ export {
 export { describeArchiveJobTiming, type ArchiveJobTiming } from "./archive-job-timing.js";
 export { PreviousDiscsListChangedError, type DiscIntakeDetailTarget } from "./disc-intake-retained.js";
 export type { DiscIntakeDrive, DiscIntakeOverview, PreviousDiscsPage } from "./disc-intake.js";
+export type { ArchiveRecoveryControls } from "./archive-recovery-controls.js";
 export type { OpticalDriveOrderReview } from "./optical-drive-order.js";
 export { InvalidDiscIdentificationInputError, type DiscIdentificationReview } from "./disc-identification.js";
 import { readDiscIdentification, saveDiscIdentification } from "./disc-identification.js";

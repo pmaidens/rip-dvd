@@ -9,6 +9,7 @@ import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { archiveDetailHref, archiveDetailOrigin, candidateHref, inspectionHref, type ArchiveDetailKind } from "../lib/disc-inspection-navigation";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
+import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { ArchiveSourceEvidence } from "./archive-source-evidence";
 import { DetailHistoryPage, DisplayedReport, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
 import styles from "./disc-intake-details.module.css";
@@ -72,14 +73,17 @@ function ArchiveState({ item }: { item: OriginalArchiveSummary }) {
   </section>;
 }
 
-function RecoveryState({ item, lastKnown, inspectionDetails }: {
+function RecoveryState({ item, lastKnown, refresh, href, inspectionDetails }: {
   item: OriginalArchiveSummary;
   lastKnown: boolean;
+  refresh(): void;
+  href: string;
   inspectionDetails: (id: string) => string;
 }) {
   const { recovery, checkpoint } = item;
+  const heading = useRef<HTMLHeadingElement>(null);
   return <section className={styles.panel} aria-labelledby="archive-recovery-heading">
-    <h2 id="archive-recovery-heading">Archive Recovery</h2>
+    <h2 id="archive-recovery-heading" ref={heading} tabIndex={-1}>Archive Recovery</h2>
     {!recovery ? <p>No Archive Recovery was recorded.</p> : <>
       <dl className={styles.facts}>
         <div><dt>Current recovery status</dt><dd role="status">{words(recovery.recoveryStatus)}</dd></div>
@@ -97,11 +101,11 @@ function RecoveryState({ item, lastKnown, inspectionDetails }: {
           {recovery.reconciliation.outcome && <div><dt>Checkpoint reconciliation outcome</dt><dd>{words(recovery.reconciliation.outcome)}</dd></div>}
           {recovery.reconciliation.failureCode && <div><dt>Checkpoint reconciliation fault</dt><dd>{recovery.reconciliation.failureCode}</dd></div>}
         </>}
-        {recovery.speedRequestResult && <div><dt>Drive speed request</dt>
-          <dd>{words(recovery.speedRequestResult.mode)} · {words(recovery.speedRequestResult.outcome)}</dd>
-        </div>}
       </dl>
-      <ActionAvailability actions={recovery.availableActions} lastKnown={lastKnown} />
+      <ArchiveRecoveryControls target={{ controls: recovery.controls, label: item.label || "Unlabelled disc", href }}
+        lastKnown={lastKnown} focusFallback={heading} refresh={refresh} />
+      <ActionAvailability actions={recovery.availableActions.filter(({ name }) =>
+        name === "reconcile" || !recovery.controls[name].applicable)} lastKnown={lastKnown} />
       <EvidenceDisclosure label="Recovery history">
         <DetailHistoryPage<RecoveryHistoryPage>
           url={`/api/disc-intake/history?${new URLSearchParams({ kind: "original-disc-archives", id: item.id })}`}
@@ -221,7 +225,8 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
           </div>
         </> : <p>The initial Archive Job is unavailable.</p>}
       </section>
-      <RecoveryState item={item} lastKnown={lastKnown} inspectionDetails={inspectionDetails} />
+      <RecoveryState key={item.id} item={item} lastKnown={lastKnown} refresh={() => read.reload()}
+        inspectionDetails={inspectionDetails} href={archiveDetailHref(kind, id, routeOptions)} />
     </>}
   </main>;
 }
