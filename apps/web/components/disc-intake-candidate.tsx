@@ -146,7 +146,11 @@ export function DiscIntakeCandidate() {
   const [editor, setEditor] = useState<DiscIdentificationTarget | null>(null);
   const [identificationStatus, setIdentificationStatus] = useState("");
   const editing = useRef(false);
-  const identificationReturn = useRef<DiscIdentificationTarget | null>(null);
+  const identificationReturn = useRef<{
+    discRecordId: string;
+    driveId: string;
+    focusedButton?: HTMLElement;
+  } | null>(null);
   const identifyButton = useRef<HTMLButtonElement>(null);
   const watcher = useRef<ReturnType<typeof watchDiscIntake> | null>(null);
   const main = useRef<HTMLElement>(null);
@@ -182,6 +186,10 @@ export function DiscIntakeCandidate() {
         const focused = document.activeElement;
         if (focused instanceof HTMLElement && driveStrip.current?.contains(focused)) {
           focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
+        }
+        if (focused instanceof HTMLElement && focused === identifyButton.current) {
+          const { discRecordId, driveId } = focused.dataset;
+          if (discRecordId && driveId) identificationReturn.current ??= { discRecordId, driveId, focusedButton: focused };
         }
         setOverview(snapshot);
         if (snapshot.counts) setCounts(snapshot.counts);
@@ -311,17 +319,19 @@ export function DiscIntakeCandidate() {
     if (saved) {
       const label = saved.identity?.title ?? editor?.label ?? "the edited disc";
       setIdentificationStatus(saved.identity ? `Identification saved for ${label}.` : `Marked ${label} unidentified.`);
-      watcher.current?.refresh();
     }
+    watcher.current?.refresh();
   }
 
   useLayoutEffect(() => {
     const target = identificationReturn.current;
     if (editor || !target) return;
     identificationReturn.current = null;
+    const active = document.activeElement;
+    if (target.focusedButton && active !== document.body && active !== target.focusedButton) return;
     const sameRecord = selectedId === target.driveId && recordId === target.discRecordId;
     (sameRecord ? identifyButton.current : selectedHeading.current ?? intakeHeading.current)?.focus();
-  }, [editor, selectedId, recordId]);
+  }, [editor, overview, selectedId, recordId]);
 
   let driveMessage = "";
   if (editor) {
@@ -430,6 +440,7 @@ export function DiscIntakeCandidate() {
           </div>
           <DriveObservation drive={selected} lastKnown={lastKnown} identificationAction={
             recordId && insertion?.state === "inserted" && <button key={recordId} ref={identifyButton} type="button"
+              data-disc-record-id={recordId} data-drive-id={selected.id}
               onClick={() => openIdentification({
                 discRecordId: recordId, inspectionId: insertion.inspection.id, driveId: selected.id, label: insertion.label,
               })}>

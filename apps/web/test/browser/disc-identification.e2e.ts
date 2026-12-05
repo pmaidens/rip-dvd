@@ -2,8 +2,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { createDataAccess, type DataAccess, type OpticalDriveId } from "@rip-dvd/data-access";
-import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
+import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 const reviewDirectory = process.env.RIP_DVD_DISC_IDENTIFICATION_REVIEW_DIR;
@@ -19,6 +18,7 @@ async function inspectDvd(access: DataAccess, opticalDriveId: OpticalDriveId, vo
     claim = access.discInspections.recordSettlingObservation(claim, observation).claim;
   }
   const titles = [{ number: 1, durationSeconds, chapters: 2, audioStreams: [], subtitles: [] }];
+  const { createDvdMetadataFingerprint } = await import("@rip-dvd/data-access/dvd-metadata-fingerprint");
   const fingerprint = createDvdMetadataFingerprint({ sizeBytes: observation.mediaCapacityBytes, volumeLabel, titles });
   const disc = access.catalog.registerDetectedDisc({
     opticalDriveId, discKind: "dvd", fingerprint, volumeLabel,
@@ -38,13 +38,18 @@ async function capture(page: Page, name: string) {
   await page.screenshot({ path: resolve(reviewDirectory, `${name}.png`), animations: "disabled" });
 }
 
-test("keeps the original draft and save through Archiving, removal and replacement", async ({ page }, info) => {
-  test.setTimeout(55_000);
-  const access = createDataAccess({
+async function openAccess() {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  return createDataAccess({
     databasePath: resolve(browserDataRoot, "rip-dvd.sqlite"),
     originalsLibraryPath: resolve(browserDataRoot, "originals"),
     mediaLibraryPath: resolve(browserDataRoot, "media"),
   });
+}
+
+test("keeps the original draft and save through Archiving, removal and replacement", async ({ page }, info) => {
+  test.setTimeout(55_000);
+  const access = await openAccess();
   try {
     const driveName = "Synthetic identification drive";
     const drive = access.catalog.upsertOpticalDrive({
@@ -173,6 +178,41 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(dialog.getByText("Marked unidentified", { exact: true })).toBeVisible();
     await close.click();
     await expect(action).toBeFocused();
+  } finally {
+    access.close();
+  }
+});
+
+test("moves restored action focus to the drive heading when a delayed observation reports replacement", async ({ page }, info) => {
+  const access = await openAccess();
+  try {
+    const driveName = `Synthetic delayed observation drive ${info.project.name}`;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-identification-focus-${info.project.name}`,
+      displayName: driveName, isEnabled: true, isPresent: true,
+    });
+    await inspectDvd(access, drive.id, "Synthetic focus disc", 1720);
+    await page.route("**/api/disc-intake/events", (route) => route.abort());
+    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    const action = page.getByRole("button", { name: "Identify disc", exact: true });
+    await action.click();
+
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    const replacementLabel = "Synthetic focus replacement";
+    await inspectDvd(access, drive.id, replacementLabel, 1140);
+    const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+    let releaseRefresh!: () => void;
+    const held = new Promise<void>((resolveRefresh) => { releaseRefresh = resolveRefresh; });
+    await page.route("**/api/disc-intake", async (route) => {
+      await held;
+      await route.continue();
+    });
+
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(action).toBeFocused();
+    releaseRefresh();
+    await expect(page.getByRole("heading", { name: replacementLabel })).toBeVisible();
+    await expect(page.getByRole("heading", { name: driveName, exact: true })).toBeFocused();
   } finally {
     access.close();
   }

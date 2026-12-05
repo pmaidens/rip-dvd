@@ -35,6 +35,13 @@ it("uses the CLI's persisted decision, revision guard and replay at the HTTP bou
       (await run("save", "--key", mutationKey, "--json", JSON.stringify({ ...input, seasonNumber: 1 }))).result,
     );
 
+    const longTitle = "a".repeat(501);
+    const oversized = await post({ ...save, title: longTitle });
+    expect(oversized.status).toBe(400);
+    expect(await oversized.json()).toEqual(
+      (await run("save", "--key", mutationKey, "--json", JSON.stringify({ ...input, title: longTitle }))).result,
+    );
+
     access.discInspections.clearCurrent({ opticalDriveId: inspected.drive.id });
     const response = await post(save);
     expect(response.status).toBe(200);

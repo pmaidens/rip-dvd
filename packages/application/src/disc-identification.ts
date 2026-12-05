@@ -1,6 +1,6 @@
 import {
   RecordNotFoundError,
-  type ArchiveJob,
+  type DiscIdentificationAccess,
   type ConsistentReadAccess,
   type DataAccess,
   type DiscIdentificationIdentity,
@@ -20,8 +20,9 @@ function requireId(value: string | undefined, label: string) {
   return value;
 }
 
-function archiveStatus(job: ArchiveJob | undefined) {
-  if (!job) return null;
+function archiveStatus(attempt: ReturnType<DiscIdentificationAccess["findArchiveAttempt"]>) {
+  if (!attempt || attempt.requestStatus === "pending") return null;
+  const { job } = attempt;
   switch (job.status) {
     case "running":
       return { state: "archiving" as const, percent: archivingMetric(job).percent };
@@ -43,7 +44,7 @@ export function readDiscIdentification(access: ConsistentReadAccess, id: string 
     schemaVersion: 1 as const,
     ...decision,
     observedLabel: observation?.volumeLabel?.trim() || observation?.detectedVolumeLabel?.trim() || null,
-    archive: archiveStatus(observation ? access.archiveJobs.listForInspection(observation.inspectionId).at(-1) : undefined),
+    archive: archiveStatus(access.discIdentification.findArchiveAttempt(discRecordId)),
   };
 }
 
@@ -54,12 +55,16 @@ function manualIdentity({ kind, title, seasonNumber }: Record<string, unknown>):
       title.trim() === "" || /[\u0000-\u001f\u007f]/u.test(title.trim())) {
     throw new InvalidDiscIdentificationInputError("Choose Movie or TV Show and enter a title.");
   }
+  const normalizedTitle = title.trim();
+  if (normalizedTitle.length > 500) {
+    throw new InvalidDiscIdentificationInputError("Enter a title of at most 500 characters.");
+  }
   const season = seasonNumber ?? null;
   if (season !== null && (kind !== "tv_show" || typeof season !== "number" ||
       !Number.isSafeInteger(season) || season < 0)) {
     throw new InvalidDiscIdentificationInputError("Enter a non-negative whole Season number for a TV Show, or leave it blank.");
   }
-  return kind === "movie" ? { kind, title: title.trim(), seasonNumber: null } : { kind, title: title.trim(), seasonNumber: season };
+  return kind === "movie" ? { kind, title: normalizedTitle, seasonNumber: null } : { kind, title: normalizedTitle, seasonNumber: season };
 }
 
 export function saveDiscIdentification(access: DataAccess, id: string | undefined, action: "save" | "mark-unidentified", input: unknown) {

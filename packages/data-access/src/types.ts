@@ -2731,10 +2731,10 @@ export interface DiscIdentificationDecision {
 export interface DiscIdentificationAccess {
   find(id: DiscRecordId): DiscIdentificationDecision | null;
   findObservation(id: DiscRecordId, inspectionId?: DiscInspectionId): {
-    inspectionId: DiscInspectionId;
     volumeLabel: string | null;
     detectedVolumeLabel: string | null;
   } | null;
+  findArchiveAttempt(id: DiscRecordId): { job: ArchiveJob; requestStatus: ArchiveRequestStatus } | null;
   save(input: {
     discRecordId: DiscRecordId;
     mutationKey: string;
@@ -3152,7 +3152,7 @@ export type SnapshotCatalogAccess = Pick<
 
 export interface ConsistentReadAccess {
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
-  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findObservation">;
+  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findObservation" | "findArchiveAttempt">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
   readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list">;
   readonly dvdTitleDamageAssessments: Pick<

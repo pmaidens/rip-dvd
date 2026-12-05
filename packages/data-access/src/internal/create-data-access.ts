@@ -12195,7 +12195,6 @@ export function createDataAccessInternal(
       find: findDiscIdentification,
       findObservation(id, inspectionId) {
         return database.select({
-          inspectionId: discInspections.id,
           volumeLabel: discInspections.volumeLabel,
           detectedVolumeLabel: detectedDiscs.volumeLabel,
         }).from(discInspections)
@@ -12205,6 +12204,15 @@ export function createDataAccessInternal(
             inspectionId === undefined ? undefined : eq(discInspections.id, inspectionId),
           ))
           .orderBy(desc(discInspections.createdAt), desc(discInspections.id))
+          .limit(1).get() ?? null;
+      },
+      findArchiveAttempt(id) {
+        return database.select({ job: archiveJobs, requestStatus: archiveRequests.status })
+          .from(discInspections)
+          .innerJoin(archiveJobs, eq(archiveJobs.discInspectionId, discInspections.id))
+          .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
+          .where(eq(discInspections.discRecordId, id))
+          .orderBy(desc(sql`${archiveJobs.status} = 'running'`), desc(archiveJobs.createdAt), desc(archiveJobs.id))
           .limit(1).get() ?? null;
       },
       save({ discRecordId, mutationKey, expectedDecisionRevision, identity }) {
@@ -15677,6 +15685,7 @@ export function createDataAccessInternal(
         discIdentification: {
           find: findDiscIdentification,
           findObservation: access.discIdentification.findObservation,
+          findArchiveAttempt: access.discIdentification.findArchiveAttempt,
         },
         browserRenditions: { active: () => access.browserRenditions.active() },
         damagePreviews: { find: (id) => access.damagePreviews.find(id), list: (id) => access.damagePreviews.list(id) },

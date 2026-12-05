@@ -59,7 +59,7 @@ it("keeps explicit decisions and keyed results on the original record through re
   }
 });
 
-it("reads Archiving and its saved outcome for the reviewed original inspection", async () => {
+it("follows Archiving attempts for the original Disc Record across drives", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();
   try {
@@ -81,12 +81,27 @@ it("reads Archiving and its saved outcome for the reviewed original inspection",
     expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: {
       archive: { state: "archiving", percent: 99 },
     } });
-    access.archiveJobs.publish(claim, {
+    access.archiveJobs.fail(claim, "Synthetic copy failure");
+    expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: {
+      archive: { state: "failed" },
+    } });
+    access.discInspections.clearCurrent({ opticalDriveId: original.drive.id });
+    const moved = inspectSyntheticDvd(access, { driveName: "identification-moved" });
+    expect(moved.inspection.discRecordId).toBe(id);
+    access.archiveRequests.retry(claim.archiveRequestId);
+    expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: { archive: null } });
+    const resumed = access.archiveJobs.startForInspection(moved.inspection.id, "synthetic-identification-worker")!;
+    access.archiveJobs.updateProgress(resumed, {
+      phase: "copying", progressPercent: 50, copyExtent: { processedBytes: 2048, requestedBytes: 4096 },
+    });
+    expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: {
+      archive: { state: "archiving", percent: 50 },
+    } });
+    access.archiveJobs.publish(resumed, {
       archivePath: join(fixture.originalsLibraryPath, "synthetic-identification.iso"), sizeBytes: 4096,
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
     });
-    access.discInspections.clearCurrent({ opticalDriveId: original.drive.id });
     const replacement = inspectSyntheticDvd(access, { driveName: "identification-archiving", durationSeconds: 1170 });
     expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: {
       archive: { state: "saved" },
