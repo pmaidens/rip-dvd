@@ -257,8 +257,11 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   const reconciliation = page.getByRole("region", { name: "Checkpoint reconciliation" });
   await expect(reconciliation).toContainText("Recovery Stop could not settle the archive.");
   const reconcile = reconciliation.getByRole("button", { name: "Reconcile checkpoint" });
+  const stop = page.getByRole("button", { name: "Stop and keep archive" });
+  await expect(stop).toBeEnabled();
   await reconcile.click();
   await expect(page.getByText("Outcome not yet confirmed", { exact: false })).toBeVisible();
+  await expect(stop).toBeDisabled();
   await expect(reconciliation).toContainText("Queued");
   await page.reload();
   await expect(reconciliation).toContainText("Queued");
@@ -292,4 +295,11 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   readUnavailable = false;
   await expect(reconciliation).toContainText("Checkpoint rolled back");
   await expect(reconcile).toBeEnabled();
+
+  await page.route(`${apiUrl}/stop`, (route) => route.abort("failed"));
+  await stop.click();
+  const dialog = page.getByRole("dialog", { name: "Stop and keep archive" });
+  await dialog.getByRole("button", { name: "Confirm Stop" }).click();
+  await expect(page.getByRole("button", { name: "Retry original request" })).toBeVisible();
+  await expect(reconcile).toBeDisabled();
 });

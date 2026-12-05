@@ -232,13 +232,16 @@ function OperationFeedback({ operation, mutation }: { operation: Operation; muta
   </>;
 }
 
-export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRevision, onSettled, inspectionDetails }: {
+export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRevision, onSettled, inspectionDetails,
+  competingRequestPending, onPendingChange }: {
   archiveId: string;
   recoveryId: string;
   label: string;
   refreshRevision: number;
   onSettled(): void;
   inspectionDetails(id: string): string;
+  competingRequestPending: boolean;
+  onPendingChange(pending: boolean): void;
 }) {
   const url = `/api/archive-recoveries/${encodeURIComponent(recoveryId)}`;
   const polling = { intervalMs: 3000, binding: String(refreshRevision) };
@@ -257,6 +260,10 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
     reconciliation.reload();
     onSettled();
   });
+  const blocked = mutation.blocked || competingRequestPending;
+  useLayoutEffect(() => {
+    onPendingChange(mutation.blocked);
+  }, [mutation.blocked, onPendingChange]);
   const verifyAction = current(verification)?.action;
   const confirmationPreview = current(confirmation);
   const confirmAction = confirmationPreview?.action;
@@ -290,6 +297,7 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   }, [evidenceChange]);
 
   return <>
+    {competingRequestPending && <p role="status">Another Recovery request is awaiting confirmation.</p>}
     <section className={styles.sourceSection} aria-labelledby="disc-verification-heading">
       <h3 id="disc-verification-heading" ref={verificationHeading} tabIndex={-1}>DVD Disc Verification</h3>
       <SpecialistReadStatus read={verification} heading={verificationHeading} label="DVD Disc Verification" />
@@ -298,8 +306,8 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
       {verifyAction?.expectedInputs && <p>Verification target for checkpoint revision {verifyAction.expectedInputs.checkpointRevision}.{" "}
         <Link href={inspectionDetails(verifyAction.expectedInputs.discInspectionId)}>Intended Disc Inspection {verifyAction.expectedInputs.discInspectionId}</Link>
       </p>}
-      <button type="button" aria-disabled={!verifyInputs || mutation.blocked} onClick={() => {
-        if (verifyInputs) mutation.submit("verification", verifyInputs);
+      <button type="button" aria-disabled={!verifyInputs || blocked} onClick={() => {
+        if (verifyInputs && !blocked) mutation.submit("verification", verifyInputs);
       }}>Run DVD Disc Verification</button>
       <OperationFeedback operation="verification" mutation={mutation} />
       <Reasons reasons={verifyAction?.blockingReasons ?? []} />
@@ -323,8 +331,8 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
             {entry.expiryReason && ` · ${words(entry.expiryReason.toLowerCase())}`}</li>)}</ul>
         {confirmation.value.provenance.truncated && <p>Earlier confirmation evidence is outside this list.</p>}
       </details>}
-      <button ref={confirmButton} type="button" aria-disabled={!confirmInputs || mutation.blocked} onClick={() => {
-        if (confirmInputs && confirmationPreview && !mutation.blocked) {
+      <button ref={confirmButton} type="button" aria-disabled={!confirmInputs || blocked} onClick={() => {
+        if (confirmInputs && confirmationPreview && !blocked) {
           confirmButton.current?.focus();
           setReviewChanged(null);
           setReview({ inputs: confirmInputs, attemptOrdinal: confirmationPreview.archiveRecovery.attemptOrdinal });
@@ -333,9 +341,9 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
       <OperationFeedback operation="confirmation" mutation={mutation} />
       <Reasons reasons={confirmAction?.blockingReasons ?? []} />
       {review && <ConfirmationDialog inputs={review.inputs} attemptOrdinal={review.attemptOrdinal} label={label}
-        evidenceChange={reviewChange} checking={!confirmationPreview || mutation.blocked}
+        evidenceChange={reviewChange} checking={!confirmationPreview || blocked}
         onClose={() => setReview(null)} onConfirm={() => {
-          if (!confirmInputs || reviewChange) return;
+          if (!confirmInputs || reviewChange || blocked) return;
           mutation.submit("confirmation", review.inputs);
           setReview(null);
         }} />}
@@ -351,8 +359,8 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
         <p>Result of the original request</p>
         <ReconciliationResult record={replayedReconciliation} />
       </div>}
-      <button type="button" aria-disabled={!reconcileInputs || mutation.blocked} onClick={() => {
-        if (reconcileInputs) mutation.submit("reconciliation", reconcileInputs);
+      <button type="button" aria-disabled={!reconcileInputs || blocked} onClick={() => {
+        if (reconcileInputs && !blocked) mutation.submit("reconciliation", reconcileInputs);
       }}>Reconcile checkpoint</button>
       <OperationFeedback operation="reconciliation" mutation={mutation} />
       <Reasons reasons={reconcileAction?.blockingReasons ?? []} />

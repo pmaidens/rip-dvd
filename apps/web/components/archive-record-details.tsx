@@ -84,6 +84,8 @@ function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, h
 }) {
   const { recovery, checkpoint } = item;
   const heading = useRef<HTMLHeadingElement>(null);
+  const [specialistPending, setSpecialistPending] = useState(false);
+  const [recoveryPending, setRecoveryPending] = useState(false);
   return <section className={styles.panel} aria-labelledby="archive-recovery-heading">
     <h2 id="archive-recovery-heading" ref={heading} tabIndex={-1}>Archive Recovery</h2>
     {!recovery ? <p>No Archive Recovery was recorded.</p> : <>
@@ -99,12 +101,13 @@ function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, h
         {recovery.faultCode && <div><dt>Fault reason</dt><dd>{recovery.faultCode}</dd></div>}
       </dl>
       <ArchiveRecoveryControls target={{ controls: recovery.controls, label: item.label || "Unlabelled disc", href }}
-        lastKnown={lastKnown} focusFallback={heading} refresh={refresh} />
+        lastKnown={lastKnown} focusFallback={heading} refresh={refresh}
+        competingRequestPending={specialistPending} onPendingChange={setRecoveryPending} />
       <ActionAvailability actions={recovery.availableActions.filter(({ name }) =>
         name !== "reconcile" && !recovery.controls[name].applicable)} lastKnown={lastKnown} />
       <RecoverySourceActions key={recovery.id} archiveId={item.id} recoveryId={recovery.id}
         label={item.label || "Unlabelled disc"} refreshRevision={refreshRevision} onSettled={onSettled}
-        inspectionDetails={inspectionDetails} />
+        inspectionDetails={inspectionDetails} competingRequestPending={recoveryPending} onPendingChange={setSpecialistPending} />
       <EvidenceDisclosure label="Recovery history">
         <DetailHistoryPage<RecoveryHistoryPage>
           url={`/api/disc-intake/history?${new URLSearchParams({ kind: "original-disc-archives", id: item.id })}`}

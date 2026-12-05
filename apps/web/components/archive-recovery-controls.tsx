@@ -176,11 +176,13 @@ function SubmissionStatus({ submission, current, onReplay, onDismiss }: {
   </div>;
 }
 
-export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refresh }: {
+export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refresh, competingRequestPending = false, onPendingChange }: {
   target: Target | null;
   lastKnown: boolean;
   focusFallback: RefObject<HTMLElement | null>;
   refresh(): void;
+  competingRequestPending?: boolean;
+  onPendingChange?(pending: boolean): void;
 }) {
   const [review, setReview] = useState<Review | null>(null);
   const [submissions, setSubmissions] = useState<ReadonlyMap<string, Submission>>(new Map());
@@ -201,6 +203,10 @@ export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refr
   const latestAction = review && archiveId === review.controls.target.originalDiscArchiveId ? controls?.[review.action] : undefined;
   const changed = !!latestAction && (!latestAction.eligible ||
     JSON.stringify(latestAction.expectedInputs) !== JSON.stringify(reviewedAction?.expectedInputs));
+
+  useLayoutEffect(() => {
+    onPendingChange?.(!!busy);
+  }, [busy, onPendingChange]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -285,7 +291,7 @@ export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refr
   }
 
   function confirm(speed: Speed | null) {
-    if (!review || changed || lastKnown) return;
+    if (!review || changed || lastKnown || competingRequestPending) return;
     const { action, controls } = review;
     const expected = controls[action].expectedInputs;
     if (expected === null || action === "resume" && speed === null) return;
@@ -308,8 +314,8 @@ export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refr
     {target && controls && <div className={styles.buttons}>
       {(["stop", "resume"] as const).filter((name) => controls[name].applicable).map((name) => {
         const action = controls[name];
-        const disabled = lastKnown || busy || !action.eligible;
-        const reason = lastKnown ? "Wait for a fresh Recovery observation." : busy
+        const disabled = lastKnown || busy || competingRequestPending || !action.eligible;
+        const reason = lastKnown ? "Wait for a fresh Recovery observation." : busy || competingRequestPending
           ? "A Recovery request is awaiting confirmation." : action.reason;
         return <div key={name}>
           <button key={controls.target.id} type="button" disabled={disabled} aria-describedby={disabled && reason ? `${id}-${name}` : undefined}
@@ -323,7 +329,7 @@ export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refr
     </div>}
     {[...submissions].map(([archiveId, item]) => <SubmissionStatus key={item.body} submission={item} current={current}
       onReplay={() => void send(item)} onDismiss={() => setSubmission(archiveId, null)} />)}
-    {review && <ReviewDialog review={review} stale={lastKnown} changed={changed}
+    {review && <ReviewDialog review={review} stale={lastKnown} changed={changed || competingRequestPending}
       detached={archiveId !== review.controls.target.originalDiscArchiveId} onClose={closeReview} onSubmit={confirm} />}
   </div>;
 }
