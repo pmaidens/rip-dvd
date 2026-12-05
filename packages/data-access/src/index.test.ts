@@ -9833,7 +9833,7 @@ describe("data-access facade", () => {
     const before = openTestDatabase(databasePath);
     const titles = [{ number: 1, durationSeconds: 5700, chapters: 2, audioStreams: [], subtitles: [] }];
     const inspect = (access: ReturnType<typeof openTestDatabase>, volumeLabel: string, devicePath: string) => {
-      const drive = access.catalog.upsertOpticalDrive({ devicePath, isPresent: true });
+      const drive = access.catalog.upsertOpticalDrive({ devicePath, isPresent: true, isEnabled: true });
       const fingerprint = createDvdMetadataFingerprint({ sizeBytes: 2048, volumeLabel, titles });
       const { inspection } = completeDiscInspection(access, {
         opticalDriveId: drive.id, mediaGeneration: volumeLabel,
