@@ -20,6 +20,7 @@ const actionLabels: Record<string, string> = {
   retry: "Retry archive",
   stop: "Stop and keep archive",
   resume: "Resume Recovery",
+  finish: "Finish and publish with remaining gaps",
 };
 
 function ActionAvailability({ actions, lastKnown }: {
@@ -104,7 +105,7 @@ function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, h
         lastKnown={lastKnown} focusFallback={heading} refresh={refresh}
         competingRequestPending={specialistPending} onPendingChange={setRecoveryPending} />
       <ActionAvailability actions={recovery.availableActions.filter(({ name }) =>
-        name !== "reconcile" && !recovery.controls[name].applicable)} lastKnown={lastKnown} />
+        name === "finish" || (name !== "reconcile" && !recovery.controls[name].applicable))} lastKnown={lastKnown} />
       <RecoverySourceActions key={recovery.id} archiveId={item.id} recoveryId={recovery.id}
         label={item.label || "Unlabelled disc"} refreshRevision={refreshRevision} onSettled={onSettled}
         inspectionDetails={inspectionDetails} competingRequestPending={recoveryPending} onPendingChange={setSpecialistPending} />

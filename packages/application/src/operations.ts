@@ -1,3 +1,4 @@
+import { describeDvdRecoveryHandoff, dvdRecoveryFinishAction, dvdRecoveryFinished, DVD_RECOVERY_FINISHED_REASON } from "./dvd-recovery-handoff.js";
 import {
   describeCurrentDiscInspectionAttempt,
   describeDiscInspectionCollectionAvailability,
@@ -26,6 +27,7 @@ import {
   type ArchiveJobId,
   type ArchiveRecovery,
   type ArchiveRecoveryId,
+  type DvdRecoveryHandoff,
   type DvdRecoveryReconciliation,
   type ArchiveAuditRun,
   type ArchiveAuditRunId,
@@ -172,8 +174,12 @@ function archiveRecoveryOperationStatus(recovery: ArchiveRecovery, reconciliatio
   return reconciliation?.status ?? "idle";
 }
 
-function reconciliationAction(recovery: ArchiveRecovery, reconciliation: DvdRecoveryReconciliation | null) {
-  const reasons = dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation);
+function reconciliationAction(
+  recovery: ArchiveRecovery,
+  reconciliation: DvdRecoveryReconciliation | null,
+  handoff: DvdRecoveryHandoff | null,
+) {
+  const reasons = dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation, handoff);
   return {
     name: "reconcile" as const,
     eligible: reasons.length === 0,
@@ -181,6 +187,20 @@ function reconciliationAction(recovery: ArchiveRecovery, reconciliation: DvdReco
     reason: reasons[0]?.message ?? null,
     blockingReasons: reasons.map(({ message }) => message),
   };
+}
+
+function recoveryOwnershipReasons(
+  archive: OriginalDiscArchive | undefined,
+  handoff: DvdRecoveryHandoff | null,
+  options: Pick<OperationInspectionOptions, "originalsLibraryPath" | "archiveImageOwnership">,
+) {
+  if (dvdRecoveryFinished(handoff)) return [DVD_RECOVERY_FINISHED_REASON];
+  if (archive === undefined || options.originalsLibraryPath === undefined) return [];
+  return (options.archiveImageOwnership ?? defaultArchiveImageOwnership).inspect({
+    archiveId: archive.id,
+    imagePath: archive.archivePath,
+    originalsLibraryPath: handoff?.scratchPath ?? options.originalsLibraryPath,
+  }).stableRead.blockingReasons;
 }
 
 function archiveRecoveryOperation(
@@ -196,6 +216,7 @@ function archiveRecoveryOperation(
 ) {
   const reconciliation = access.dvdRecoveryReconciliations
     .findLatestForRecovery(recovery.id);
+  const handoff = access.dvdRecoveryHandoffs?.find(recovery.originalDiscArchiveId) ?? null;
   const encodeJobs = access.encodeJobs.listActiveWorkForArchive(recovery.originalDiscArchiveId);
   const rangeEvidence = includeProgress
     ? access.catalog.readDvdArchiveRecoveryRangeEvidence(recovery.id, {
@@ -206,20 +227,13 @@ function archiveRecoveryOperation(
   const presentedRangeEvidence = rangeEvidence === null
     ? null
     : presentArchiveRecoveryRangeEvidence(rangeEvidence);
-  const ownership = archive === undefined ||
-      options.originalsLibraryPath === undefined
-    ? null
-    : (options.archiveImageOwnership ?? defaultArchiveImageOwnership).inspect({
-        archiveId: archive.id,
-        imagePath: archive.archivePath,
-        originalsLibraryPath: options.originalsLibraryPath,
-      });
   return {
     ...visibleArchiveRecovery(recovery),
     recoveryStatus: recovery.status,
     status: archiveRecoveryOperationStatus(recovery, reconciliation),
     reconciliation: visibleDvdRecoveryReconciliation(reconciliation),
     checkpoint,
+    ...(handoff === null ? {} : { publication: describeDvdRecoveryHandoff(handoff, recovery) }),
     ...(includeProgress
       ? {
           progress: presentedRangeEvidence?.progress ?? null,
@@ -227,13 +241,16 @@ function archiveRecoveryOperation(
         }
       : {}),
     availableActions: [
-      reconciliationAction(recovery, reconciliation),
+      reconciliationAction(recovery, reconciliation, handoff),
       dvdRecoveryStopAction(recovery, encodeJobs),
+      ...(handoff === null ? [] : [dvdRecoveryFinishAction(
+        handoff, recovery, checkpoint, reconciliation === null || reconciliation.status === "completed",
+      )]),
       dvdRecoveryResumeAction({
         recovery,
         checkpoint,
         reconciliation,
-        ownershipReasons: ownership?.stableRead.blockingReasons ?? [],
+        ownershipReasons: recoveryOwnershipReasons(archive, handoff, options),
         storageReason: describeDvdRecoveryStorage(
           access.dvdRecoveryStorage.readCurrent(),
         ).blockingReasons[0] ?? null,
@@ -856,15 +873,9 @@ function summarizeOriginalArchive(
     sourceArchiveJobId: checkpoint.sourceArchiveJobId,
     unresolvedSectorCount: checkpoint.unrecoveredSourceRanges.reduce((total, range) => total + range.sectorCount, 0),
   } : null;
-  const ownership = recovery && options.originalsLibraryPath !== undefined
-    ? (options.archiveImageOwnership ?? defaultArchiveImageOwnership).inspect({
-        archiveId: archive.id,
-        imagePath: archive.archivePath,
-        originalsLibraryPath: options.originalsLibraryPath,
-      })
-    : null;
+  const handoff = access.dvdRecoveryHandoffs?.find(archive.id) ?? null;
   const controls = recovery ? readArchiveRecoveryControls(
-    access, recovery, checkpoint, reconciliation, ownership?.stableRead.blockingReasons,
+    access, recovery, checkpoint, reconciliation, recoveryOwnershipReasons(archive, handoff, options),
   ) : null;
 
   return {
@@ -909,8 +920,12 @@ function summarizeOriginalArchive(
           }) && dvdDiscVerificationInsertionIsCurrent(latestVerification, verificationInspection),
       },
       availableActions: [
-        { ...reconciliationAction(recovery, reconciliation), target: controls.target },
+        { ...reconciliationAction(recovery, reconciliation, handoff), target: controls.target },
         controls.stop,
+        ...(handoff === null ? [] : [{
+          ...dvdRecoveryFinishAction(handoff, recovery, checkpoint, reconciliation === null || reconciliation.status === "completed"),
+          target: controls.target,
+        }]),
         controls.resume,
       ],
     } : null,

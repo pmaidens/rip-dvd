@@ -702,6 +702,9 @@ Run `rip-dvd readiness` to inspect the retained path-free result and any failed
 prerequisite. New-format DVD admission remains closed until the full recovery
 and encoding rollout is complete.
 
+The [DVD recovery handoff](docs/dvd-recovery-handoff-v1.md) describes the
+dedicated recovery scratch mount, final NFS publication and rollout checks.
+
 The runtime mount and hardware boundary is deliberately narrow:
 
 | Service | SQLite data | Media Library | Original Disc Archive | Optical device |

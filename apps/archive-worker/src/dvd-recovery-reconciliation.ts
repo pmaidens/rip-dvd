@@ -71,6 +71,7 @@ export interface DvdRecoveryReconciliationOptions {
   atomicWriter?: DvdRecoveryAtomicWriter;
   signal?: AbortSignal;
   releaseRecoveryWork?: boolean;
+  assertScratch?(): void;
   assertClaim?(): void;
   setPhase?(phase:
     | "examining"
@@ -82,6 +83,13 @@ export interface DvdRecoveryReconciliationOptions {
     | `before:${DvdRecoveryReconciliationStep}`
     | `after:${DvdRecoveryReconciliationStep}`
   ): void | Promise<void>;
+}
+
+function assertScratchStorage(options: DvdRecoveryReconciliationOptions) {
+  try { options.assertScratch?.(); }
+  catch (cause) {
+    throw new DvdRecoveryReconciliationFault("STORAGE_UNSUPPORTED", { cause, storageFault: true });
+  }
 }
 
 function sha256(bytes: Buffer): string {
@@ -190,6 +198,7 @@ async function boundary<Result>(
   await options.fault?.(`before:${step}`);
   options.assertClaim?.();
   ownership.assertOwned();
+  assertScratchStorage(options);
   const result = await work();
   options.assertClaim?.();
   ownership.assertOwned();
@@ -471,6 +480,7 @@ async function runOwnedReconciliation(
   outcome: DvdRecoveryReconciliationOutcome;
   evidence: DvdRecoveryReconciliationEvidence;
 }> {
+  assertScratchStorage(options);
   const archive = options.access.catalog.listOriginalDiscArchives({
     ids: [options.originalDiscArchiveId],
   })[0];
@@ -681,6 +691,7 @@ export async function reconcileDvdRecoveryCheckpoint(
 }> {
   try {
     options.assertClaim?.();
+    assertScratchStorage(options);
     const ownership = options.archiveImageOwnership ??
       defaultArchiveImageOwnership;
     const archive = options.access.catalog.listOriginalDiscArchives({

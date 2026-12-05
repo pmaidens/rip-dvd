@@ -56,6 +56,7 @@ export async function requestArchiveArtifactAction(
   }
   const path = {
     stop: "stop",
+    finish: "finish",
     resume: "resume",
     "verify-disc": "verification",
     "confirm-disc": "confirmation",

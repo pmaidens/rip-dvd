@@ -288,10 +288,10 @@ const commandDefinitions = [
   },
   {
     name: "archive-recovery",
-    description: "Inspect complete source ranges or request DVD Disc Verification, Operator Disc Confirmation, checkpoint reconciliation, safe Stop, and explicit Resume for an Archive Recovery. Safe Stop queues browser notifications only after reads, writer, and checkpoint settle, with remaining source reported. Low speed is a firmware request whose accepted, rejected, or ignored result is reported on the recovery.",
-    usage: "rip-dvd archive-recovery <ranges|inspect-verification|verify-disc|preview-disc-confirmation|confirm-disc|inspect-reconciliation|reconcile|stop|resume> <archive-recovery-id> [options]",
+    description: "Inspect complete source ranges or request DVD Disc Verification, Operator Disc Confirmation, checkpoint reconciliation, safe Stop, explicit Resume, or Finish with remaining gaps. Safe Stop queues browser notifications only after reads, writer, and checkpoint settle, with remaining source reported. Low speed is a firmware request whose accepted, rejected, or ignored result is reported on the recovery.",
+    usage: "rip-dvd archive-recovery <ranges|inspect-verification|verify-disc|preview-disc-confirmation|confirm-disc|inspect-reconciliation|reconcile|stop|resume|finish> <archive-recovery-id> [options]",
     inputs: {
-      arguments: ["action: ranges|inspect-verification|verify-disc|preview-disc-confirmation|confirm-disc|inspect-reconciliation|reconcile|stop|resume", "archive-recovery-id"],
+      arguments: ["action: ranges|inspect-verification|verify-disc|preview-disc-confirmation|confirm-disc|inspect-reconciliation|reconcile|stop|resume|finish", "archive-recovery-id"],
       options: ["--limit", "--cursor", "--key", "--archive-id", "--attempt-id", "--disc-inspection-id", "--detected-disc-id", "--media-generation", "--verification-id", "--verification-execution-id", "--verification-outcome", "--verification-result-digest", "--checkpoint-revision", "--checkpoint-digest", "--speed-mode", "--acknowledge-mixed-source"],
     },
     example: "rip-dvd archive-recovery ranges <archive-recovery-id> --limit 20",
@@ -992,6 +992,30 @@ async function runDvdRecoveryReconciliationCommand(
       "DVD recovery reconciliation is unavailable.",
       1,
     );
+  }
+}
+
+function runDvdRecoveryFinishCommand(args: readonly string[], io: CommandIO) {
+  const { options, mutationKey } = mutationOptions(args.slice(1),
+    ["--key", "--attempt-id", "--checkpoint-digest"], "Invalid Archive Recovery Finish options.");
+  try {
+    return withAccess(io.openAccess, access => createApplicationOperations(access).finishDvdRecovery({
+      mutationKey, archiveRecoveryId: args[0],
+      attemptId: options.get("--attempt-id"), checkpointDigest: options.get("--checkpoint-digest"),
+    }));
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof MutationKeyConflictError) throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
+    if (error instanceof RecordNotFoundError) throw new CommandFailure("NOT_FOUND", error.message, 2);
+    if (error instanceof StaleArchiveRecoveryAttemptError || error instanceof StaleArchiveRecoveryCheckpointError) {
+      throw new CommandFailure(error.code, error.message, 2, undefined, { currentIdentities: error.currentIdentities });
+    }
+    if (error instanceof InvalidMutationKeyError) throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);
+    if (error instanceof InvalidProfileInputError || error instanceof RangeError) {
+      throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    }
+    if (error instanceof DomainInvariantError) throw new CommandFailure("RECOVERY_FINISH_REJECTED", error.message, 2);
+    throw new CommandFailure("RECOVERY_FINISH_UNAVAILABLE", "Archive Recovery Finish is unavailable.", 1);
   }
 }
 
@@ -2540,11 +2564,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
           action !== "preview-disc-confirmation" &&
           action !== "confirm-disc" &&
           action !== "inspect-reconciliation" && action !== "reconcile" &&
-          action !== "stop" && action !== "resume"
+          action !== "stop" && action !== "resume" && action !== "finish"
         ) {
           throw new CommandFailure(
             "INVALID_ARGUMENTS",
-            "Archive Recovery action must be ranges, inspect-verification, verify-disc, preview-disc-confirmation, confirm-disc, inspect-reconciliation, reconcile, stop, or resume.",
+            "Archive Recovery action must be ranges, inspect-verification, verify-disc, preview-disc-confirmation, confirm-disc, inspect-reconciliation, reconcile, stop, resume, or finish.",
             2,
           );
         }
@@ -2554,6 +2578,8 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
             ? await runDvdRecoveryRangesCommand(actionArgs, io)
             : action === "stop"
             ? runDvdRecoveryStopCommand(actionArgs, io)
+            : action === "finish"
+            ? runDvdRecoveryFinishCommand(actionArgs, io)
             : action === "resume"
             ? await runDvdRecoveryResumeCommand(actionArgs, io)
             : action === "preview-disc-confirmation" ||

@@ -54,6 +54,11 @@ const SIMPLE_ACTIONS = [
     busyLabel: "Stopping…",
   },
   {
+    name: "finish",
+    label: "Finish and publish with remaining gaps",
+    busyLabel: "Requesting publication…",
+  },
+  {
     name: "verify-disc",
     label: "Run DVD Disc Verification",
     busyLabel: "Starting verification…",
@@ -135,6 +140,9 @@ export function ArchiveArtifactCard({
     ) {
       return;
     }
+    if (name === "finish" && !window.confirm(
+      "Publish this DVD with the remaining gaps recorded in its recovery evidence?",
+    )) return;
     const key = `${name}:${speedMode ?? "default"}`;
     const mutationKey = mutationKeys.current.get(key) ?? createMutationKey();
     mutationKeys.current.set(key, mutationKey);
@@ -243,6 +251,14 @@ export function ArchiveArtifactCard({
           </div>
         </dl>
       </section>
+
+      {artifact.publication === undefined ? null : (
+        <section className="archive-artifact-stage" aria-label="Originals Library publication">
+          <strong>Originals Library publication</strong>{" "}
+          <StatusBadge value={artifact.publication.status} />
+          {artifact.publication.failureCode === null ? null : <p>{artifact.publication.failureCode}</p>}
+        </section>
+      )}
 
       <section className="archive-artifact-stage" aria-label="Archive Recovery">
         <div className="item-heading">

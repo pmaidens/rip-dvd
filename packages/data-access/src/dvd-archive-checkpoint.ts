@@ -1,3 +1,4 @@
+import { readDvdRecoveryNfsExport } from "./dvd-recovery-nfs.js";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
@@ -79,6 +80,22 @@ export interface DvdCheckpointPointer {
   currentManifestRevision: number;
   currentManifestDigest: string;
   publicationDigest: string;
+}
+
+export interface DvdRecoveryHandoffBinding {
+  version: "dvd-recovery-handoff-v1";
+  checkpoint: DvdCheckpointPointer;
+  sourceImage: CommittedDvdCheckpointEvidence["image"];
+  destinationImage: { exportIdentity: string; fileId: string; mtimeNs: string };
+  sizeBytes: number;
+  sha256: string;
+}
+
+export const DVD_RECOVERY_HANDOFF_BINDING_FILE = "handoff-binding.json";
+
+export function dvdRecoveryHandoffBindingDigest(binding: DvdRecoveryHandoffBinding) {
+  return createHash("sha256").update("rip-dvd:dvd-recovery-handoff:v1\0")
+    .update(canonicalJson(binding)).digest("hex");
 }
 
 export { canonicalJson as canonicalPublicationJson };
@@ -298,6 +315,7 @@ function assertRecoveryManifestTransition(
 export async function verifyDvdCheckpointImage(
   archive: OriginalDiscArchive,
   manifest: CommittedDvdCheckpointEvidence,
+  expectedImage = manifest.image,
 ): Promise<void> {
   let image;
   try {
@@ -326,9 +344,9 @@ export async function verifyDvdCheckpointImage(
     if (
       !stat.isFile() || named.isSymbolicLink() || stat.ino !== named.ino ||
       stat.dev !== named.dev ||
-      `${stat.dev}:${stat.ino}` !== manifest.image.filesystemIdentity ||
+      `${stat.dev}:${stat.ino}` !== expectedImage.filesystemIdentity ||
       stat.size !== BigInt(manifest.boundaryPublishedSizeBytes) ||
-      stat.mtimeNs.toString() !== manifest.image.mtimeNs ||
+      stat.mtimeNs.toString() !== expectedImage.mtimeNs ||
       named.size !== stat.size || named.mtimeNs !== stat.mtimeNs
     ) {
       throw new DvdCheckpointReadFault("DVD_PUBLICATION_IMAGE_CONFLICT");
@@ -381,6 +399,7 @@ export async function verifyDvdCheckpointImage(
 
 async function readCommittedDvdCheckpointRecords(input: {
   originalsLibraryPath?: string;
+  handoffBindingDigest?: string;
   archive: OriginalDiscArchive;
   header: DvdArchiveEvidenceHeader | null;
   jobs: readonly ArchiveJob[];
@@ -586,7 +605,31 @@ async function readCommittedDvdCheckpointRecords(input: {
       throw new DvdCheckpointReadFault("DVD_PUBLICATION_CHECKPOINT_CONFLICT");
   }
   if (options.verifyImage !== false) {
-    await verifyDvdCheckpointImage(archive, currentEvidence);
+    let destinationImage;
+    if (input.handoffBindingDigest !== undefined) {
+      const binding = await readRecord(join(directory, DVD_RECOVERY_HANDOFF_BINDING_FILE),
+        "DVD_PUBLICATION_CHECKPOINT_CONFLICT") as DvdRecoveryHandoffBinding;
+      if (binding?.version !== "dvd-recovery-handoff-v1" ||
+        dvdRecoveryHandoffBindingDigest(binding) !== input.handoffBindingDigest ||
+        canonicalJson(binding.checkpoint) !== canonicalJson(checkpoint) ||
+        canonicalJson(binding.sourceImage) !== canonicalJson(currentEvidence.image) ||
+        binding.sizeBytes !== currentEvidence.boundaryPublishedSizeBytes ||
+        !/^[0-9a-f]{64}$/.test(binding.sha256) ||
+        !/^[0-9a-f]{64}$/.test(binding.destinationImage?.exportIdentity) ||
+        !/^\d+$/.test(binding.destinationImage?.fileId) ||
+        !/^\d+$/.test(binding.destinationImage?.mtimeNs)) {
+        throw new DvdCheckpointReadFault("DVD_PUBLICATION_CHECKPOINT_CONFLICT");
+      }
+      const mount = readDvdRecoveryNfsExport(root, archive.id);
+      if (mount === null || mount.identity !== binding.destinationImage.exportIdentity) {
+        throw new DvdCheckpointReadFault("DVD_PUBLICATION_IMAGE_CONFLICT");
+      }
+      destinationImage = {
+        filesystemIdentity: `${mount.device}:${binding.destinationImage.fileId}`,
+        mtimeNs: binding.destinationImage.mtimeNs,
+      };
+    }
+    await verifyDvdCheckpointImage(archive, currentEvidence, destinationImage);
   }
   input.assertImageOwnership();
   if (
@@ -656,6 +699,7 @@ export async function readDvdCheckpointForReconciliation(input: {
 /** Read only. Never reconcile, install a pointer, or synchronize an operator read. */
 export async function readCommittedDvdInitialCheckpoint(input: {
   originalsLibraryPath?: string;
+  handoffBindingDigest?: string;
   archive: OriginalDiscArchive;
   header: DvdArchiveEvidenceHeader | null;
   jobs: readonly ArchiveJob[];
@@ -670,6 +714,7 @@ export async function readCommittedDvdInitialCheckpoint(input: {
 /** Read the current committed checkpoint evidence without traversing history. */
 export async function readCommittedDvdCheckpoint(input: {
   originalsLibraryPath?: string;
+  handoffBindingDigest?: string;
   archive: OriginalDiscArchive;
   header: DvdArchiveEvidenceHeader | null;
   jobs: readonly ArchiveJob[];
@@ -701,6 +746,7 @@ export async function readCommittedDvdCheckpoint(input: {
 /** Read the immutable publication evidence and the current durable pointer. */
 export async function readCommittedDvdCurrentCheckpoint(input: {
   originalsLibraryPath?: string;
+  handoffBindingDigest?: string;
   archive: OriginalDiscArchive;
   header: DvdArchiveEvidenceHeader | null;
   jobs: readonly ArchiveJob[];

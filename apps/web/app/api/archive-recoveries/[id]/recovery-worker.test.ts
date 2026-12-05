@@ -45,6 +45,7 @@ import {
   pollDvdRecoveryPass,
   runDvdRecoveryWorker,
 } from "../../../../../archive-worker/src/dvd-recovery-worker.js";
+import { pinDvdRecoveryScratch } from "../../../../../archive-worker/src/dvd-recovery-scratch.js";
 import {
   DvdRecoveryReconciliationFault,
   reconcileDvdRecoveryCheckpoint,
@@ -2266,7 +2267,56 @@ it("notifies only after an active checkpoint batch settles the last source and r
   }
 }, 20_000);
 
-it("keeps Stop durable until a blocked source command is reaped", async () => {
+it.each(["unavailable", "different", "interrupted", "stopping"] as const)("settles recovery safely when scratch is lost (%s)", async scenario => {
+  const fixture = createOperatorWorkflowFixture();
+  fixtures.push(fixture);
+  const seeded = await seedDvdDiscVerificationFixture(fixture, [{
+    startLba: 200,
+    sectorCount: 2,
+    classification: "skipped_untested",
+  }]);
+  await completeVerification(fixture, seeded);
+  const sqlite = new DatabaseSync(fixture.databasePath);
+  try {
+    sqlite.prepare("INSERT INTO dvd_recovery_handoffs (original_disc_archive_id, scratch_path) VALUES (?, ?)")
+      .run(seeded.archive.id, fixture.originalsLibraryPath);
+  } finally {
+    sqlite.close();
+  }
+  const source = immediateReader(() => { throw new Error("No source read may run without scratch"); });
+  const input = pollInput(fixture, source.reader);
+  try {
+    if (scenario === "interrupted") {
+      expect(input.access.archiveRecoveryWork.claimNextVerifiedCandidate("synthetic-expired-worker")).not.toBeNull();
+      const database = new DatabaseSync(fixture.databasePath);
+      try {
+        database.prepare("UPDATE archive_recovery_work SET claimed_at = 0 WHERE archive_recovery_id = ?")
+          .run(seeded.recoveryId);
+      } finally {
+        database.close();
+      }
+    }
+    if (scenario === "stopping") {
+      input.access.archiveRecoveryWork.requestStop({
+        archiveRecoveryId: seeded.recoveryId, attemptId: seeded.attemptId, mutationKey: "synthetic-stop-absent-scratch",
+      });
+    }
+    const recoveryScratch = scenario !== "different" ? null : await pinDvdRecoveryScratch(
+      fixture.mediaLibraryPath, async () => fixture.mediaLibraryPath,
+    );
+    await expect(pollDvdRecoveryPass({ ...input, recoveryScratch })).resolves.toBe(true);
+    expect(source.start).not.toHaveBeenCalled();
+    expect(input.access.catalog.findArchiveRecoveryById(seeded.recoveryId))
+      .toMatchObject(scenario === "stopping" ? { status: "faulted", faultCode: "STORAGE_UNSUPPORTED" } : {
+        status: "paused", pauseReason: "storage_fault",
+        work: scenario === "interrupted" ? expect.objectContaining({ status: "claimed" }) : null,
+      });
+  } finally {
+    input.access.close();
+  }
+}, 20_000);
+
+it.each([false, true])("keeps Stop durable until a blocked source command is reaped (scratch=%s)", async scratch => {
   const fixture = createOperatorWorkflowFixture();
   fixtures.push(fixture);
   await notificationWorkflow(fixture);
@@ -2276,6 +2326,15 @@ it("keeps Stop durable until a blocked source command is reaped", async () => {
     classification: "skipped_untested",
   }]);
   await completeVerification(fixture, seeded);
+  if (scratch) {
+    const sqlite = new DatabaseSync(fixture.databasePath);
+    try {
+      sqlite.prepare("INSERT INTO dvd_recovery_handoffs (original_disc_archive_id, scratch_path) VALUES (?, ?)")
+        .run(seeded.archive.id, fixture.originalsLibraryPath);
+    } finally {
+      sqlite.close();
+    }
+  }
   let closeRead!: () => void;
   const closed = new Promise<void>((resolve) => {
     closeRead = resolve;
@@ -2295,8 +2354,13 @@ it("keeps Stop durable until a blocked source command is reaped", async () => {
     evidence: {},
   })) as unknown as typeof reconcileDvdRecoveryCheckpoint;
   try {
+    const scratchStorage = scratch ? {
+      originalsLibraryPath: fixture.mediaLibraryPath,
+      recoveryScratch: await pinDvdRecoveryScratch(fixture.originalsLibraryPath, async () => fixture.originalsLibraryPath),
+    } : {};
     const polling = pollDvdRecoveryPass({
       ...input,
+      ...scratchStorage,
       reconcile,
       stopPollIntervalMs: 1,
     });
@@ -2314,7 +2378,9 @@ it("keeps Stop durable until a blocked source command is reaped", async () => {
     closeRead();
     await polling;
     expect(start).toHaveBeenCalledTimes(1);
-    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(reconcile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      originalsLibraryPath: fixture.originalsLibraryPath,
+    }));
     expect(input.access.catalog.findArchiveRecoveryById(seeded.recoveryId))
       .toMatchObject({ status: "stopped", work: null });
     expect((await fixture.run(["notifications", "deliveries"])).result)

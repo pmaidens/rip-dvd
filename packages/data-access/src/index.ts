@@ -204,6 +204,8 @@ export {
   canonicalPublicationJson,
   createDvdInitialPublicationDigest,
   createDvdRecoveryCheckpointPublicationDigest,
+  dvdRecoveryHandoffBindingDigest,
+  DVD_RECOVERY_HANDOFF_BINDING_FILE,
   DVD_RECOVERY_MAX_CHECKPOINT_REVISION,
   DvdCheckpointReadFault,
   readDvdCheckpointForReconciliation,
@@ -218,6 +220,7 @@ export type {
   CommittedDvdRecoveryEvidence,
   DvdCheckpointPointer,
   DvdRecoveryProtectedRange,
+  DvdRecoveryHandoffBinding,
 } from "./dvd-archive-checkpoint.js";
 
 export * from "./damage-preview.js";
@@ -229,3 +232,5 @@ export type * from "./encode-claim-snapshot.js";
 export type * from "./browser-rendition.js";
 
 export { discInspectionAttemptId } from "./disc-inspection-attempt.js";
+
+export { readDvdRecoveryNfsExport } from "./dvd-recovery-nfs.js";

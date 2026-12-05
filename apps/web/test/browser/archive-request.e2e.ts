@@ -212,6 +212,23 @@ test("dispatches and refreshes every remaining archive recovery action", async (
       },
     },
     {
+      action: "finish",
+      actionLabel: "Finish",
+      buttonLabel: "Finish and publish with remaining gaps",
+      routeSuffix: "finish",
+      requiredInputs: ["mutationKey", "archiveRecoveryId", "attemptId", "checkpointDigest"],
+      expectedInputs: {
+        archiveRecoveryId: recoveryId!,
+        attemptId: baseArtifact.recovery.record!.attemptId,
+        checkpointDigest: baseArtifact.recovery.checkpoint!.manifestDigest,
+      },
+      result: (artifact) => ({ ...artifact, publication: { status: "pending", failureCode: null } }),
+      assertResult: async (artifact) => {
+        await expect(artifact.getByRole("region", { name: "Originals Library publication" }))
+          .toContainText("Pending");
+      },
+    },
+    {
       action: "verify-disc",
       actionLabel: "DVD Disc Verification",
       buttonLabel: "Run DVD Disc Verification",
@@ -396,7 +413,7 @@ test("dispatches and refreshes every remaining archive recovery action", async (
       .toBeVisible();
     await expect(availableAction.locator(".archive-artifact-expected-inputs"))
       .toHaveText(JSON.stringify(scenario.expectedInputs));
-    if (scenario.action === "confirm-disc") {
+    if (scenario.action === "confirm-disc" || scenario.action === "finish") {
       page.once("dialog", async (dialog) => await dialog.accept());
     }
     await refreshedActions.getByRole("button", {
@@ -462,6 +479,7 @@ test("dispatches and refreshes every remaining archive recovery action", async (
 
 const routeActionSuffixes = [
   "resume",
+  "finish",
   "verification",
   "confirmation",
   "reconciliation",
@@ -474,8 +492,9 @@ function withAction(
 ): ArchiveArtifact {
   return {
     ...structuredClone(artifact),
-    actions: artifact.actions.map((action) =>
-      action.name === name ? { name, ...replacement } : action
-    ),
+    actions: [
+      ...artifact.actions.filter(action => action.name !== name),
+      { name, ...replacement },
+    ],
   };
 }

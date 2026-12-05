@@ -29,9 +29,9 @@ export const DVD_RECOVERY_STORAGE_REASON_CODES = [
 
 export const DVD_RECOVERY_STORAGE_REASON_MESSAGES = {
   STORAGE_UNSUPPORTED:
-    "The Originals Library storage has not demonstrated the recovery durability and ownership contract.",
+    "The DVD Recovery working storage has not demonstrated the recovery durability and ownership contract.",
   STORAGE_INSPECTION_FAILED:
-    "The Originals Library storage could not be inspected for recovery prerequisites.",
+    "The DVD Recovery working storage could not be inspected for recovery prerequisites.",
   JOURNAL_CAPACITY_INSUFFICIENT:
     "The bounded recovery undo journal cannot protect one complete storage mutation unit.",
   JOURNAL_RESERVATION_FAILED:
