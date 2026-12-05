@@ -73,6 +73,9 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(close).toBeFocused();
     await expect(dialog.getByText(originalLabel, { exact: true })).toBeVisible();
     await expect(title).toBeVisible();
+    if (info.project.name === "narrow-mobile") {
+      expect((await dialog.boundingBox())?.height).toBeGreaterThan(page.viewportSize()!.height * 0.95);
+    }
     await page.keyboard.press("Shift+Tab");
     await expect(save).toBeFocused();
     await page.keyboard.press("Tab");
@@ -122,6 +125,8 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(dialog.getByLabel(/Season/)).toHaveValue("2");
 
     const keys: string[] = [];
+    let releaseResponse!: () => void;
+    const heldResponse = new Promise<void>((release) => { releaseResponse = release; });
     await page.route("**/api/disc-identification/*", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       keys.push(route.request().postDataJSON().mutationKey);
@@ -133,9 +138,13 @@ test("keeps the original draft and save through Archiving, removal and replaceme
         url: upstream.href, headers: { ...await route.request().allHeaders(), host },
       });
       expect(committed.ok()).toBe(true);
+      await heldResponse;
       await route.abort();
     });
-    await save.click();
+    await title.press("Enter");
+    await expect(dialog.getByText("Saving identification…")).toBeVisible();
+    await expect(save).toBeFocused();
+    releaseResponse();
     await expect(dialog.getByRole("alert")).toContainText("The save could not be confirmed");
     await expect(title).toHaveValue("Lantern Harbour");
     await capture(page, `disc-identification-${info.project.name}-replacement`);

@@ -43,6 +43,8 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const unidentifiedButton = useRef<HTMLButtonElement>(null);
   const keepEditing = useRef<HTMLButtonElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
   const finishing = useRef(false);
@@ -177,6 +179,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
     const key = pending.current?.input === serialized ? pending.current.key : createMutationKey();
     pending.current = { input: serialized, key };
     inFlight.current = true;
+    (action === "save" ? saveButton.current : unidentifiedButton.current)?.focus();
     setSaveState("saving");
     setSaveError("");
     try {
@@ -259,8 +262,9 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
         {saveError && <p role="alert" className={styles.error}>{saveError}</p>}
         <p className={styles.saveStatus} role="status">{saving ? "Saving identification…" : ""}</p>
         <div className={styles.actions}>
-          <button type="button" aria-disabled={!canSave} onClick={() => void save("mark-unidentified")}>Mark unidentified</button>
-          <button type="submit" className={styles.save} aria-disabled={!canSave}>Save</button>
+          <button ref={unidentifiedButton} type="button" aria-disabled={!canSave}
+            onClick={() => void save("mark-unidentified")}>Mark unidentified</button>
+          <button ref={saveButton} type="submit" className={styles.save} aria-disabled={!canSave}>Save</button>
         </div>
       </form>}
     </div>

@@ -50,6 +50,6 @@
 .dialog :focus-visible { outline: 2px solid #f2d095; outline-offset: 2px; }
 
 @media (max-width: 36rem) {
-  .dialog { width: calc(100% - 1rem); max-height: calc(100dvh - 1rem); margin: auto; }
+  .dialog { width: calc(100% - 1rem); height: calc(100dvh - 1rem); max-height: calc(100dvh - 1rem); margin: auto; }
   .actions button { flex: 1 1 auto; }
 }
