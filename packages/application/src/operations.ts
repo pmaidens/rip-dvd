@@ -179,9 +179,7 @@ function reconciliationAction(
   reconciliation: DvdRecoveryReconciliation | null,
   handoff: DvdRecoveryHandoff | null,
 ) {
-  const reasons = dvdRecoveryFinished(handoff) || (handoff !== null && recovery.status === "completed")
-    ? [DVD_RECOVERY_FINISHED_REASON]
-    : dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation);
+  const reasons = dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation, handoff);
   return {
     name: "reconcile" as const,
     eligible: reasons.length === 0,

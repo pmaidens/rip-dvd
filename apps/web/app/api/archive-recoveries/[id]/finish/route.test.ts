@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 
 import { createOperatorWorkflowFixture } from "../../../../../../operator-cli/src/operator-workflow.test-support.js";
 import { seedDvdDiscVerificationFixture } from "../../../../../../operator-cli/src/dvd-disc-verification.test-support.js";
+import { createDvdRecoveryReconciliationInspectionRoute } from "../reconciliation/route.js";
 import { createDvdRecoveryFinishRoute } from "./route.js";
 
 it("requires a stopped current checkpoint and replays Finish across public HTTP and JSON CLI", async () => {
@@ -71,6 +72,14 @@ it("requires a stopped current checkpoint and replays Finish across public HTTP 
           ]),
         } } },
       });
+      const reconciliation = await createDvdRecoveryReconciliationInspectionRoute(seeded.recoveryId, () => access);
+      expect(reconciliation.status).toBe(200);
+      const reconciliationState = await reconciliation.json();
+      expect(reconciliationState).toMatchObject({
+        action: { available: false, blockingReasons: [expect.objectContaining({ code: "RECOVERY_FINISHED" })] },
+      });
+      expect(await fixture.run(["archive-recovery", "inspect-reconciliation", seeded.recoveryId]))
+        .toMatchObject({ exitCode: 0, result: reconciliationState });
       const listed = await fixture.run(["inspect", "archive-recoveries", seeded.recoveryId]);
       expect(listed.result).toMatchObject({ item: { publication: { status: "pending", failureCode: null } } });
     } finally {

@@ -4,6 +4,7 @@ import {
   createDvdDiscVerificationResultDigest,
   type DvdDiscVerificationDiagnostic,
 } from "@rip-dvd/data-access";
+import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-support";
 
 import { seedDvdDiscVerificationFixture } from "../../../../../../operator-cli/src/dvd-disc-verification.test-support.js";
 import { createOperatorWorkflowFixture } from "../../../../../../operator-cli/src/operator-workflow.test-support.js";
@@ -54,6 +55,7 @@ async function completeUncertainVerification(
   options: {
     mutationKey?: string;
     workerExecutionId?: string;
+    verificationDevicePath?: string;
     unrecoveredSourceRanges?: Parameters<
       typeof seedDvdDiscVerificationFixture
     >[1];
@@ -62,6 +64,7 @@ async function completeUncertainVerification(
   const seeded = await seedDvdDiscVerificationFixture(
     fixture,
     options.unrecoveredSourceRanges,
+    options.verificationDevicePath,
   );
   const submitted = await fixture.run([
     "archive-recovery", "verify-disc", seeded.recoveryId,
@@ -209,6 +212,51 @@ it.each(["mismatch", "inconclusive"] as const)(
     }
   },
 );
+
+it("previews the exact verified insertion when another disc is in the archive's original drive", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  fixtures.push(fixture);
+  const { seeded, verification } = await completeUncertainVerification(fixture, "mismatch", {
+    verificationDevicePath: "/dev/synthetic-alternate-verification-drive",
+  });
+  const access = fixture.openAccess();
+  try {
+    const source = access.catalog.listDetectedDiscs(undefined, { ids: [seeded.archive.detectedDiscId] })[0]!;
+    const sourceDrive = access.catalog.listOpticalDrives({ ids: [source.opticalDriveId] })[0]!;
+    access.catalog.upsertOpticalDrive({ devicePath: sourceDrive.devicePath, isEnabled: true, isPresent: true });
+    const insertion = beginSettledDiscInspectionForTest(access, {
+      opticalDriveId: source.opticalDriveId,
+      mediaGeneration: "synthetic-other-insertion",
+      mediaCapacityBytes: 1_024 * 2_048,
+    });
+    try {
+      access.discInspections.record(insertion.claim, { type: "complete", detectedDiscId: source.id });
+    } finally {
+      insertion.restoreSystemTime();
+    }
+
+    const preview = await fixture.run(["archive-recovery", "preview-disc-confirmation", seeded.recoveryId]);
+    const webPreview = await createDvdDiscConfirmationPreviewRoute(seeded.recoveryId, () => access);
+    expect(await webPreview.json()).toEqual(preview.result);
+    expect(preview.result).toMatchObject({
+      insertion: { discInspectionId: seeded.inspection.id },
+      action: {
+        available: true,
+        expectedInputs: { discInspectionId: seeded.inspection.id, verificationId: verification.id },
+      },
+    });
+    const { action } = preview.result as { action: { expectedInputs: Record<string, unknown> } };
+    const recorded = await fixture.run(cliConfirmationCommand(seeded.recoveryId, {
+      ...action.expectedInputs,
+      mutationKey: "00000000-0000-4000-8000-000000000579",
+    }));
+    expect(recorded).toMatchObject({ exitCode: 0, result: {
+      confirmation: { discInspectionId: seeded.inspection.id, verificationId: verification.id },
+    } });
+  } finally {
+    access.close();
+  }
+});
 
 it("rejects web and CLI confirmation when storage becomes unsupported after preview", async () => {
   const fixture = createOperatorWorkflowFixture();

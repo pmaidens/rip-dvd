@@ -346,9 +346,9 @@ export function describeArchiveArtifact(
     code: "CONSISTENCY_FAULT",
     message: "Archive Recovery state is unavailable.",
   };
-  const reconciliationBlockingReasons = dvdRecoveryFinished(handoff) || (handoff !== null && recovery?.status === "completed")
-    ? [DVD_RECOVERY_FINISHED_REASON]
-    : recovery === null ? [] : dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation);
+  const reconciliationBlockingReasons = recovery === null
+    ? []
+    : dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation, handoff);
   const actions: ArchiveArtifactAction[] = recovery === null
     ? [
         unavailableRecoveryAction("stop", recoveryUnavailable, [
