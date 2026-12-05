@@ -74,11 +74,13 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
     expect(await history(["--cursor", page.nextCursor], replacement.id)).toMatchObject({
       exitCode: 2, result: { error: { code: "STALE_CURSOR" } },
     });
-    expect(await fixture.run(["inspect", "disc-inspections", id, "--view", "summary"])).toMatchObject({
+    const summary = await fixture.run(["inspect", "disc-inspections", id, "--view", "summary"]);
+    expect(summary).toMatchObject({
       exitCode: 0, result: { item: { id, isCurrent: false, opticalDriveId: drive.id } },
     });
-    expect((await fixture.run(["inspect", "disc-inspections", id, "--view", "summary"])).stdout)
-      .not.toMatch(/"attempts"|"archiveJobs"|"diagnostic"/);
+    expect(summary.result).not.toHaveProperty("item.attempts");
+    expect(summary.result).not.toHaveProperty("item.archiveJobs");
+    expect(summary.result).not.toHaveProperty("item.diagnostic");
   } finally {
     access.close();
     fixture.dispose();
@@ -114,7 +116,11 @@ it("pages each DVD evidence collection with inspection and title ownership", asy
     const id = complete("synthetic-evidence-original", 101);
     const read = (collection: string, options: string[] = [], parent = id) =>
       fixture.run(["disc-intake", "history", "disc-inspections", parent, "--collection", collection, ...options]);
+    const summary = (parent: string) => fixture.run(["inspect", "disc-inspections", parent, "--view", "summary"]);
 
+    expect(await summary(id)).toMatchObject({ result: { item: { collectionAvailability: {
+      attempts: "available", titles: "available", chapters: "available", audio: "available", subtitles: "available",
+    } } } });
     expect(await read("titles", ["--limit", "1"])).toMatchObject({ result: {
       availability: "available", items: [{ number: 1, durationSeconds: 90, chapterCount: 101 }], nextCursor: expect.any(String),
     } });
@@ -157,6 +163,19 @@ it("pages each DVD evidence collection with inspection and title ownership", asy
       expect(await read("chapters", ["--title", "1"], replacement)).toMatchObject({
         result: { availability: "available", items: [{ number: 1 }, { number: 2 }] },
       });
+      sqlite.prepare(`
+        UPDATE detected_discs SET scan_data = ?
+        WHERE id = (SELECT detected_disc_id FROM disc_inspections WHERE id = ?)
+      `).run(JSON.stringify({
+        legacySchemaVersion: 2,
+        titles: [{ number: 1, seconds: 90, chapters: 2, audio_streams: 2, subtitles: 1 }],
+      }), replacement);
+      expect(await summary(replacement)).toMatchObject({ result: { item: { collectionAvailability: {
+        titles: "available", chapters: "available", audio: "unavailable", subtitles: "unavailable",
+      } } } });
+      expect(await read("audio", ["--title", "1"], replacement)).toMatchObject({
+        exitCode: 0, result: { availability: "unavailable", items: [] },
+      });
       const legacyPage = await read("chapters", ["--title", "1", "--limit", "1"], replacement);
       const legacyCursor = (legacyPage.result as { nextCursor: string }).nextCursor;
       expect(legacyCursor).toEqual(expect.any(String));
@@ -171,6 +190,9 @@ it("pages each DVD evidence collection with inspection and title ownership", asy
       expect(await read("chapters", ["--title", "1"], replacement)).toMatchObject({
         exitCode: 0, result: { availability: "unavailable" },
       });
+      expect(await summary(replacement)).toMatchObject({ result: { item: { collectionAvailability: {
+        attempts: "available", titles: "unavailable", chapters: "unavailable", audio: "unavailable", subtitles: "unavailable",
+      } } } });
     } finally {
       sqlite.close();
     }

@@ -90,7 +90,12 @@ function HistoryPage<C extends HistoryCollection>({ id, collection, title, child
             <p role="status">A newer attempt is available. Refresh history to see it.</p>}
         </div>
       )}
-      {page?.reason && <p>{page.reason}</p>}
+      {page?.reason && (
+        <div className={styles.controls}>
+          <p role="status">{page.reason}</p>
+          <button type="button" onClick={() => read.reload()}>Check for evidence</button>
+        </div>
+      )}
       {page?.availability === "available" && (page.items.length > 0 ? children(page) :
         <p>No {labels[collection].toLowerCase()} recorded.</p>)}
       {(page?.previousCursor || page?.nextCursor || cursor) && (
@@ -204,7 +209,12 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
             Attempt {report.attempt.attemptNumber}
             {currentAttemptId ? currentAttemptId === report.attempt.id ? " · Current attempt" : " · Previous attempt" : ""}
           </p>
-          {report.reason && <p>{report.reason}</p>}
+          {report.reason && (
+            <div className={styles.controls}>
+              <p role="status">{report.reason}</p>
+              <button type="button" onClick={() => read.reload()}>Check for report</button>
+            </div>
+          )}
           {text && (
             <>
               <div className={styles.controls}>

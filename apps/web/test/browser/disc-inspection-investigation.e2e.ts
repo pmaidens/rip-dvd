@@ -81,7 +81,7 @@ test("keeps an open report through retry, reload and navigation, and restores in
       const response = await fetch(`/api/disc-inspections/${inspectionId}/retry`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mutationKey: "synthetic-browser-report-retry" }),
+        body: JSON.stringify({ mutationKey: `synthetic-browser-report-retry:${inspectionId}` }),
       });
       return response.status;
     }, id);
@@ -161,18 +161,21 @@ test("returns focus to the original carousel link after opening or closing a rep
 
     await view.click();
     let releaseObservation!: () => void;
+    let observationWaiting = false;
     const held = new Promise<void>((resolveHeld) => { releaseObservation = resolveHeld; });
     await page.route((url) => url.pathname === "/api/disc-intake", async (route) => {
+      observationWaiting = true;
       await held;
       await route.continue();
     });
     await back.click();
-    const refresh = page.getByRole("button", { name: "Refresh" });
-    await refresh.press("Tab");
-    const destination = await page.evaluate(() => document.activeElement?.textContent);
+    await expect.poll(() => observationWaiting).toBe(true);
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    await page.getByRole("link", { name: "Open Disc intake actions" }).press("Tab");
+    await expect(refresh).toBeFocused();
     releaseObservation();
     await expect(view).toBeVisible();
-    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe(destination);
+    await expect(refresh).toBeFocused();
   } finally {
     access.close();
   }
@@ -202,7 +205,7 @@ test("loads technical evidence on demand and recovers a failed or stale section 
           subtitles: [{ id: 32, language: "English", content: "Captions" }] },
       ] },
     });
-    const { id } = access.discInspections.record(started.claim!, { type: "complete", detectedDiscId: disc.id });
+    const { id } = started.inspection;
     let titleReads = 0;
     let staleChapterPage = true;
     await page.route("**/api/disc-intake/history?*", async (route) => {
@@ -218,11 +221,14 @@ test("loads technical evidence on demand and recovers a failed or stale section 
     });
 
     await page.goto(`/discs/inspections/${id}`);
-    await expect(page.getByText("Synthetic technical evidence", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Disc Inspection", exact: true })).toBeVisible();
     expect(titleReads).toBe(0);
     await page.getByText("Technical evidence", { exact: true }).click();
     await expect(page.getByText("This section is temporarily unavailable.", { exact: false })).toBeVisible();
     await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByText("No technical evidence was retained for this collection.")).toBeVisible();
+    access.discInspections.record(started.claim!, { type: "complete", detectedDiscId: disc.id });
+    await page.getByRole("button", { name: "Check for evidence" }).click();
     await page.getByText("Title 1", { exact: true }).click();
     await page.getByText("Chapters", { exact: true }).click();
     await expect(page.getByText("Chapter 20", { exact: true })).toBeVisible();

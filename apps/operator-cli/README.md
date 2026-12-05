@@ -236,6 +236,7 @@ rip-dvd disc-intake history disc-inspections <inspection-id> --collection chapte
 rip-dvd disc-intake report disc-inspections <inspection-id> <attempt-id>
 ```
 
+The summary reports which collections have recorded evidence.
 The chapter, audio and subtitle collections require the owning DVD title number.
 Use `--collection audio` or `--collection subtitles` to page streams. History
 uses pages of 20 by default and accepts `--limit` up to 100. Pass the returned

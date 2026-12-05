@@ -214,19 +214,8 @@ function attemptPage(
   };
 }
 
-function recordedScan(access: ConsistentReadAccess, inspection: DiscInspection): unknown {
-  const retained = access.discInspections.findScan(inspection.id);
-  if (retained) return retained.scanData;
-  if (inspection.detectedDiscId === null || inspection.completedAt === null) return null;
-
-  // Before scan snapshots, the linked observation was the only source. A later
-  // observation can overwrite that row when a disc with the same fingerprint returns.
-  const [disc] = access.catalog.listDetectedDiscs(undefined, { ids: [inspection.detectedDiscId] });
-  return disc?.discKind === "dvd" && disc.detectedAt <= inspection.completedAt ? disc.scanData : null;
-}
-
 function technicalEvidence(access: ConsistentReadAccess, inspection: DiscInspection, query: HistoryQuery) {
-  const stored = recordedScan(access, inspection);
+  const stored = access.discInspections.readScan(inspection.id);
   const scan = decodeDvdTitleMap(stored);
   const titles = scan?.titles ?? decodeArchivedDvdTitles(stored);
   if (!titles) return null;

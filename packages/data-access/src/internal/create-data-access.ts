@@ -249,6 +249,7 @@ import {
   isDvdMetadataFingerprint,
   MAX_DVD_SCAN_INTEGER,
   MAX_DVD_TITLES,
+  DVD_TITLE_MAP_SCHEMA_VERSION,
 } from "../dvd-scan.js";
 import {
   ARCHIVE_FAILURE_DETAIL_VERSIONS,
@@ -1460,6 +1461,22 @@ export function createDataAccessInternal(
 
   function now(): Date {
     return new Date();
+  }
+
+  // For older inspections, the linked Detected Disc is evidence only if a
+  // later observation has not overwritten the row with the same fingerprint.
+  const discInspectionScan = sql`case
+    when ${discInspectionScans.discInspectionId} is not null then ${discInspectionScans.scanData}
+    else ${detectedDiscs.scanData} end`;
+
+  function readDiscInspectionScan<T>(id: DiscInspectionId, projection: SQL<T>): T | null {
+    return database.select({ value: projection }).from(discInspections)
+      .leftJoin(discInspectionScans, eq(discInspectionScans.discInspectionId, discInspections.id))
+      .leftJoin(detectedDiscs, and(
+        eq(detectedDiscs.id, discInspections.detectedDiscId),
+        eq(detectedDiscs.discKind, "dvd"),
+        lte(detectedDiscs.detectedAt, discInspections.completedAt),
+      )).where(eq(discInspections.id, id)).get()?.value ?? null;
   }
 
   function expireInvalidDvdDiscConfirmations(
@@ -15656,7 +15673,8 @@ export function createDataAccessInternal(
           listAttempts: (id) => access.discInspections.listAttempts(id),
           findAttempt: (id, attempt) => access.discInspections.findAttempt(id, attempt),
           pageAttempts: (id, options) => access.discInspections.pageAttempts(id, options),
-          findScan: (id) => access.discInspections.findScan(id),
+          readScan: (id) => access.discInspections.readScan(id),
+          readScanFormat: (id) => access.discInspections.readScanFormat(id),
         },
         archiveRequests: {
           find: (id) => access.archiveRequests.find(id),
@@ -22550,9 +22568,20 @@ export function createDataAccessInternal(
           .limit(requirePositiveSafeInteger(limit, "limit")).all();
       },
 
-      findScan(id) {
-        return database.select({ scanData: discInspectionScans.scanData })
-          .from(discInspectionScans).where(eq(discInspectionScans.discInspectionId, id)).get();
+      readScan(id) {
+        return readDiscInspectionScan(id, sql`case
+          when json_valid(${discInspectionScan}) then ${discInspectionScan}
+        end`.mapWith(discInspectionScans.scanData));
+      },
+
+      readScanFormat(id) {
+        return readDiscInspectionScan(id, sql<"title-map" | "legacy-counts">`case
+          when not json_valid(${discInspectionScan}) then null
+          when json_type(${discInspectionScan}, '$.titles') is not 'array' then null
+          when json_extract(${discInspectionScan}, '$.schemaVersion') = ${DVD_TITLE_MAP_SCHEMA_VERSION}
+            and json_array_length(${discInspectionScan}, '$.titles') > 0 then 'title-map'
+          when json_extract(${discInspectionScan}, '$.legacySchemaVersion') in (1, 2) then 'legacy-counts'
+        end`);
       },
 
       listAttempts(id) {
