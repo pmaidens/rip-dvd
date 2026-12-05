@@ -541,6 +541,7 @@ function summarizeDiscInspection(
     manualRetryRequestedAt, retryAt, startedAt, completedAt, bytesHashed, totalBytes, reasonCode,
   } = inspection;
   const [drive] = access.catalog.listOpticalDrives({ ids: [opticalDriveId] });
+  const hasActiveProgress = isCurrent && status === "running" && phase !== "retry_wait";
   return {
     id, opticalDriveId, detectedDiscId, status, phase, isCurrent, volumeLabel,
     titleCount, chapterCount, audioStreamCount, subtitleStreamCount,
@@ -550,7 +551,9 @@ function summarizeDiscInspection(
     completedAt: completedAt?.toISOString() ?? null,
     observedAt: observedAt.toISOString(),
     driveName: drive?.displayName ?? null,
-    bytesHashed, totalBytes, reasonCode,
+    bytesHashed: hasActiveProgress ? bytesHashed : null,
+    totalBytes: hasActiveProgress ? totalBytes : null,
+    reasonCode,
     ...describeCurrentDiscInspectionAttempt(access, inspection),
     availableActions: inspectionActions(inspection),
     collectionAvailability: describeDiscInspectionCollectionAvailability(access, id),

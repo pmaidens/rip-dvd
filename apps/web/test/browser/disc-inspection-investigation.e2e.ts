@@ -282,6 +282,27 @@ test("loads technical evidence on demand and recovers a failed or stale section 
   }
 });
 
+test("shows a scheduled retry as waiting while the failed attempt stays readable", async ({ page }, info) => {
+  const access = await openAccess();
+  try {
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-retry-wait-${info.project.name}`, isPresent: true, isEnabled: true,
+    });
+    const { inspection, claim } = access.discInspections.beginOrResume({
+      opticalDriveId: drive.id, mediaGeneration: "synthetic-retry-wait", mediaCapacityBytes: 2048,
+    });
+    access.discInspections.record(claim!, {
+      type: "retry", reasonCode: "drive_not_ready", retryAt: new Date(Date.now() + 60_000),
+    });
+    await page.goto(`/discs/inspections/${inspection.id}`);
+    await expect(page.getByRole("status").filter({ hasText: "Inspection retry waiting" })).toBeVisible();
+    await page.getByRole("link", { name: "View report for attempt 1" }).click();
+    await expect(page.getByLabel("Selectable report text")).toContainText("drive_not_ready");
+  } finally {
+    access.close();
+  }
+});
+
 test("distinguishes missing records and attempts with no retained report", async ({ page }, info) => {
   await page.goto("/discs/inspections/synthetic-missing");
   await expect(page.getByText("This Disc Inspection is unavailable.")).toBeVisible();

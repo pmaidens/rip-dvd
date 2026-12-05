@@ -101,6 +101,43 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
   }
 });
 
+it("shows automatic retry wait without reporting the previous read as active", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: "/dev/synthetic-retry-wait", isEnabled: true, isPresent: true,
+    });
+    const started = beginSettledDiscInspectionForTest(access, {
+      opticalDriveId: drive.id, mediaGeneration: "synthetic-retry-wait", mediaCapacityBytes: 2048,
+    });
+    try {
+      access.discInspections.record(started.claim, {
+        type: "metadata", volumeLabel: null, titleCount: 1, chapterCount: 1,
+        audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 2048,
+      });
+      access.discInspections.record(started.claim, {
+        type: "hash_progress", bytesHashed: 1024, bytesPerSecond: null, etaSeconds: null,
+      });
+      access.discInspections.record(started.claim, {
+        type: "retry", reasonCode: "content_read_failed", retryAt: new Date(Date.now() + 60_000),
+      });
+    } finally {
+      started.restoreSystemTime();
+    }
+    const { id } = started.inspection;
+    expect(await fixture.run(["inspect", "disc-inspections", id, "--view", "summary"])).toMatchObject({
+      exitCode: 0, result: { item: { phase: "retry_wait", bytesHashed: null, totalBytes: null } },
+    });
+    expect(await fixture.run(["disc-intake", "history", "disc-inspections", id])).toMatchObject({
+      exitCode: 0, result: { items: [{ outcome: "failed", progress: { bytesHashed: 1024, totalBytes: 2048 } }] },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("pages each DVD evidence collection with inspection and title ownership", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();

@@ -263,15 +263,17 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
 }
 
 function InspectionState({ item }: { item: DiscInspectionSummary }) {
+  const status = item.retryRequested ? "Retry requested" :
+    item.phase === "retry_wait" ? "Inspection retry waiting" : words(item.status);
   return (
     <>
       {item.volumeLabel && <p className={styles.discLabel}>{item.volumeLabel}</p>}
       <dl className={styles.facts}>
-        <div><dt>Status</dt><dd role="status">{item.retryRequested ? "Retry requested" : words(item.status)}</dd></div>
+        <div><dt>Status</dt><dd role="status">{status}</dd></div>
         <div><dt>Phase</dt><dd>{words(item.phase)}</dd></div>
         <div><dt>Optical Drive</dt><dd>{item.driveName ?? "Optical Drive"}</dd></div>
         <div><dt>Drive association</dt><dd>{item.isCurrent ? "Current insertion" : "Previous insertion"}</dd></div>
-        {item.bytesHashed !== null && item.status === "running" && (
+        {item.bytesHashed !== null && (
           <div><dt>Read</dt><dd>{item.bytesHashed.toLocaleString()} bytes</dd></div>
         )}
       </dl>
