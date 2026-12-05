@@ -613,6 +613,25 @@ it("checks pending edits against the current draft and names proposed extras", a
       .toMatchObject({ draft: { dispositions: [
         { role: "bonus_feature", mediaItemId: extra.id }, { role: "episode", mediaItemId: episode.id },
       ] } });
+
+    access.discIdentification.save({
+      discRecordId: id, mutationKey: "synthetic-revise-clifftop-as-text",
+      expectedDecisionRevision: access.discIdentification.find(id)!.decisionRevision,
+      identity: { kind: "tv_show", title, seasonNumber: 1 },
+    });
+    const corrected = access.discCatalog.read(id);
+    const reselect = {
+      ...input, expected: corrected.expected, subject: { mediaItemId: show.id },
+    };
+    const competingRef = access.discCatalog.recordProposal(reselect);
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      proposedSubjectId: show.id, proposal: { proposalRef: competingRef, status: "needs_review",
+        sourceIssue: { code: "CATALOG_SOURCE_OVERLAP", episodeId: episode.id } },
+      page: { items: [{ id: episode.id, coverage: { status: "conflicting" } }] },
+    } });
+    expect(() => access.discCatalog.save({
+      ...reselect, proposalRef: competingRef, mutationKey: "synthetic-attempt-duplicate", edits: [],
+    })).toThrow(expect.objectContaining({ code: "CATALOG_SOURCE_OVERLAP" }));
   } finally {
     access.close();
     fixture.dispose();

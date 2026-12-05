@@ -246,7 +246,7 @@ function validImportedTarget(reader: Reader, mapping: Extract<TitleDisposition, 
     (item.parentId === revision.subjectId || (season != null && item.parentId === season.id));
 }
 
-function reviewContext(
+export function reviewContext(
   reader: Reader, active: DiscCatalogRevision, layout: DiscCatalogLayout | null,
   resolvedSubjectId: MediaItemId | null, identification: DiscIdentificationDecision,
   checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean,

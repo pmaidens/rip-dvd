@@ -137,18 +137,16 @@ export function applyDispositions(input: {
 export function checkProposedTvSources(input: {
   layout: DiscCatalogLayout;
   previous: readonly TitleDisposition[];
-  reviewRequired: readonly TitleDisposition[];
   seasonId: MediaItemId | null;
   edits: readonly { edit: TvCatalogEdit; mediaItemId: MediaItemId | null }[];
 }) {
-  const needsReview = new Set(input.reviewRequired.map(canonicalJson));
   const planned = new Map<Edit, MediaItemId | null>(input.edits.map(({ edit, mediaItemId }) => [edit, mediaItemId]));
   const resolveTarget = (edit: MapEdit) => planned.get(edit) ?? `proposal:${canonicalJson(edit.target)}` as MediaItemId;
   let generatedIds = 0;
   try {
     applyDispositions({
       kind: "tv_show", layout: input.layout, seasonId: input.seasonId,
-      previous: input.previous.filter((item) => !needsReview.has(canonicalJson(item))),
+      previous: input.previous,
       edits: input.edits.map(({ edit }) => ({ edit, evidence: { kind: "manual" } })),
       resolveTarget, reviewedMovieOverlaps: undefined,
       createMappingId: () => `proposal-mapping-${++generatedIds}`,

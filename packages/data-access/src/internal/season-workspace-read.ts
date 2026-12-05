@@ -3,10 +3,13 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 import { alias } from "drizzle-orm/sqlite-core";
 
-import type { DiscCatalogExpected, DiscCatalogKind, TmdbRosterSnapshot } from "../disc-catalog.js";
-import type { DiscRecordId, MediaItemId } from "../types.js";
+import type {
+  DiscCatalogExpected, DiscCatalogKind, DiscCatalogRevision, LegacyCatalogMigrationUnit, TmdbRosterSnapshot,
+} from "../disc-catalog.js";
+import type { DiscIdentificationDecision, DiscRecordId, MediaItemId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { checkProposedTvSources } from "./disc-catalog-dispositions.js";
+import { reviewContext } from "./disc-catalog-store.js";
 import {
   discCatalogDispositions, discCatalogProposals, discCatalogs, discSelections, episodeRosterMetadata,
   legacyCatalogAssociation, legacyCatalogSelectionLinks, mediaItems, tmdbRosterSnapshots,
@@ -41,9 +44,20 @@ function legacySelectionSources(reader: Reader) {
     .innerJoin(discSelections, eq(discSelections.id, legacyCatalogSelectionLinks.selectionId));
 }
 
-export function createSeasonWorkspaceReads(reader: Reader) {
+export function createSeasonWorkspaceReads(
+  reader: Reader,
+  checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean,
+) {
   return {
-    checkProposedTvSources,
+    checkTvProposal(input: Omit<Parameters<typeof checkProposedTvSources>[0], "previous"> & {
+      draft: DiscCatalogRevision | null;
+      identification: DiscIdentificationDecision;
+      subjectId: MediaItemId | null;
+    }) {
+      const { draft, identification, subjectId, ...proposal } = input;
+      const previous = draft ? reviewContext(reader, draft, proposal.layout, subjectId, identification, checkStagedSources).carry : [];
+      return { retained: previous, sourceIssue: checkProposedTvSources({ ...proposal, previous }) };
+    },
     findSeasons(showId: MediaItemId, selector: { id: MediaItemId } | { number: number }) {
       return reader.select().from(mediaItems).where(and(
         eq(mediaItems.kind, "season"),
