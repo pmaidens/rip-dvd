@@ -247,15 +247,16 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
   test.setTimeout(45_000);
   const access = await openAccess();
   try {
+    const variant = `${info.project.name}-${info.retry}`;
     const drive = access.catalog.upsertOpticalDrive({
-      devicePath: `/dev/synthetic-title-search-${info.project.name}`, isEnabled: true, isPresent: true,
+      devicePath: `/dev/synthetic-title-search-${variant}`, isEnabled: true, isPresent: true,
     });
-    const duration = info.project.name === "desktop" ? 3500 : 3550;
+    const duration = (info.project.name === "desktop" ? 3500 : 3550) + info.retry * 100;
     const original = await inspectDvd(access, drive.id, "TERN_SIGNAL_S01D02", duration);
-    const localTitle = `A Tern Signal ${info.project.name}`;
+    const localTitle = `A Tern Signal ${variant}`;
     const localItem = access.catalog.createMediaItem({ kind: "movie", title: localTitle, year: 2020 });
     access.discIdentification.save({
-      discRecordId: original.inspection.discRecordId!, mutationKey: `synthetic-search-previous-${info.project.name}`,
+      discRecordId: original.inspection.discRecordId!, mutationKey: `synthetic-search-previous-${variant}`,
       expectedDecisionRevision: 0, identity: { kind: "movie", title: "The Cloud Compass", seasonNumber: null },
     });
     const { identificationBaseURL } = info.config.metadata;
@@ -306,7 +307,7 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
     await expect(local.getByRole("status")).toContainText(/local Catalog match/);
     await expect(provider.getByRole("status")).toHaveText("1 TMDB match.");
     await expect(providerMatch).toBeVisible();
-    const renamedTitle = `The Renewed Tern Signal ${info.project.name}`;
+    const renamedTitle = `The Renewed Tern Signal ${variant}`;
     access.catalog.updateMediaItem(localItem.id, { title: renamedTitle });
     await search.click();
     const refreshedLocal = local.getByRole("radio", { name: new RegExp(renamedTitle) });
