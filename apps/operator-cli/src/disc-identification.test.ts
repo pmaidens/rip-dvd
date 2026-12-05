@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -62,7 +62,9 @@ it("keeps explicit decisions and keyed results on the original record through re
 it("follows Archiving attempts for the original Disc Record across drives", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();
+  vi.useFakeTimers({ toFake: ["Date"] });
   try {
+    vi.setSystemTime(new Date("2026-01-02T12:00:00Z"));
     const original = inspectSyntheticDvd(access, { driveName: "identification-archiving" });
     const id = original.inspection.discRecordId!;
     const read = (inspectionId: string) =>
@@ -90,6 +92,8 @@ it("follows Archiving attempts for the original Disc Record across drives", asyn
     expect(moved.inspection.discRecordId).toBe(id);
     access.archiveRequests.retry(claim.archiveRequestId);
     expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: { archive: null } });
+    // Creation timestamps can run backwards, but the retry is the current attempt.
+    vi.setSystemTime(new Date("2026-01-02T11:59:59Z"));
     const resumed = access.archiveJobs.startForInspection(moved.inspection.id, "synthetic-identification-worker")!;
     access.archiveJobs.updateProgress(resumed, {
       phase: "copying", progressPercent: 50, copyExtent: { processedBytes: 2048, requestedBytes: 4096 },
@@ -108,6 +112,7 @@ it("follows Archiving attempts for the original Disc Record across drives", asyn
     } });
     expect(await read(replacement.inspection.id)).toMatchObject({ exitCode: 2, result: { error: { code: "NOT_FOUND" } } });
   } finally {
+    vi.useRealTimers();
     access.close();
     fixture.dispose();
   }

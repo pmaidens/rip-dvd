@@ -12207,11 +12207,18 @@ export function createDataAccessInternal(
           .limit(1).get() ?? null;
       },
       findArchiveAttempt(id) {
+        const newerJob = alias(archiveJobs, "newer_identification_archive_job");
         return database.select({ job: archiveJobs, requestStatus: archiveRequests.status })
           .from(discInspections)
           .innerJoin(archiveJobs, eq(archiveJobs.discInspectionId, discInspections.id))
           .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
-          .where(eq(discInspections.discRecordId, id))
+          .where(and(
+            eq(discInspections.discRecordId, id),
+            notExists(database.select({ id: newerJob.id }).from(newerJob).where(and(
+              eq(newerJob.archiveRequestId, archiveJobs.archiveRequestId),
+              gt(newerJob.attemptOrdinal, archiveJobs.attemptOrdinal),
+            ))),
+          ))
           .orderBy(desc(sql`${archiveJobs.status} = 'running'`), desc(archiveJobs.createdAt), desc(archiveJobs.id))
           .limit(1).get() ?? null;
       },
