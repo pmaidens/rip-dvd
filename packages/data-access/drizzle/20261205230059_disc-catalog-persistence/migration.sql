@@ -1,0 +1,164 @@
+CREATE TABLE `disc_catalog_dispositions` (
+	`revision_id` text NOT NULL,
+	`ordinal` integer NOT NULL,
+	`episode_id` text,
+	`target_id` text,
+	`value` text NOT NULL,
+	CONSTRAINT `disc_catalog_dispositions_pk` PRIMARY KEY(`revision_id`, `ordinal`),
+	CONSTRAINT `fk_disc_catalog_dispositions_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_disc_catalog_dispositions_episode_id_media_items_id_fk` FOREIGN KEY (`episode_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_disc_catalog_dispositions_target_id_media_items_id_fk` FOREIGN KEY (`target_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `disc_catalog_identification_subjects` (
+	`disc_record_id` text PRIMARY KEY,
+	`subject_revision` integer NOT NULL,
+	`media_item_id` text NOT NULL,
+	CONSTRAINT `fk_disc_catalog_identification_subjects_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_disc_catalog_identification_subjects_media_item_id_media_items_id_fk` FOREIGN KEY (`media_item_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `disc_catalog_proposals` (
+	`id` text PRIMARY KEY,
+	`input` text NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE `disc_catalog_revisions` (
+	`id` text PRIMARY KEY,
+	`disc_record_id` text NOT NULL,
+	`previous_revision_id` text,
+	`kind` text NOT NULL,
+	`subject_id` text NOT NULL,
+	`identification_revision` text NOT NULL,
+	`identified_season_number` integer,
+	`layout_revision` text NOT NULL,
+	`review_required_dispositions` text NOT NULL,
+	`completed` integer NOT NULL,
+	`reason` text,
+	`created_at` integer NOT NULL,
+	CONSTRAINT `fk_disc_catalog_revisions_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_disc_catalog_revisions_previous_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`previous_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_disc_catalog_revisions_subject_id_media_items_id_fk` FOREIGN KEY (`subject_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `disc_catalogs` (
+	`disc_record_id` text PRIMARY KEY,
+	`draft_revision` text,
+	`completed_revision_id` text,
+	CONSTRAINT `fk_disc_catalogs_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_disc_catalogs_draft_revision_disc_catalog_revisions_id_fk` FOREIGN KEY (`draft_revision`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_disc_catalogs_completed_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`completed_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `episode_roster_metadata` (
+	`episode_id` text PRIMARY KEY,
+	`missing_name` integer DEFAULT false NOT NULL,
+	`tmdb_episode_id` integer UNIQUE,
+	`snapshot_ref` text,
+	CONSTRAINT `fk_episode_roster_metadata_episode_id_media_items_id_fk` FOREIGN KEY (`episode_id`) REFERENCES `media_items`(`id`) ON DELETE CASCADE,
+	CONSTRAINT `fk_episode_roster_metadata_snapshot_ref_tmdb_roster_snapshots_id_fk` FOREIGN KEY (`snapshot_ref`) REFERENCES `tmdb_roster_snapshots`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `legacy_catalog_associations` (
+	`archive_id` text PRIMARY KEY,
+	`disc_record_id` text,
+	CONSTRAINT `fk_legacy_catalog_associations_archive_id_original_disc_archives_id_fk` FOREIGN KEY (`archive_id`) REFERENCES `original_disc_archives`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_legacy_catalog_associations_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `legacy_catalog_layouts` (
+	`disc_record_id` text PRIMARY KEY,
+	`value` text NOT NULL,
+	CONSTRAINT `fk_legacy_catalog_layouts_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `legacy_catalog_migration_receipts` (
+	`unit_key` text NOT NULL,
+	`revision` text NOT NULL,
+	`staged_draft_revision` text,
+	`outcome` text NOT NULL,
+	CONSTRAINT `legacy_catalog_migration_receipts_pk` PRIMARY KEY(`unit_key`, `revision`),
+	CONSTRAINT `fk_legacy_catalog_migration_receipts_staged_draft_revision_disc_catalog_revisions_id_fk` FOREIGN KEY (`staged_draft_revision`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `legacy_catalog_selection_links` (
+	`selection_id` text PRIMARY KEY,
+	`archive_id` text NOT NULL,
+	`catalog_revision_id` text,
+	`outcome` text NOT NULL,
+	CONSTRAINT `fk_legacy_catalog_selection_links_selection_id_disc_selections_id_fk` FOREIGN KEY (`selection_id`) REFERENCES `disc_selections`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_legacy_catalog_selection_links_archive_id_legacy_catalog_associations_archive_id_fk` FOREIGN KEY (`archive_id`) REFERENCES `legacy_catalog_associations`(`archive_id`) ON DELETE RESTRICT,
+	CONSTRAINT `fk_legacy_catalog_selection_links_catalog_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`catalog_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
+);
+--> statement-breakpoint
+CREATE TABLE `tmdb_roster_snapshots` (
+	`id` text PRIMARY KEY,
+	`value` text NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `disc_catalog_dispositions_episode_idx` ON `disc_catalog_dispositions` (`episode_id`,`revision_id`);--> statement-breakpoint
+CREATE INDEX `disc_catalog_dispositions_target_idx` ON `disc_catalog_dispositions` (`target_id`);--> statement-breakpoint
+CREATE INDEX `disc_catalog_revisions_disc_idx` ON `disc_catalog_revisions` (`disc_record_id`,`created_at`);--> statement-breakpoint
+CREATE INDEX `legacy_catalog_associations_disc_idx` ON `legacy_catalog_associations` (`disc_record_id`);
+--> statement-breakpoint
+CREATE TRIGGER media_items_tv_insert
+BEFORE INSERT ON media_items
+WHEN NEW.kind IN ('tv_show', 'season', 'episode')
+BEGIN
+  SELECT RAISE(ABORT, 'A TV Show must be a top-level Media Item')
+    WHERE NEW.kind = 'tv_show' AND NEW.parent_id IS NOT NULL;
+  SELECT RAISE(ABORT, 'A Season requires an approved number and a top-level TV Show parent')
+    WHERE NEW.kind = 'season' AND (NEW.season_number IS NULL OR NOT EXISTS (
+      SELECT 1 FROM media_items parent WHERE parent.id = NEW.parent_id AND parent.kind = 'tv_show' AND parent.parent_id IS NULL
+    ));
+  SELECT RAISE(ABORT, 'An Episode requires an approved number and a numbered Season under a TV Show')
+    WHERE NEW.kind = 'episode' AND (NEW.episode_number IS NULL OR NOT EXISTS (
+      SELECT 1 FROM media_items parent JOIN media_items show ON show.id = parent.parent_id
+      WHERE parent.id = NEW.parent_id AND parent.kind = 'season' AND parent.season_number IS NOT NULL
+        AND show.kind = 'tv_show' AND show.parent_id IS NULL
+        AND (NEW.season_number IS NULL OR NEW.season_number = parent.season_number)
+    ));
+  SELECT RAISE(ABORT, 'The approved Season or Episode number is already in use under this parent')
+    WHERE NEW.kind IN ('season', 'episode') AND EXISTS (
+      SELECT 1 FROM media_items existing
+      WHERE existing.id <> NEW.id AND existing.kind = NEW.kind AND existing.parent_id = NEW.parent_id
+        AND ((NEW.kind = 'season' AND existing.season_number = NEW.season_number)
+          OR (NEW.kind = 'episode' AND existing.episode_number = NEW.episode_number))
+    );
+END;
+--> statement-breakpoint
+CREATE TRIGGER media_items_tv_update
+BEFORE UPDATE OF kind, parent_id, season_number, episode_number ON media_items
+WHEN NEW.kind IN ('tv_show', 'season', 'episode')
+BEGIN
+  SELECT RAISE(ABORT, 'A TV Show must be a top-level Media Item')
+    WHERE NEW.kind = 'tv_show' AND NEW.parent_id IS NOT NULL;
+  SELECT RAISE(ABORT, 'A Season requires an approved number and a top-level TV Show parent')
+    WHERE NEW.kind = 'season' AND (NEW.season_number IS NULL OR NOT EXISTS (
+      SELECT 1 FROM media_items parent WHERE parent.id = NEW.parent_id AND parent.kind = 'tv_show' AND parent.parent_id IS NULL
+    ));
+  SELECT RAISE(ABORT, 'An Episode requires an approved number and a numbered Season under a TV Show')
+    WHERE NEW.kind = 'episode' AND (NEW.episode_number IS NULL OR NOT EXISTS (
+      SELECT 1 FROM media_items parent JOIN media_items show ON show.id = parent.parent_id
+      WHERE parent.id = NEW.parent_id AND parent.kind = 'season' AND parent.season_number IS NOT NULL
+        AND show.kind = 'tv_show' AND show.parent_id IS NULL
+        AND (NEW.season_number IS NULL OR NEW.season_number = parent.season_number)
+    ));
+  SELECT RAISE(ABORT, 'The approved Season or Episode number is already in use under this parent')
+    WHERE NEW.kind IN ('season', 'episode') AND EXISTS (
+      SELECT 1 FROM media_items existing
+      WHERE existing.id <> NEW.id AND existing.kind = NEW.kind AND existing.parent_id = NEW.parent_id
+        AND ((NEW.kind = 'season' AND existing.season_number = NEW.season_number)
+          OR (NEW.kind = 'episode' AND existing.episode_number = NEW.episode_number))
+    );
+END;
+--> statement-breakpoint
+CREATE TRIGGER media_items_keep_tv_parents
+BEFORE UPDATE OF kind, parent_id ON media_items
+WHEN NEW.kind IS NOT OLD.kind OR NEW.parent_id IS NOT OLD.parent_id
+BEGIN
+  SELECT RAISE(ABORT, 'A TV Show or Season with TV children must keep its kind and parent')
+    WHERE EXISTS (
+      SELECT 1 FROM media_items child WHERE child.parent_id = OLD.id AND child.kind IN ('season', 'episode')
+    );
+END;

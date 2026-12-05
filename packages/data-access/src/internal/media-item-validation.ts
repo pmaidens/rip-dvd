@@ -1,13 +1,13 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import {
   MAX_MEDIA_ITEM_HIERARCHY_DEPTH,
   MEDIA_ITEM_KINDS,
 } from "../domain-values.js";
-import { DomainInvariantError } from "../errors.js";
+import { DiscCatalogError, DomainInvariantError } from "../errors.js";
 import type { MediaItemId, MediaItemKind } from "../types.js";
-import { mediaItems } from "./schema.js";
+import { discCatalogDispositions, discCatalogRevisions, mediaItems } from "./schema.js";
 import { requireRow } from "./persistence.js";
 import { requireNonEmpty } from "./validation.js";
 
@@ -157,6 +157,59 @@ function requireHierarchyWithinDepth(
   }
 }
 
+export function validateTvMediaItem(
+  id: MediaItemId,
+  item: ValidatedMediaItem,
+  source: Pick<MediaItemValidationSource, "select">,
+): void {
+  const { kind, parentId, seasonNumber, episodeNumber } = item;
+  const parent = (parentId: MediaItemId | null) => parentId === null ? undefined :
+    source.select().from(mediaItems).where(eq(mediaItems.id, parentId)).get();
+  const current = parent(id);
+  const itemReference = current ? { mediaItemId: id } : {};
+  const hierarchyError = (message: string) =>
+    new DiscCatalogError("TV_HIERARCHY_INVALID", message, { ...itemReference, parentId });
+
+  if (kind === "tv_show" && parentId !== null) {
+    throw hierarchyError("A TV Show must be a top-level Media Item.");
+  }
+  if (kind === "season" || kind === "episode") {
+    const owner = parent(parentId);
+    const number = kind === "season" ? seasonNumber : episodeNumber;
+    const show = kind === "season" ? owner : parent(owner?.parentId ?? null);
+    if (!owner || number === null || show?.kind !== "tv_show" || show.parentId !== null ||
+      (kind === "episode" && (owner?.kind !== "season" || owner.seasonNumber === null))) {
+      throw hierarchyError(kind === "season"
+        ? "A Season requires an approved number and a top-level TV Show parent."
+        : "An Episode requires an approved number and a numbered Season under a TV Show.");
+    }
+    const conflict = source.select({ id: mediaItems.id }).from(mediaItems).where(and(
+      eq(mediaItems.kind, kind), eq(mediaItems.parentId, owner.id), ne(mediaItems.id, id),
+      eq(kind === "season" ? mediaItems.seasonNumber : mediaItems.episodeNumber, number),
+    )).get();
+    if (conflict) {
+      throw new DiscCatalogError("TV_NUMBER_CONFLICT", `The selected parent already has a ${kind} numbered ${number}.`,
+        { ...itemReference, conflictingMediaItemId: conflict.id, parentId, number });
+    }
+    if (kind === "episode" && seasonNumber !== null && seasonNumber !== owner.seasonNumber) {
+      throw hierarchyError("Use the Episode's parent Season to establish its Season number.");
+    }
+  }
+  if (current && (current.kind !== kind || current.parentId !== parentId)) {
+    const child = source.select({ id: mediaItems.id }).from(mediaItems).where(and(
+      eq(mediaItems.parentId, id),
+      sql`${mediaItems.kind} in ('season', 'episode')`,
+    )).get();
+    const target = source.select({ id: discCatalogDispositions.targetId })
+      .from(discCatalogDispositions).where(eq(discCatalogDispositions.targetId, id)).get();
+    const subject = source.select({ id: discCatalogRevisions.subjectId })
+      .from(discCatalogRevisions).where(eq(discCatalogRevisions.subjectId, id)).get();
+    if (child || target || subject) {
+      throw hierarchyError("Changing this Media Item's kind or parent would invalidate its catalog links.");
+    }
+  }
+}
+
 export function validateMediaItem(
   candidate: MediaItemCandidate,
   source: MediaItemValidationSource,
@@ -179,5 +232,6 @@ export function validateMediaItem(
     ),
   };
   requireHierarchyWithinDepth(candidate.id, validated.parentId, source);
+  validateTvMediaItem(candidate.id, validated, source);
   return validated;
 }

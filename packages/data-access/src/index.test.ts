@@ -3068,7 +3068,7 @@ describe("data-access facade", () => {
         sourceIdentity: { kind: "dvd_title", titleNumber: 5 },
       },
     })).toThrow(
-      "Assisted Mapping requires a numbered Season beneath a TV Show",
+      "A Season requires an approved number and a top-level TV Show parent.",
     );
     access.close();
   });
@@ -4353,9 +4353,15 @@ describe("data-access facade", () => {
     });
     completeCatalogReview(access, archive.id);
 
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const episode = access.catalog.createMediaItem({
       kind: "episode",
       title: "Newly Found Episode",
+      episodeNumber: 1,
+      parentId: fixtureSeason.id,
     });
     const added = access.catalog.createDiscSelection({
       originalDiscArchiveId: archive.id,
@@ -4546,9 +4552,15 @@ describe("data-access facade", () => {
       archivePath: "/media/originals/Coordinate Decisions.iso",
       fingerprint: contentId,
     });
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const episode = access.catalog.createMediaItem({
       kind: "episode",
       title: "Coordinate Decisions",
+      episodeNumber: 1,
+      parentId: fixtureSeason.id,
     });
     const selection = access.catalog.createDiscSelection({
       originalDiscArchiveId: archive.id,
@@ -11772,9 +11784,14 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
       archivePath: "/media/originals/Frozen Evidence.iso",
       fingerprint: contentId,
     });
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const episode = access.catalog.createMediaItem({
       kind: "episode",
       title: "Episode Two",
+      parentId: fixtureSeason.id,
       episodeNumber: 2,
     });
     const selection = access.catalog.createDiscSelection({

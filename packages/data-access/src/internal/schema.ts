@@ -1,3 +1,4 @@
+import type { DiscCatalogChanges, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
 import type { ArchiveCopyExtent, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
@@ -969,6 +970,75 @@ export const artworkPreviewDiscoveries = sqliteTable("artwork_preview_discoverie
   checkedAt: integer("checked_at").notNull(),
 }, (table) => [primaryKey({ columns: [table.mediaType, table.tmdbId] })]);
 
+export const discCatalogRevisions = sqliteTable("disc_catalog_revisions", {
+  id: text("id").notNull().primaryKey(),
+  discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull()
+    .references(() => discRecords.id, { onDelete: "restrict" }),
+  previousRevisionId: text("previous_revision_id")
+    .references((): AnySQLiteColumn => discCatalogRevisions.id, { onDelete: "restrict" }),
+  kind: text("kind", { enum: ["movie", "tv_show"] }).$type<DiscCatalogKind>().notNull(),
+  subjectId: text("subject_id").$type<MediaItemId>().notNull()
+    .references(() => mediaItems.id, { onDelete: "restrict" }),
+  identificationRevision: text("identification_revision").notNull(),
+  identifiedSeasonNumber: integer("identified_season_number"),
+  layoutRevision: text("layout_revision").notNull(),
+  reviewRequiredDispositions: text("review_required_dispositions", { mode: "json" })
+    .$type<readonly TitleDisposition[]>().notNull(),
+  completed: integer("completed", { mode: "boolean" }).notNull(),
+  reason: text("reason"),
+  createdAt: createdAt(),
+}, (table) => [index("disc_catalog_revisions_disc_idx").on(table.discRecordId, table.createdAt)]);
+
+export const discCatalogs = sqliteTable("disc_catalogs", {
+  discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull().primaryKey()
+    .references(() => discRecords.id, { onDelete: "restrict" }),
+  draftRevision: text("draft_revision")
+    .references(() => discCatalogRevisions.id, { onDelete: "restrict" }),
+  completedRevisionId: text("completed_revision_id")
+    .references(() => discCatalogRevisions.id, { onDelete: "restrict" }),
+});
+
+export const discCatalogDispositions = sqliteTable("disc_catalog_dispositions", {
+  revisionId: text("revision_id").notNull()
+    .references(() => discCatalogRevisions.id, { onDelete: "restrict" }),
+  ordinal: integer("ordinal").notNull(),
+  episodeId: text("episode_id").$type<MediaItemId>()
+    .references(() => mediaItems.id, { onDelete: "restrict" }),
+  targetId: text("target_id").$type<MediaItemId>()
+    .references(() => mediaItems.id, { onDelete: "restrict" }),
+  value: text("value", { mode: "json" }).$type<TitleDisposition>().notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.revisionId, table.ordinal] }),
+  index("disc_catalog_dispositions_episode_idx").on(table.episodeId, table.revisionId),
+  index("disc_catalog_dispositions_target_idx").on(table.targetId),
+]);
+
+export const discCatalogIdentificationSubjects = sqliteTable("disc_catalog_identification_subjects", {
+  discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull().primaryKey()
+    .references(() => discRecords.id, { onDelete: "restrict" }),
+  subjectRevision: integer("subject_revision").notNull(),
+  mediaItemId: text("media_item_id").$type<MediaItemId>().notNull()
+    .references(() => mediaItems.id, { onDelete: "restrict" }),
+});
+
+export const discCatalogProposals = sqliteTable("disc_catalog_proposals", {
+  id: text("id").notNull().primaryKey(),
+  input: text("input", { mode: "json" }).$type<DiscCatalogChanges>().notNull(),
+});
+
+export const tmdbRosterSnapshots = sqliteTable("tmdb_roster_snapshots", {
+  id: text("id").notNull().primaryKey(),
+  value: text("value", { mode: "json" }).$type<TmdbRosterSnapshot>().notNull(),
+});
+
+export const episodeRosterMetadata = sqliteTable("episode_roster_metadata", {
+  episodeId: text("episode_id").$type<MediaItemId>().notNull().primaryKey()
+    .references(() => mediaItems.id, { onDelete: "cascade" }),
+  missingName: integer("missing_name", { mode: "boolean" }).notNull().default(false),
+  tmdbEpisodeId: integer("tmdb_episode_id").unique(),
+  snapshotRef: text("snapshot_ref").references(() => tmdbRosterSnapshots.id, { onDelete: "restrict" }),
+});
+
 export const discSelections = sqliteTable(
   "disc_selections",
   {
@@ -1009,6 +1079,37 @@ export const discSelections = sqliteTable(
     ),
   ],
 );
+
+export const legacyCatalogLayouts = sqliteTable("legacy_catalog_layouts", {
+  discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull().primaryKey()
+    .references(() => discRecords.id, { onDelete: "restrict" }),
+  value: text("value", { mode: "json" }).$type<DiscCatalogLayout>().notNull(),
+});
+
+export const legacyCatalogAssociation = sqliteTable("legacy_catalog_associations", {
+  archiveId: text("archive_id").$type<OriginalDiscArchiveId>().notNull().primaryKey()
+    .references(() => originalDiscArchives.id, { onDelete: "restrict" }),
+  discRecordId: text("disc_record_id").$type<DiscRecordId>()
+    .references(() => discRecords.id, { onDelete: "restrict" }),
+}, (table) => [index("legacy_catalog_associations_disc_idx").on(table.discRecordId)]);
+
+export const legacyCatalogSelectionLinks = sqliteTable("legacy_catalog_selection_links", {
+  selectionId: text("selection_id").$type<DiscSelectionId>().notNull().primaryKey()
+    .references(() => discSelections.id, { onDelete: "restrict" }),
+  archiveId: text("archive_id").$type<OriginalDiscArchiveId>().notNull()
+    .references(() => legacyCatalogAssociation.archiveId, { onDelete: "restrict" }),
+  catalogRevisionId: text("catalog_revision_id")
+    .references(() => discCatalogRevisions.id, { onDelete: "restrict" }),
+  outcome: text("outcome", { mode: "json" }).$type<LegacyCatalogSelectionOutcome>().notNull(),
+});
+
+export const legacyCatalogMigrationReceipts = sqliteTable("legacy_catalog_migration_receipts", {
+  key: text("unit_key").notNull(),
+  revision: text("revision").notNull(),
+  stagedDraftRevision: text("staged_draft_revision")
+    .references(() => discCatalogRevisions.id, { onDelete: "restrict" }),
+  outcome: text("outcome", { mode: "json" }).$type<LegacyCatalogMigrationUnit>().notNull(),
+}, (table) => [primaryKey({ columns: [table.key, table.revision] })]);
 
 export const rearchiveMappingProposals = sqliteTable(
   "rearchive_mapping_proposals",

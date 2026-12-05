@@ -1,5 +1,7 @@
 import { StaleArchivingReviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
+import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
+import { createDiscCatalogAccess } from "./disc-catalog-store.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
 import { createArtworkCache } from "./artwork-cache.js";
@@ -97,6 +99,10 @@ import {
   discInspections,
   discRecords,
   discSelectionSupersessions,
+  discCatalogDispositions,
+  discCatalogIdentificationSubjects,
+  discCatalogRevisions,
+  episodeRosterMetadata,
   discSelections,
   dvdArchiveEvidenceHeaders,
   dvdArchiveEvidenceManifests,
@@ -158,6 +164,7 @@ import {
 } from "./validation.js";
 import {
   validateMediaItem,
+  validateTvMediaItem,
   type ValidatedMediaItem,
 } from "./media-item-validation.js";
 import {
@@ -283,6 +290,7 @@ import {
   DvdRecoveryStorageUnavailableError,
   InvalidStatusTransitionError,
   MutationKeyConflictError,
+  DiscCatalogError,
   DiscIdentificationRevisionChangedError,
   InvalidDiscIdentificationCandidateError,
   OpticalDriveOrderSaveError,
@@ -3554,6 +3562,7 @@ export function createDataAccessInternal(
   function mediaItemDeletionReason(
     childCount: number,
     discSelectionReferenceCount: number,
+    linkedDiscCatalog: boolean,
   ): string | null {
     const blockers = [
       childCount === 0
@@ -3566,6 +3575,7 @@ export function createDataAccessInternal(
         : `${discSelectionReferenceCount} Disc Selection ${
           discSelectionReferenceCount === 1 ? "reference" : "references"
         }`,
+      linkedDiscCatalog ? "retained Disc Catalog references" : null,
     ].filter((blocker): blocker is string => blocker !== null);
     return blockers.length === 0 ? null : blockers.join(" and ");
   }
@@ -3725,6 +3735,14 @@ export function createDataAccessInternal(
         .all()
         .map((row) => [row.mediaItemId, row]),
     );
+    const catalogReferences = new Set([
+      ...querySource.select({ id: discCatalogDispositions.targetId }).from(discCatalogDispositions)
+        .where(inArray(discCatalogDispositions.targetId, [...ids])).groupBy(discCatalogDispositions.targetId).all(),
+      ...querySource.select({ id: discCatalogRevisions.subjectId }).from(discCatalogRevisions)
+        .where(inArray(discCatalogRevisions.subjectId, [...ids])).groupBy(discCatalogRevisions.subjectId).all(),
+      ...querySource.select({ id: discCatalogIdentificationSubjects.mediaItemId }).from(discCatalogIdentificationSubjects)
+        .where(inArray(discCatalogIdentificationSubjects.mediaItemId, [...ids])).groupBy(discCatalogIdentificationSubjects.mediaItemId).all(),
+    ].map(({ id }) => id));
     return existingIds.map((mediaItemId) => {
       const childCount = childCounts.get(mediaItemId) ?? 0;
       const selectionCount = selectionCounts.get(mediaItemId);
@@ -3733,6 +3751,7 @@ export function createDataAccessInternal(
       const reason = mediaItemDeletionReason(
         childCount,
         discSelectionReferenceCount,
+        catalogReferences.has(mediaItemId),
       );
       return {
         mediaItemId,
@@ -3750,7 +3769,7 @@ export function createDataAccessInternal(
   function inspectMediaItemImpact(
     id: MediaItemId,
     querySource: Pick<typeof database, "select"> = database,
-  ): { affectedArchiveCount: number; revision: string } {
+  ): { affectedArchiveCount: number; affectedCatalogCount: number; revision: string } {
     const directChildren = querySource.select({ id: mediaItems.id }).from(mediaItems)
       .where(eq(mediaItems.parentId, id)).orderBy(asc(mediaItems.id)).all()
       .map((row) => row.id);
@@ -3767,7 +3786,16 @@ export function createDataAccessInternal(
       frontier = next;
     }
     const references: Array<{ id: DiscSelectionId; archiveId: OriginalDiscArchiveId; mediaItemId: MediaItemId }> = [];
+    const catalogLinks = new Map<string, DiscRecordId>();
     for (let offset = 0; offset < descendants.length; offset += 500) {
+      const related = descendants.slice(offset, offset + 500);
+      const revisions = querySource.select({
+        id: discCatalogRevisions.id, discRecordId: discCatalogRevisions.discRecordId,
+      }).from(discCatalogRevisions)
+        .leftJoin(discCatalogDispositions, eq(discCatalogRevisions.id, discCatalogDispositions.revisionId))
+        .where(or(inArray(discCatalogRevisions.subjectId, related),
+          inArray(discCatalogDispositions.targetId, related))).groupBy(discCatalogRevisions.id).all();
+      for (const revision of revisions) catalogLinks.set(revision.id, revision.discRecordId);
       references.push(...querySource.select({ id: discSelections.id,
         archiveId: discSelections.originalDiscArchiveId,
         mediaItemId: discSelections.mediaItemId }).from(discSelections)
@@ -3776,7 +3804,10 @@ export function createDataAccessInternal(
     references.sort((left, right) => left.id.localeCompare(right.id));
     return {
       affectedArchiveCount: new Set(references.map((reference) => reference.archiveId)).size,
-      revision: createHash("sha256").update(JSON.stringify({ directChildren, references })).digest("hex"),
+      affectedCatalogCount: new Set(catalogLinks.values()).size,
+      revision: createHash("sha256").update(JSON.stringify({
+        directChildren, references, ...(catalogLinks.size ? { catalogRevisions: [...catalogLinks.keys()].sort() } : {}),
+      })).digest("hex"),
     };
   }
 
@@ -4272,22 +4303,6 @@ export function createDataAccessInternal(
           mediaItem.parentId,
         );
     if (
-      mediaItem.kind === "season" &&
-      (mediaItem.seasonNumber === null || parent?.kind !== "tv_show")
-    ) {
-      throw new DomainInvariantError(
-        "Assisted Mapping requires a numbered Season beneath a TV Show",
-      );
-    }
-    if (
-      mediaItem.kind === "episode" &&
-      (mediaItem.episodeNumber === null || parent?.kind !== "season")
-    ) {
-      throw new DomainInvariantError(
-        "Assisted Mapping requires a numbered Episode beneath a Season",
-      );
-    }
-    if (
       (mediaItem.kind === "trailer" || mediaItem.kind === "bonus_feature") &&
       parent !== null &&
       !["movie", "tv_show", "season", "episode"].includes(parent.kind)
@@ -4361,6 +4376,16 @@ export function createDataAccessInternal(
       throw new DomainInvariantError(
         "Media Item already has a different TMDB identity",
       );
+    }
+    if (mediaItem.kind === "tv_show") {
+      const existing = transaction.select().from(mediaItemTmdbIdentities).where(and(
+        eq(mediaItemTmdbIdentities.mediaType, identity.mediaType),
+        eq(mediaItemTmdbIdentities.tmdbId, identity.tmdbId),
+      )).get();
+      if (existing) {
+        throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "This TMDB TV Show identity is already assigned.",
+          { conflictingMediaItemId: existing.mediaItemId, tmdbId: identity.tmdbId });
+      }
     }
     transaction.insert(mediaItemTmdbIdentities).values({
       mediaItemId: mediaItem.id,
@@ -12228,6 +12253,12 @@ export function createDataAccessInternal(
       : query.limit(resultLimit).all();
   }
 
+  const discCatalog = createDiscCatalogAccess(database, {
+    findIdentification: findDiscIdentification,
+    insertItem: insertValidatedMediaItem,
+    ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
+  });
+
   const access: LegacySidecarDataAccess = {
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
@@ -12295,6 +12326,8 @@ export function createDataAccessInternal(
     },
     notifications: createNotificationAccess(database, now),
     artworkCache: createArtworkCache(database, normalizedDatabasePath),
+    discCatalog,
+    legacyCatalogMigration: createLegacyCatalogMigrationAccess(database, encodeEligibleDiscSelectionCondition),
     discIdentification: {
       find: findDiscIdentification,
       signCandidate: signDiscIdentificationCandidate,
@@ -15817,6 +15850,7 @@ export function createDataAccessInternal(
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
+        discCatalog: discCatalog.snapshot,
         discIdentification: {
           find: findDiscIdentification,
           findObservation: access.discIdentification.findObservation,
@@ -19940,6 +19974,7 @@ export function createDataAccessInternal(
               "Episodic Mapping Proposal requires a TV Show",
             );
           }
+          validateTvMediaItem(tvShow.id, tvShow, transaction);
           ensureMediaItemTmdbIdentity(
             transaction,
             tvShow,
@@ -19965,6 +20000,7 @@ export function createDataAccessInternal(
             );
           }
 
+          validateTvMediaItem(season.id, season, transaction);
           const episodes = input.episodes.map((episode) => {
             const mediaItem = episode.existingMediaItemId === undefined
               ? createMediaItem({
@@ -19983,14 +20019,7 @@ export function createDataAccessInternal(
                 "Episodic Mapping Proposal existing Episode must match the selected Season and episode number",
               );
             }
-            validateAssistedMappingShape(transaction, {
-              parentId: mediaItem.parentId,
-              kind: mediaItem.kind,
-              title: mediaItem.title,
-              year: mediaItem.year,
-              seasonNumber: mediaItem.seasonNumber,
-              episodeNumber: mediaItem.episodeNumber,
-            });
+            validateTvMediaItem(mediaItem.id, mediaItem, transaction);
             const label = episode.label === undefined
               ? undefined
               : requireNonEmpty(episode.label, "label");
@@ -20056,13 +20085,22 @@ export function createDataAccessInternal(
           const impact = inspectMediaItemImpact(id, transaction);
           requireMediaItemMaintenanceRevision(maintenance, options, impact.revision);
           if (options?.requirePreviewIfAffected && options.expectedUpdatedAt === undefined &&
-              (impact.affectedArchiveCount > 0 ||
+              (impact.affectedArchiveCount > 0 || impact.affectedCatalogCount > 0 ||
                 (input.parentId !== undefined && input.parentId !== current.parentId) ||
                 (input.kind !== undefined && input.kind !== current.kind))) {
             throw new DomainInvariantError("Preview and acknowledge the current Media Item revision");
           }
           const { parentId, kind, title, year, seasonNumber, episodeNumber } =
             projectMediaItemUpdate(transaction, current, input);
+          if (kind === "season" && seasonNumber !== current.seasonNumber) {
+            transaction.update(mediaItems).set({ seasonNumber: null }).where(and(
+              eq(mediaItems.parentId, id), eq(mediaItems.kind, "episode"), isNotNull(mediaItems.seasonNumber),
+            )).run();
+          }
+          if (input.title !== undefined && title !== current.title) {
+            transaction.update(episodeRosterMetadata).set({ missingName: false })
+              .where(eq(episodeRosterMetadata.episodeId, id)).run();
+          }
           return requireRow(
             transaction
               .update(mediaItems)

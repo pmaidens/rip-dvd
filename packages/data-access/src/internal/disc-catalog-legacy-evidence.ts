@@ -1,0 +1,131 @@
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import type { drizzle } from "drizzle-orm/node-sqlite";
+
+import type { LegacyCatalogSelectionOutcome } from "../disc-catalog.js";
+import { createDvdMetadataFingerprint } from "../dvd-metadata-fingerprint.js";
+import { decodeDvdTitleMap, isDvdMetadataFingerprint } from "../dvd-scan.js";
+import type { OriginalDiscArchiveId } from "../types.js";
+import { catalogDigest } from "./disc-catalog-roster.js";
+import {
+  archiveJobs, archiveRecoveries, detectedDiscs, discInspections, discInspectionScans, discSelections,
+  dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
+  encodeClaimSnapshots, encodeJobs, originalDiscArchives,
+} from "./schema.js";
+
+type Reader = Pick<ReturnType<typeof drizzle>, "select">;
+type Archive = typeof originalDiscArchives.$inferSelect;
+type Selection = typeof discSelections.$inferSelect;
+type Playback = Extract<LegacyCatalogSelectionOutcome, { status: "linked" }>["playback"];
+
+export function legacyArchiveLayout(reader: Reader, archive: Archive) {
+  if (archive.discKind !== "dvd" || archive.archiveFormat !== "iso") return null;
+  const original = reader.select({ jobId: archiveJobs.id, inspection: discInspections, scan: discInspectionScans.scanData })
+    .from(archiveJobs)
+    .innerJoin(discInspections, eq(discInspections.id, archiveJobs.discInspectionId))
+    .innerJoin(discInspectionScans, eq(discInspectionScans.discInspectionId, discInspections.id))
+    .where(and(eq(archiveJobs.originalDiscArchiveId, archive.id), eq(archiveJobs.status, "completed"),
+      eq(archiveJobs.detectedDiscId, archive.detectedDiscId),
+      eq(discInspections.detectedDiscId, archive.detectedDiscId)))
+    .orderBy(asc(archiveJobs.createdAt), asc(archiveJobs.id)).limit(1).get();
+  const detected = reader.select().from(detectedDiscs).where(eq(detectedDiscs.id, archive.detectedDiscId)).get();
+  const originalMap = decodeDvdTitleMap(original?.scan);
+  const storedFingerprint = isDvdMetadataFingerprint(archive.fingerprint) ? archive.fingerprint : null;
+  const comparableOriginal = originalMap && original?.inspection.mediaCapacityBytes
+    ? createDvdMetadataFingerprint({
+      sizeBytes: original.inspection.mediaCapacityBytes,
+      volumeLabel: original.inspection.volumeLabel ?? undefined,
+      titles: originalMap.titles,
+    }) : null;
+  if (storedFingerprint && comparableOriginal && storedFingerprint !== comparableOriginal) return null;
+  const fingerprint = storedFingerprint ?? comparableOriginal;
+  if (!fingerprint) return null;
+  const recordedMap = detected && detected.detectedAt <= archive.archivedAt && detected.fingerprint === fingerprint
+    ? decodeDvdTitleMap(detected.scanData) : null;
+  return {
+    fingerprint,
+    titles: originalMap?.titles ?? (recordedMap?.contentId === fingerprint ? recordedMap.titles : []),
+    originalInspection: originalMap ? original?.inspection.id : undefined,
+    originalJobId: original?.jobId,
+    cleanOriginalCopy: archive.integrity === "clean_read" &&
+      archive.boundaryPolicyVersion === "dvd-archive-boundary-v2" &&
+      archive.boundaryExcludedSectorCount === 0 &&
+      archive.boundaryReportedSizeBytes === original?.inspection.mediaCapacityBytes &&
+      archive.sizeBytes === archive.boundaryReportedSizeBytes &&
+      !reader.select({ id: archiveRecoveries.id }).from(archiveRecoveries)
+        .where(eq(archiveRecoveries.originalDiscArchiveId, archive.id)).get(),
+
+  };
+}
+
+export function readLegacyPlayback(
+  reader: Reader, archiveId: OriginalDiscArchiveId, selection: Selection,
+  original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
+): { inspectedTitleNumber: number; playback: Playback; path: string } | null {
+  const checkpoint = reader.select().from(dvdArchiveEvidenceHeaders)
+    .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
+  if (!checkpoint) {
+    // The legacy exact-title path used the inspected title/range and default
+    // angle on a clean, complete copy of that inspection's source.
+    if (!original.cleanOriginalCopy || !original.originalJobId ||
+      selection.kind === "main_feature" || selection.titleNumber === null) return null;
+    const title = original.titles.find((entry) => entry.number === selection.titleNumber);
+    const chapterStart = selection.kind === "dvd_chapters" ? selection.chapterStart : 1;
+    const chapterEnd = selection.kind === "dvd_chapters" ? selection.chapterEnd : title?.chapters ?? null;
+    if (!title || chapterStart === null || chapterEnd === null ||
+      chapterStart < 1 || chapterEnd < chapterStart || chapterEnd > title.chapters) return null;
+    return {
+      inspectedTitleNumber: selection.titleNumber,
+      playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
+        proofId: original.originalJobId },
+      path: catalogDigest([original.fingerprint, title, chapterStart, chapterEnd, 1]),
+    };
+  }
+  if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;
+
+  const binding = reader.select({ observation: dvdTitleIdentityObservations })
+    .from(dvdTitleIdentitySelectionBindings)
+    .innerJoin(dvdTitleIdentityObservations,
+      eq(dvdTitleIdentityObservations.id, dvdTitleIdentitySelectionBindings.lastObservationId))
+    .where(and(eq(dvdTitleIdentitySelectionBindings.discSelectionId, selection.id),
+      eq(dvdTitleIdentitySelectionBindings.state, "mapped"),
+      eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get();
+  const claims = selection.kind === "main_feature"
+    ? reader.select({ source: encodeClaimSnapshots.source }).from(encodeClaimSnapshots)
+      .innerJoin(encodeJobs, eq(encodeJobs.id, encodeClaimSnapshots.encodeJobId))
+      .where(eq(encodeJobs.discSelectionId, selection.id))
+      .orderBy(desc(encodeClaimSnapshots.createdAt)).all().map(({ source }) => source)
+      .filter((source) => source.archive.id === archiveId &&
+        source.checkpoint.manifestId === checkpoint.currentManifestId &&
+        source.checkpoint.manifestDigest === checkpoint.currentManifestDigest &&
+        source.selection.id === selection.id && source.selection.mediaItemId === selection.mediaItemId)
+    : [];
+  const claimed = claims[0]?.titleIdentity.id;
+  const fromClaim = claimed && claims.every((claim) => claim.titleIdentity.id === claimed)
+    ? reader.select().from(dvdTitleIdentityObservations)
+      .where(and(eq(dvdTitleIdentityObservations.id, claimed),
+        eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get()
+    : undefined;
+  const evidence = binding?.observation ?? fromClaim;
+  if (!evidence || evidence.angleNumber !== 1 ||
+    (evidence.continuityResult !== "initial" && evidence.continuityResult !== "proved")) return null;
+  // A matching original observation gives the inspected title number. Later
+  // observations use the saved archive's own coordinates and checkpoint.
+  const initial = reader.select().from(dvdTitleIdentityObservations)
+    .where(and(eq(dvdTitleIdentityObservations.titleIdentityId, evidence.titleIdentityId),
+      eq(dvdTitleIdentityObservations.continuityResult, "initial"),
+      isNull(dvdTitleIdentityObservations.previousObservationId))).get();
+  if (!initial || initial.angleNumber !== 1 || initial.contentDigest !== evidence.contentDigest) return null;
+  if (selection.kind !== "main_feature" && selection.titleNumber !== initial.displayTitleNumber &&
+    selection.titleNumber !== evidence.displayTitleNumber) return null;
+  const chapterStart = selection.kind === "dvd_chapters" ? selection.chapterStart : 1;
+  const chapterEnd = selection.kind === "dvd_chapters" ? selection.chapterEnd : evidence.chapterCount;
+  if (chapterStart === null || chapterEnd === null || chapterStart < evidence.chapterStart ||
+    chapterEnd > evidence.chapterEnd || chapterEnd < chapterStart) return null;
+  return {
+    inspectedTitleNumber: initial.displayTitleNumber,
+    playback: {
+      titleNumber: evidence.displayTitleNumber, chapterStart, chapterEnd, effectiveAngle: 1, proofId: evidence.id,
+    },
+    path: catalogDigest([evidence.contentDigest, chapterStart, chapterEnd, evidence.angleNumber]),
+  };
+}

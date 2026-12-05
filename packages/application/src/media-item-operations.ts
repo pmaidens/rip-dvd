@@ -116,7 +116,7 @@ export function previewMediaItemChange(
       }
     }
     const requiresAcknowledgement = action === "delete" ||
-      state.impact.affectedArchiveCount > 0 ||
+      state.impact.affectedArchiveCount > 0 || state.impact.affectedCatalogCount > 0 ||
       (proposedInput?.parentId !== undefined && proposedInput.parentId !== state.mediaItem.parentId) ||
       (proposedInput?.kind !== undefined && proposedInput.kind !== state.mediaItem.kind);
     return {
@@ -132,7 +132,9 @@ export function previewMediaItemChange(
         ? "This Media Item and its metadata identity will be removed."
         : `${Object.keys(proposedInput ?? {}).join(", ")} will change for this Media Item` +
           (state.impact.affectedArchiveCount > 0
-            ? ` and ${state.impact.affectedArchiveCount} affected archive(s)` : "") + ".",
+            ? ` and ${state.impact.affectedArchiveCount} affected archive(s)` : "") +
+          (state.impact.affectedCatalogCount > 0
+            ? ` and ${state.impact.affectedCatalogCount} affected Disc Catalog(s)` : "") + ".",
       availability,
     };
   });

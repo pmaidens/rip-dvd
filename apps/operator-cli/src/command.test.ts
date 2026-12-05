@@ -1598,6 +1598,20 @@ it("maintains Media Items through keyed flags, structured input, previews, and r
   ]);
   expect(episode.exitCode).toBe(0);
   const episodeId = (episode.result as { mediaItem: { id: string } }).mediaItem.id;
+  const duplicate = await current.run([
+    "media-item", "create", "--key", "media-duplicate-episode",
+    "--kind", "episode", "--parent-id", seasonId, "--episode-number", "1", "--title", "Conflicting pilot",
+  ]);
+  expect(duplicate).toMatchObject({
+    exitCode: 2, result: { error: { code: "TV_NUMBER_CONFLICT" } },
+  });
+  const wrongParent = await current.run([
+    "media-item", "create", "--key", "media-show-is-not-a-season",
+    "--kind", "episode", "--parent-id", show.id, "--episode-number", "2", "--title", "Unplaced Episode",
+  ]);
+  expect(wrongParent).toMatchObject({
+    exitCode: 2, result: { error: { code: "TV_HIERARCHY_INVALID" } },
+  });
   const search = await current.run(["media-item", "search", "--query", "Pilot"]);
   expect(search.result).toMatchObject({
     results: [{ mediaItem: { id: episodeId }, ancestors: [{ id: show.id }, { id: seasonId }] }],

@@ -1754,9 +1754,14 @@ describe("legacy sidecar import", () => {
       kind: "bonus_feature",
       title: "Whole title",
     });
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const episode = access.catalog.createMediaItem({
       kind: "episode",
       title: "Chapter-bounded episode",
+      parentId: fixtureSeason.id,
       episodeNumber: 1,
     });
 
@@ -1794,6 +1799,7 @@ describe("legacy sidecar import", () => {
         mediaItemId: access.catalog.createMediaItem({
           kind: "episode",
           title: "Out of bounds",
+          parentId: fixtureSeason.id,
           episodeNumber: 2,
         }).id,
         sourceIdentity: {

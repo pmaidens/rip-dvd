@@ -6038,3 +6038,34 @@ it("keeps pending and Recovery-active blocker ordering aligned", async () => {
     },
   });
 });
+
+
+it("rejects a conflicting TV Episode number through both Media Item adapters", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { archive } = seedCatalogReviewForReadFixture(fixture);
+  const access = fixture.openAccess();
+  try {
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title: "Lantern Harbour" });
+    const season = access.catalog.createMediaItem({ kind: "season", title: "Season 1", parentId: show.id, seasonNumber: 1 });
+    const existing = access.catalog.createMediaItem({ kind: "episode", title: "Arrival", parentId: season.id, episodeNumber: 1 });
+    const mediaItem = { kind: "episode", title: "Conflicting Arrival", parentId: season.id, episodeNumber: 1 };
+    const mutationKey = "media-duplicate-episode-parity";
+    const response = await createCatalogReviewRoute(new Request(`${trustedOrigin}/api/catalog-reviews/${archive.id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Host: "localhost:3000", Origin: trustedOrigin },
+      body: JSON.stringify({ action: "create_media_item", mutationKey, mediaItem }),
+    }), archive.id, () => access, () => trustedOrigin);
+    const cli = await fixture.run(["media-item", "create", "--key", mutationKey, "--json", JSON.stringify(mediaItem)]);
+    expect(response.status).toBe(409);
+    expect(cli.exitCode).toBe(2);
+    const httpBody = await response.json();
+    expect(httpBody).toMatchObject({ error: {
+      code: "TV_NUMBER_CONFLICT", conflictingMediaItemId: existing.id, parentId: season.id, number: 1,
+    } });
+    expect(cli.result).toEqual(httpBody);
+    expect(access.discCatalog.readRoster(season.id).episodes).toHaveLength(1);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
