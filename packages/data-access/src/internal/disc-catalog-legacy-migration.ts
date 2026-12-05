@@ -124,7 +124,7 @@ export function createLegacyCatalogMigrationAccess(
         const title = layout.titles.find((candidate) => candidate.number === proof.inspectedTitleNumber);
         const observed = original?.titles.find((candidate) => candidate.number === proof.inspectedTitleNumber);
         if (!title || !observed || title.chapters !== observed.chapters ||
-          proof.playback.chapterEnd > title.chapters) return unresolved("unproved_playback");
+          title.chapters !== proof.observedChapterCount || proof.playback.chapterEnd > title.chapters) return unresolved("unproved_playback");
 
         const { layoutTitleId } = title;
         const source: DiscCatalogSource = selection.kind === "dvd_chapters" ? {
@@ -234,17 +234,27 @@ export function createLegacyCatalogMigrationAccess(
             transaction.update(discCatalogs).set({ draftRevision: null }).where(eq(discCatalogs.discRecordId, discRecordId)).run();
           }
         }
-        const previousAssociations = transaction.select({ id: legacyCatalogAssociation.discRecordId })
-          .from(legacyCatalogAssociation).where(inArray(legacyCatalogAssociation.archiveId, [...entry.archiveIds])).all();
-        const movedFrom = [...new Set(previousAssociations.flatMap(({ id }) => id && id !== discRecordId ? [id] : []))];
-        for (const previousId of movedFrom) {
-          const staged = transaction.select({ revision: discCatalogs.draftRevision }).from(discCatalogs)
+        const previousAssociations = transaction.select({
+          discRecordId: legacyCatalogAssociation.discRecordId, archiveId: legacyCatalogAssociation.archiveId,
+        }).from(legacyCatalogAssociation).where(inArray(legacyCatalogAssociation.archiveId, [...entry.archiveIds])).all();
+        const movedFrom = new Map<DiscRecordId, Set<OriginalDiscArchiveId>>();
+        for (const previous of previousAssociations) {
+          if (!previous.discRecordId || previous.discRecordId === discRecordId) continue;
+          const moved = movedFrom.get(previous.discRecordId) ?? new Set<OriginalDiscArchiveId>();
+          moved.add(previous.archiveId);
+          movedFrom.set(previous.discRecordId, moved);
+        }
+        for (const [previousId, moved] of movedFrom) {
+          const staged = transaction.select({
+            revision: discCatalogs.draftRevision,
+            archives: legacyCatalogMigrationReceipts.outcome,
+          }).from(discCatalogs)
             .innerJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogs.draftRevision))
-            .where(eq(discCatalogs.discRecordId, previousId)).get()?.revision;
-          if (!staged) continue;
+            .where(eq(discCatalogs.discRecordId, previousId)).get();
+          if (!staged?.revision || !staged.archives.archiveIds.some((archiveId) => moved.has(archiveId))) continue;
           transaction.update(discCatalogs).set({ draftRevision: null }).where(eq(discCatalogs.discRecordId, previousId)).run();
           const links = transaction.select().from(legacyCatalogSelectionLinks)
-            .where(eq(legacyCatalogSelectionLinks.catalogRevisionId, staged)).all();
+            .where(eq(legacyCatalogSelectionLinks.catalogRevisionId, staged.revision)).all();
           for (const link of links) {
             const { selectionId, mediaItemId, archiveId } = link.outcome;
             transaction.update(legacyCatalogSelectionLinks).set({

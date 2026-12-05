@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ffaaee90-86da-4f02-98d8-86855407906b",
+  "id": "52ac18fa-c1fc-41d1-9c33-2dbb8e88c3f5",
   "prevIds": [
     "6742eb82-bd17-46a9-85cf-6a4f41d89a84"
   ],
@@ -1869,6 +1869,16 @@
       "default": null,
       "generated": null,
       "name": "target_id",
+      "entityType": "columns",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "season_id",
       "entityType": "columns",
       "table": "disc_catalog_dispositions"
     },
@@ -10348,6 +10358,20 @@
       "where": null,
       "origin": "manual",
       "name": "disc_catalog_dispositions_target_idx",
+      "entityType": "indexes",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "columns": [
+        {
+          "value": "season_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "disc_catalog_dispositions_season_idx",
       "entityType": "indexes",
       "table": "disc_catalog_dispositions"
     },

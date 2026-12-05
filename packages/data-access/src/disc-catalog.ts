@@ -100,6 +100,14 @@ export type TvCatalogEdit = RemoveDisposition | DismissTitle | MapExtra | {
   label?: string;
 };
 
+export interface ReviewedMovieOverlap {
+  source: DiscCatalogSource;
+  target:
+    | { mediaItemId: MediaItemId }
+    | { identifiedMovie: true }
+    | { createExtra: { title: string }; role: CatalogExtraRole };
+}
+
 interface DiscCatalogWrite {
   discRecordId: DiscRecordId;
   expected: DiscCatalogExpected;
@@ -107,7 +115,7 @@ interface DiscCatalogWrite {
   subject?: { mediaItemId: MediaItemId } | { create: { title: string; year?: number } };
   reviewedOtherSources?: readonly EpisodeOverlapReview[];
   /** Exact Movie mappings that the operator reviewed as intentionally overlapping. */
-  reviewedMovieOverlaps?: readonly { source: DiscCatalogSource; mediaItemId: MediaItemId }[];
+  reviewedMovieOverlaps?: readonly ReviewedMovieOverlap[];
 }
 
 export type DiscCatalogChanges = DiscCatalogWrite & (
@@ -140,6 +148,21 @@ export interface DiscCatalogCompletionPreview {
   previousDispositions: readonly TitleDisposition[];
   catalogChanges: DiscCatalogChanges;
   mediaItems: readonly Pick<MediaItem, "id" | "parentId" | "kind" | "title" | "year" | "seasonNumber" | "episodeNumber">[];
+  affectedSources: readonly {
+    archiveId: OriginalDiscArchiveId;
+    archiveRevision: string;
+    checkpointDigest: string | null;
+    selectionId: DiscSelectionId | null;
+    sourceKey: string | null;
+    targetId: MediaItemId | null;
+    titleObservationId: string | null;
+    archiveTitleNumber: number | null;
+    chapterStart: number | null;
+    chapterEnd: number | null;
+    effectiveAngle: number | null;
+    legacyLink: LegacyCatalogSelectionOutcome | null;
+  }[];
+  proposedRosterEntries: TmdbRosterSnapshot["entries"];
   affectedWork: readonly {
     id: string; discSelectionId: DiscSelectionId; status: string; outputPath: string;
   }[];

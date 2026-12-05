@@ -3741,6 +3741,10 @@ export function createDataAccessInternal(
         .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogDispositions.revisionId))
         .where(and(inArray(discCatalogDispositions.targetId, [...ids]), isNull(legacyCatalogMigrationReceipts.key)))
         .groupBy(discCatalogDispositions.targetId).all(),
+      ...querySource.select({ id: discCatalogDispositions.seasonId }).from(discCatalogDispositions)
+        .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogDispositions.revisionId))
+        .where(and(inArray(discCatalogDispositions.seasonId, [...ids]), isNull(legacyCatalogMigrationReceipts.key)))
+        .groupBy(discCatalogDispositions.seasonId).all(),
       ...querySource.select({ id: discCatalogRevisions.subjectId }).from(discCatalogRevisions)
         .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogRevisions.id))
         .where(and(inArray(discCatalogRevisions.subjectId, [...ids]), isNull(legacyCatalogMigrationReceipts.key)))
@@ -3800,7 +3804,8 @@ export function createDataAccessInternal(
         .leftJoin(discCatalogDispositions, eq(discCatalogRevisions.id, discCatalogDispositions.revisionId))
         .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogRevisions.id))
         .where(and(isNull(legacyCatalogMigrationReceipts.key), or(inArray(discCatalogRevisions.subjectId, related),
-          inArray(discCatalogDispositions.targetId, related)))).groupBy(discCatalogRevisions.id).all();
+          inArray(discCatalogDispositions.targetId, related), inArray(discCatalogDispositions.seasonId, related))))
+        .groupBy(discCatalogRevisions.id).all();
       for (const revision of revisions) catalogLinks.set(revision.id, revision.discRecordId);
       references.push(...querySource.select({ id: discSelections.id,
         archiveId: discSelections.originalDiscArchiveId,
@@ -4462,13 +4467,19 @@ export function createDataAccessInternal(
     current: MediaItem,
     input: Parameters<DataAccess["catalog"]["updateMediaItem"]>[1],
   ): MediaItem {
+    const placeholder = current.kind === "episode" && input.title === undefined &&
+        typeof input.episodeNumber === "number" && input.episodeNumber !== current.episodeNumber
+      ? transaction.select({ missing: episodeRosterMetadata.missingName }).from(episodeRosterMetadata)
+        .where(eq(episodeRosterMetadata.episodeId, current.id)).get()?.missing
+      : false;
     const values = validateMediaItem({
       ...current,
       ...input,
       id: current.id,
       parentId: input.parentId === undefined ? current.parentId : input.parentId,
       kind: input.kind === undefined ? current.kind : input.kind,
-      title: input.title === undefined ? current.title : input.title,
+      title: placeholder ? `Episode ${input.episodeNumber}` :
+        input.title === undefined ? current.title : input.title,
       year: input.year === undefined ? current.year : input.year,
       seasonNumber: input.seasonNumber === undefined ? current.seasonNumber : input.seasonNumber,
       episodeNumber: input.episodeNumber === undefined ? current.episodeNumber : input.episodeNumber,
@@ -20099,7 +20110,9 @@ export function createDataAccessInternal(
           const { parentId, kind, title, year, seasonNumber, episodeNumber } =
             projectMediaItemUpdate(transaction, current, input);
           if (kind === "season" && seasonNumber !== current.seasonNumber) {
-            transaction.update(mediaItems).set({ seasonNumber: null }).where(and(
+            transaction.update(mediaItems).set({
+              seasonNumber: null, updatedAt: sql`max(${mediaItems.updatedAt} + 1, ${now().getTime()})`,
+            }).where(and(
               eq(mediaItems.parentId, id), eq(mediaItems.kind, "episode"), isNotNull(mediaItems.seasonNumber),
             )).run();
           }

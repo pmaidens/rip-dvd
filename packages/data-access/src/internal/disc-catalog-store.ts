@@ -16,7 +16,9 @@ import { newId, requireRow } from "./persistence.js";
 import {
   archiveJobs, detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
   discCatalogRevisions, discCatalogs, discInspections, discInspectionScans, discRecords, discSelections, encodeJobs, mediaItems,
-  legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations, originalDiscArchives,
+  dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
+  legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
+  originalDiscArchives, tmdbRosterSnapshots,
 } from "./schema.js";
 import { requireNonEmpty } from "./validation.js";
 
@@ -79,6 +81,7 @@ export function insertCatalogRevision(
     transaction.insert(discCatalogDispositions).values({
       revisionId: revision.id, ordinal, value,
       targetId: value.action === "map" ? value.mediaItemId : null,
+      seasonId: value.action === "map" ? value.seasonId : null,
       episodeId: value.action === "map" && value.role === "episode" ? value.mediaItemId : null,
     }).run();
   }
@@ -178,6 +181,27 @@ function completionEffects(
     for (const item of rows) media.set(item.id, item);
     for (const { parentId } of rows) if (parentId && !media.has(parentId)) pending.push(parentId);
   }
+  const affectedSources = current.archiveIds.length ? reader.select({
+    archiveId: originalDiscArchives.id, archiveRevision: originalDiscArchives.updatedAt,
+    checkpointDigest: dvdArchiveEvidenceHeaders.currentManifestDigest,
+    selectionId: discSelections.id, sourceKey: discSelections.sourceKey, targetId: discSelections.mediaItemId,
+    titleObservationId: dvdTitleIdentityObservations.id, archiveTitleNumber: dvdTitleIdentityObservations.displayTitleNumber,
+    chapterStart: dvdTitleIdentityObservations.chapterStart, chapterEnd: dvdTitleIdentityObservations.chapterEnd,
+    effectiveAngle: dvdTitleIdentityObservations.angleNumber, legacyLink: legacyCatalogSelectionLinks.outcome,
+  }).from(originalDiscArchives)
+    .leftJoin(dvdArchiveEvidenceHeaders, eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, originalDiscArchives.id))
+    .leftJoin(discSelections, and(eq(discSelections.originalDiscArchiveId, originalDiscArchives.id), eq(discSelections.isCatalogActive, true)))
+    .leftJoin(legacyCatalogSelectionLinks, eq(legacyCatalogSelectionLinks.selectionId, discSelections.id))
+    .leftJoin(dvdTitleIdentitySelectionBindings, eq(dvdTitleIdentitySelectionBindings.discSelectionId, discSelections.id))
+    .leftJoin(dvdTitleIdentityObservations, eq(dvdTitleIdentityObservations.id, dvdTitleIdentitySelectionBindings.lastObservationId))
+    .where(inArray(originalDiscArchives.id, [...current.archiveIds]))
+    .orderBy(asc(originalDiscArchives.id), asc(discSelections.id)).all()
+    .map(({ archiveRevision, ...source }) => ({ ...source, archiveRevision: archiveRevision.toISOString() })) : [];
+  const roster = changes.kind === "tv_show" ? changes.rosterChanges?.snapshot : undefined;
+  const selectedEntries = roster ? new Set(roster.acceptedEntryIds) : null;
+  const proposedRosterEntries = roster ? reader.select().from(tmdbRosterSnapshots)
+    .where(eq(tmdbRosterSnapshots.id, roster.snapshotRef)).get()?.value.entries
+    .filter((entry) => selectedEntries?.has(entry.entryId)) ?? [] : [];
   const affectedWork = current.archiveIds.length ? reader.select({
     id: encodeJobs.id, discSelectionId: encodeJobs.discSelectionId, status: encodeJobs.status, outputPath: encodeJobs.outputPath,
   }).from(encodeJobs).innerJoin(discSelections, eq(discSelections.id, encodeJobs.discSelectionId))
@@ -186,7 +210,7 @@ function completionEffects(
     .orderBy(asc(encodeJobs.id)).all() : [];
   return {
     completedRevisionId: completed.id, expected: current.expected, archiveIds: current.archiveIds,
-    previousDispositions: completed.dispositions, affectedWork,
+    previousDispositions: completed.dispositions, affectedSources, proposedRosterEntries, affectedWork,
     catalogChanges: { ...changes, edits: edits.map(({ edit }) => edit) } as DiscCatalogChanges,
     mediaItems: [...media.values()].sort((a, b) => a.id.localeCompare(b.id)).map(({
       id, parentId, kind, title, year, seasonNumber, episodeNumber,
@@ -251,8 +275,9 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .leftJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, originalDiscArchives.id))
       .leftJoin(archiveJobs, eq(archiveJobs.originalDiscArchiveId, originalDiscArchives.id))
       .leftJoin(discInspections, eq(discInspections.id, archiveJobs.discInspectionId))
-      .where(sql`(${discInspections.discRecordId} = ${id} or
-        ${legacyCatalogAssociation.discRecordId} = ${id} or ${detectedDiscs.discRecordId} = ${id})`)
+      .where(sql`(${legacyCatalogAssociation.discRecordId} = ${id} or
+        (${legacyCatalogAssociation.archiveId} is null and
+          (${discInspections.discRecordId} = ${id} or ${detectedDiscs.discRecordId} = ${id})))`)
       .groupBy(originalDiscArchives.id).orderBy(asc(originalDiscArchives.id)).all().map((archive) => archive.id);
     return {
       discRecordId: id, identification, resolvedSubjectId, layout, draft, completed, archiveIds,

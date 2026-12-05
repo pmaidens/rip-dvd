@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import {
@@ -203,7 +203,8 @@ export function validateTvMediaItem(
     const target = source.select({ id: discCatalogDispositions.targetId })
       .from(discCatalogDispositions)
       .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogDispositions.revisionId))
-      .where(and(eq(discCatalogDispositions.targetId, id), isNull(legacyCatalogMigrationReceipts.key))).get();
+      .where(and(or(eq(discCatalogDispositions.targetId, id), eq(discCatalogDispositions.seasonId, id)),
+        isNull(legacyCatalogMigrationReceipts.key))).get();
     const subject = source.select({ id: discCatalogRevisions.subjectId })
       .from(discCatalogRevisions)
       .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogRevisions.id))

@@ -1,7 +1,7 @@
 import { canonicalJson } from "../canonical-json.js";
 import type {
   DiscCatalogChanges, DiscCatalogEvidence, DiscCatalogLayout, DiscCatalogSource,
-  EpisodeOverlapReview, EpisodeSourceCoverage, MovieCatalogEdit, TitleDisposition, TvCatalogEdit,
+  EpisodeOverlapReview, EpisodeSourceCoverage, MovieCatalogEdit, ReviewedMovieOverlap, TitleDisposition, TvCatalogEdit,
 } from "../disc-catalog.js";
 import { DiscCatalogError } from "../errors.js";
 import type { MediaItemId } from "../types.js";
@@ -44,6 +44,7 @@ export function applyDispositions(input: {
   const dispositions = [...previous];
   const titlesById = new Map(layout.titles.map((title) => [title.layoutTitleId, title]));
   const edited = new Set<string>();
+  const proposedTargets = new Map<MediaItemId, ReviewedMovieOverlap["target"]>();
   for (const { edit, evidence } of edits) {
     const layoutTitleId = edit.action === "map" ? edit.source.layoutTitleId : edit.layoutTitleId;
     const title = titlesById.get(layoutTitleId);
@@ -85,6 +86,11 @@ export function applyDispositions(input: {
         { layoutTitleId, chapterCount: title.chapters });
     }
     const mediaItemId = resolveTarget(edit);
+    if (edit.role === "main_feature") {
+      proposedTargets.set(mediaItemId, { identifiedMovie: true });
+    } else if (edit.role !== "episode" && "createExtra" in edit.target) {
+      proposedTargets.set(mediaItemId, { createExtra: edit.target.createExtra, role: edit.role });
+    }
     const existing = matching.find((item): item is Mapping =>
       item.action === "map" && matchesSource(item.source, source));
     const conflicts = matching.filter((item): item is Mapping => item.action === "map" &&
@@ -92,7 +98,10 @@ export function applyDispositions(input: {
     if (conflicts.length) {
       const reviewed = (mapping: { source: DiscCatalogSource; mediaItemId: MediaItemId }) =>
         reviewedMovieOverlaps?.some((item) =>
-          item.mediaItemId === mapping.mediaItemId && matchesSource(item.source, mapping.source));
+          matchesSource(item.source, mapping.source) && (
+            ("mediaItemId" in item.target && item.target.mediaItemId === mapping.mediaItemId) ||
+            canonicalJson(item.target) === canonicalJson(proposedTargets.get(mapping.mediaItemId))
+          ));
       if (kind !== "movie" || !reviewed({ source, mediaItemId }) || conflicts.some((item) => !reviewed(item))) {
         throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Review the overlapping mappings for this inspected title.",
           { layoutTitleId, conflictingMappingIds: conflicts.map((item) => item.mappingId) });

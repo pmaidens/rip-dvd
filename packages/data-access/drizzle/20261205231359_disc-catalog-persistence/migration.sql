@@ -3,6 +3,7 @@ CREATE TABLE `disc_catalog_dispositions` (
 	`ordinal` integer NOT NULL,
 	`episode_id` text,
 	`target_id` text,
+	`season_id` text,
 	`value` text NOT NULL,
 	CONSTRAINT `disc_catalog_dispositions_pk` PRIMARY KEY(`revision_id`, `ordinal`),
 	CONSTRAINT `fk_disc_catalog_dispositions_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
@@ -100,6 +101,7 @@ CREATE TABLE `tmdb_roster_snapshots` (
 --> statement-breakpoint
 CREATE INDEX `disc_catalog_dispositions_episode_idx` ON `disc_catalog_dispositions` (`episode_id`,`revision_id`);--> statement-breakpoint
 CREATE INDEX `disc_catalog_dispositions_target_idx` ON `disc_catalog_dispositions` (`target_id`);--> statement-breakpoint
+CREATE INDEX `disc_catalog_dispositions_season_idx` ON `disc_catalog_dispositions` (`season_id`);--> statement-breakpoint
 CREATE INDEX `disc_catalog_revisions_disc_idx` ON `disc_catalog_revisions` (`disc_record_id`,`created_at`);--> statement-breakpoint
 CREATE INDEX `legacy_catalog_associations_disc_idx` ON `legacy_catalog_associations` (`disc_record_id`);--> statement-breakpoint
 CREATE INDEX `legacy_catalog_selection_links_archive_idx` ON `legacy_catalog_selection_links` (`archive_id`);--> statement-breakpoint

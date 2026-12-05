@@ -1004,11 +1004,13 @@ export const discCatalogDispositions = sqliteTable("disc_catalog_dispositions", 
   ordinal: integer("ordinal").notNull(),
   episodeId: text("episode_id").$type<MediaItemId>(),
   targetId: text("target_id").$type<MediaItemId>(),
+  seasonId: text("season_id").$type<MediaItemId>(),
   value: text("value", { mode: "json" }).$type<TitleDisposition>().notNull(),
 }, (table) => [
   primaryKey({ columns: [table.revisionId, table.ordinal] }),
   index("disc_catalog_dispositions_episode_idx").on(table.episodeId, table.revisionId),
   index("disc_catalog_dispositions_target_idx").on(table.targetId),
+  index("disc_catalog_dispositions_season_idx").on(table.seasonId),
 ]);
 
 export const discCatalogIdentificationSubjects = sqliteTable("disc_catalog_identification_subjects", {

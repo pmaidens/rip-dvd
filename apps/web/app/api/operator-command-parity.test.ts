@@ -42,6 +42,7 @@ import {
   defaultArchiveImageOwnership,
 } from "@rip-dvd/worker-runtime";
 
+import { inspectSyntheticDvd } from "../../../operator-cli/src/disc-record.test-support.js";
 import {
   createOperatorWorkflowFixture,
   markArchiveWithDvdRecoveryEvidence,
@@ -6083,6 +6084,60 @@ it("rejects a conflicting TV Episode number through both Media Item adapters", a
     expect(proposalCli.result).toEqual(await proposalHttp.json());
     expect(proposalCli.result).toEqual(httpBody);
     expect(access.discCatalog.readRoster(season.id).episodes).toHaveLength(1);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("requires the same reviewed metadata change for an Episode linked to a Disc Catalog", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { archive } = seedCatalogReviewForReadFixture(fixture);
+  const access = fixture.openAccess();
+  try {
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title: "Lantern Harbour" });
+    const season = access.catalog.createMediaItem({ kind: "season", title: "Season 1", parentId: show.id, seasonNumber: 1 });
+    const episode = access.catalog.createMediaItem({ kind: "episode", title: "Arrival", parentId: season.id, episodeNumber: 1 });
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "tv-episode-metadata", volumeLabel: "Synthetic TV Disc" });
+    const id = inspection.discRecordId!;
+    access.discIdentification.save({
+      discRecordId: id, mutationKey: "synthetic-metadata-identification", expectedDecisionRevision: 0,
+      identity: { kind: "tv_show", title: show.title, seasonNumber: 1 },
+    });
+    const state = access.discCatalog.read(id);
+    access.discCatalog.save({
+      discRecordId: id, kind: "tv_show", intent: "complete", mutationKey: "synthetic-link-episode",
+      subject: { mediaItemId: show.id }, expected: state.expected,
+      season: { seasonId: season.id, expectedRosterRevision: access.discCatalog.readRoster(season.id).rosterRevision },
+      edits: [{ action: "map", role: "episode", target: { episodeId: episode.id },
+        source: { kind: "whole_title", layoutTitleId: state.layout!.titles[0]!.layoutTitleId } }],
+    });
+    const changes = { title: "Revised Arrival" };
+    const url = new URL(`/api/media-items/${episode.id}`, trustedOrigin);
+    url.searchParams.set("action", "update");
+    url.searchParams.set("changes", JSON.stringify(changes));
+    const webPreview = await createMediaItemPreviewRoute(new Request(url), episode.id, () => access);
+    const preview = await webPreview.json();
+    const cliPreview = await fixture.run(["media-item", "preview", "update", episode.id, "--title", changes.title]);
+    expect(webPreview.status).toBe(200);
+    expect(cliPreview.result).toEqual(preview);
+    expect(preview).toMatchObject({ requiresAcknowledgement: true, impact: { affectedCatalogCount: 1 } });
+    const command = { action: "update_media_item", mediaItemId: episode.id, changes };
+    const request = (body: object) => createCatalogReviewRoute(
+      catalogReviewMutationRequest(archive.id, body), archive.id, () => access, () => trustedOrigin,
+    );
+    const key = "synthetic-linked-episode-update";
+    const webRejection = await request({ ...command, mutationKey: key });
+    const updateArgs = ["media-item", "update", episode.id, "--key", key, "--title", changes.title];
+    const cliRejection = await fixture.run(updateArgs);
+    expect(webRejection.status).toBe(409);
+    expect(cliRejection).toMatchObject({ exitCode: 2, result: { error: {
+      code: "MEDIA_ITEM_ACTION_REJECTED", message: (await webRejection.json()).error,
+    } } });
+    const updated = await request({ ...command, mutationKey: key, acknowledgedRevision: preview.revision });
+    const replay = await fixture.run([...updateArgs, "--acknowledge", preview.revision]);
+    expect(updated.status).toBe(200);
+    expect(replay.result).toEqual(await updated.json());
   } finally {
     access.close();
     fixture.dispose();

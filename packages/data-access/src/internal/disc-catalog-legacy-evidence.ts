@@ -8,7 +8,7 @@ import type { DvdTitleDamageDecisionInspection, OriginalDiscArchiveId } from "..
 import { catalogDigest } from "./disc-catalog-roster.js";
 import {
   archiveJobs, archiveRecoveries, detectedDiscs, discInspections, discInspectionScans, discSelections,
-  dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
+  dvdArchiveEvidenceHeaders, dvdArchiveEvidenceManifests, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
   encodeClaimSnapshots, encodeJobs, originalDiscArchives,
 } from "./schema.js";
 
@@ -22,13 +22,15 @@ export function legacyArchiveLayout(reader: Reader, archive: Archive) {
   const original = reader.select({ jobId: archiveJobs.id, inspection: discInspections, scan: discInspectionScans.scanData })
     .from(archiveJobs)
     .innerJoin(discInspections, eq(discInspections.id, archiveJobs.discInspectionId))
-    .innerJoin(discInspectionScans, eq(discInspectionScans.discInspectionId, discInspections.id))
+    .leftJoin(discInspectionScans, eq(discInspectionScans.discInspectionId, discInspections.id))
     .where(and(eq(archiveJobs.originalDiscArchiveId, archive.id), eq(archiveJobs.status, "completed"),
       eq(archiveJobs.detectedDiscId, archive.detectedDiscId),
       eq(discInspections.detectedDiscId, archive.detectedDiscId)))
     .orderBy(asc(archiveJobs.createdAt), asc(archiveJobs.id)).limit(1).get();
   const detected = reader.select().from(detectedDiscs).where(eq(detectedDiscs.id, archive.detectedDiscId)).get();
-  const originalMap = decodeDvdTitleMap(original?.scan);
+  const originalScan = original?.scan ?? (original?.inspection.completedAt && detected?.discKind === "dvd" &&
+    detected.detectedAt <= original.inspection.completedAt ? detected.scanData : undefined);
+  const originalMap = decodeDvdTitleMap(originalScan);
   const storedFingerprint = isDvdMetadataFingerprint(archive.fingerprint) ? archive.fingerprint : null;
   const comparableOriginal = originalMap && original?.inspection.mediaCapacityBytes
     ? createDvdMetadataFingerprint({
@@ -61,7 +63,7 @@ export function readLegacyPlayback(
   reader: Reader, archiveId: OriginalDiscArchiveId, selection: Selection,
   original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
   inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
-): { inspectedTitleNumber: number; playback: Playback; path: string } | null {
+): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string } | null {
   const checkpoint = reader.select().from(dvdArchiveEvidenceHeaders)
     .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
   if (!checkpoint) {
@@ -75,7 +77,7 @@ export function readLegacyPlayback(
     if (!title || chapterStart === null || chapterEnd === null ||
       chapterStart < 1 || chapterEnd < chapterStart || chapterEnd > title.chapters) return null;
     return {
-      inspectedTitleNumber: selection.titleNumber,
+      inspectedTitleNumber: selection.titleNumber, observedChapterCount: title.chapters,
       playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
         proofId: original.originalJobId },
       path: catalogDigest([original.originalJobId, title, chapterStart, chapterEnd, 1]),
@@ -123,6 +125,17 @@ export function readLegacyPlayback(
       eq(dvdTitleIdentityObservations.continuityResult, "initial"),
       isNull(dvdTitleIdentityObservations.previousObservationId))).get();
   if (!initial || initial.angleNumber !== 1 || initial.contentDigest !== evidence.contentDigest) return null;
+  const startingManifest = reader.select().from(dvdArchiveEvidenceManifests)
+    .where(and(eq(dvdArchiveEvidenceManifests.id, initial.manifestId),
+      eq(dvdArchiveEvidenceManifests.originalDiscArchiveId, archiveId),
+      eq(dvdArchiveEvidenceManifests.revision, 1))).get();
+  // The first archive-local observation corresponds to the optical layout
+  // only when it describes the initial saved copy of that inspected source
+  // and the selected source extents were readable in that copy.
+  if (!startingManifest || startingManifest.unrecoveredSourceRanges.some((range) =>
+    initial.sourceExtents.some((extent) =>
+      range.startLba < extent.startLba + extent.sectorCount &&
+      extent.startLba < range.startLba + range.sectorCount))) return null;
   if (selection.kind !== "main_feature" && selection.titleNumber !== initial.displayTitleNumber &&
     selection.titleNumber !== evidence.displayTitleNumber) return null;
   const chapterStart = selection.kind === "dvd_chapters" ? selection.chapterStart : 1;
@@ -130,7 +143,7 @@ export function readLegacyPlayback(
   if (chapterStart === null || chapterEnd === null || chapterStart < evidence.chapterStart ||
     chapterEnd > evidence.chapterEnd || chapterEnd < chapterStart) return null;
   return {
-    inspectedTitleNumber: initial.displayTitleNumber,
+    inspectedTitleNumber: initial.displayTitleNumber, observedChapterCount: initial.chapterCount,
     playback: {
       titleNumber: evidence.displayTitleNumber, chapterStart, chapterEnd, effectiveAngle: 1, proofId: evidence.id,
     },
