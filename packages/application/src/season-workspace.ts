@@ -131,7 +131,7 @@ function titleRows(state: DiscCatalogState, proposal: WorkspaceProposal) {
       audioStreams: title?.audioStreams ?? null,
       subtitles: title?.subtitles ?? null,
       catalogCandidate: title !== undefined,
-      state: reviewRequiredDispositions.length || proposal?.header.sourceIssue?.layoutTitleIds.includes(id) ||
+      state: reviewRequiredDispositions.length || proposal?.overlapTitleIds.has(id) || proposal?.header.sourceIssue?.layoutTitleIds.includes(id) ||
         proposedDispositions.some((edit) =>
         proposal?.evidenceNeedsReview || edit.targetNeedsReview ||
         edit.targetEpisode?.conflicts.length || (edit.targetEpisode?.id && proposal?.needsOverlapReview.has(edit.targetEpisode.id)))

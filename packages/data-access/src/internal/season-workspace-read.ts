@@ -4,12 +4,13 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 import { alias } from "drizzle-orm/sqlite-core";
 
 import type {
-  DiscCatalogExpected, DiscCatalogKind, DiscCatalogRevision, LegacyCatalogMigrationUnit, TmdbRosterSnapshot,
+  DiscCatalogExpected, DiscCatalogKind, DiscCatalogRevision, EpisodeOverlapReview, LegacyCatalogMigrationUnit, TmdbRosterSnapshot,
 } from "../disc-catalog.js";
+import { DiscCatalogError } from "../errors.js";
 import type { DiscIdentificationDecision, DiscRecordId, MediaItemId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
-import { checkProposedTvSources } from "./disc-catalog-dispositions.js";
-import { reviewContext } from "./disc-catalog-store.js";
+import { checkProposedTvSources, evaluateAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
+import { episodeCoverage, reviewContext } from "./disc-catalog-store.js";
 import {
   discCatalogDispositions, discCatalogProposals, discCatalogs, discSelections, episodeRosterMetadata,
   legacyCatalogAssociation, legacyCatalogSelectionLinks, mediaItems, tmdbRosterSnapshots,
@@ -51,12 +52,39 @@ export function createSeasonWorkspaceReads(
   return {
     checkTvProposal(input: Omit<Parameters<typeof checkProposedTvSources>[0], "previous"> & {
       draft: DiscCatalogRevision | null;
+      completed: DiscCatalogRevision | null;
       identification: DiscIdentificationDecision;
       subjectId: MediaItemId | null;
+      reviewedOtherSources: readonly EpisodeOverlapReview[];
+      complete: boolean;
     }) {
-      const { draft, identification, subjectId, ...proposal } = input;
+      const { draft, completed, identification, subjectId, reviewedOtherSources, complete, ...proposal } = input;
       const previous = draft ? reviewContext(reader, draft, proposal.layout, subjectId, identification, checkStagedSources).carry : [];
-      return { retained: previous, sourceIssue: checkProposedTvSources({ ...proposal, previous }) };
+      const { dispositions, sourceIssue } = checkProposedTvSources({ ...proposal, previous });
+      if (!dispositions) return { sourceIssue, overlapConflicts: [] };
+      const missing = complete ? unresolvedTitles(proposal.layout, dispositions) : [];
+      if (missing.length) return {
+        sourceIssue: {
+          code: "CATALOGING_INCOMPLETE", message: "Map or dismiss the remaining Catalog Candidates before completing.",
+          layoutTitleIds: missing, episodeId: null,
+        },
+        overlapConflicts: [],
+      };
+      const ids = dispositions.flatMap((item) => item.action === "map" && item.role === "episode" ? [item.mediaItemId] : []);
+      const coverage = episodeCoverage(reader, ids).filter(({ discRecordId }) => discRecordId !== identification.discRecordId);
+      try {
+        const reviews = evaluateAlternateSources({
+          dispositions, completed: completed?.dispositions ?? [], previousDraft: previous,
+          coverage, submitted: reviewedOtherSources, complete,
+        });
+        return { sourceIssue: null, overlapConflicts: reviews.filter(({ matches }) => !matches) };
+      } catch (error) {
+        if (!(error instanceof DiscCatalogError)) throw error;
+        return {
+          sourceIssue: { code: error.code, message: error.message, layoutTitleIds: [], episodeId: null },
+          overlapConflicts: [],
+        };
+      }
     },
     findSeasons(showId: MediaItemId, selector: { id: MediaItemId } | { number: number }) {
       return reader.select().from(mediaItems).where(and(

@@ -1,6 +1,6 @@
-import { isDiscCatalogExtraTarget, sameEpisodeSourceCoverage } from "@rip-dvd/data-access";
+import { isDiscCatalogExtraTarget } from "@rip-dvd/data-access";
 import type {
-  ConsistentReadAccess, DiscCatalogChanges, DiscCatalogState, EpisodeSourceCoverage, MediaItemId, SeasonRoster,
+  ConsistentReadAccess, DiscCatalogChanges, DiscCatalogState, MediaItemId, SeasonRoster,
 } from "@rip-dvd/data-access";
 
 type ProviderEntry = NonNullable<ReturnType<ConsistentReadAccess["seasonWorkspace"]["readProposedRoster"]>>;
@@ -144,8 +144,11 @@ export function readWorkspaceProposal(
     layout: state.layout,
     seasonId: roster?.season.id ?? null,
     draft: state.draft,
+    completed: state.completed,
     identification: state.identification,
     subjectId: selectedSubjectId,
+    complete: changes.intent === "complete",
+    reviewedOtherSources: changes.reviewedOtherSources ?? [],
     edits: changes.edits.map((edit) => ({
       edit,
       mediaItemId: edit.action !== "map" ? null : edit.role === "episode"
@@ -154,28 +157,9 @@ export function readWorkspaceProposal(
     })),
   }) : null;
   const sourceIssue = proposalSources?.sourceIssue ?? null;
-  const mappedEpisodeIds = new Set(edits.flatMap(({ targetEpisode }) => targetEpisode?.id ? [targetEpisode.id] : []));
-  const otherSources = new Map<MediaItemId, EpisodeSourceCoverage[]>();
-  for (const source of access.discCatalog.readEpisodeCoverage([...mappedEpisodeIds])) {
-    if (source.discRecordId === state.discRecordId) continue;
-    const members = otherSources.get(source.episodeId) ?? [];
-    members.push(source);
-    otherSources.set(source.episodeId, members);
-  }
-
-  const needsOverlapReview = new Set<MediaItemId>();
-  const reviewedByEpisode = new Map(changes.reviewedOtherSources?.map(({ episodeId, sources }) => [episodeId, sources]));
-  const completedMappingIds = new Set(state.completed?.dispositions.flatMap((item) =>
-    item.action === "map" ? [item.mappingId] : []));
-  for (const edit of edits) {
-    if (edit.action !== "map" || edit.role !== "episode" || !edit.targetEpisode?.id) continue;
-    const id = edit.targetEpisode.id;
-    const previous = proposalSources?.retained.find((item) => item.action === "map" &&
-      item.role === "episode" && item.mediaItemId === id && item.source.layoutTitleId === edit.source.layoutTitleId);
-    if (previous?.action === "map" && completedMappingIds.has(previous.mappingId)) continue;
-    const reviewed = reviewedByEpisode.get(id) ?? (previous?.action === "map" ? previous.reviewedOtherSources : undefined) ?? [];
-    if (!sameEpisodeSourceCoverage(reviewed, otherSources.get(id) ?? [])) needsOverlapReview.add(id);
-  }
+  const overlapConflicts = proposalSources?.overlapConflicts ?? [];
+  const needsOverlapReview = new Set(overlapConflicts.map(({ episodeId }) => episodeId));
+  const overlapTitleIds = new Set(overlapConflicts.map(({ layoutTitleId }) => layoutTitleId));
   const unresolvedTargets = edits.some(({ targetNeedsReview }) => targetNeedsReview);
   const evidenceNeedsReview = subjectNeedsReview || snapshotNeedsReview;
   const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || entries.some(({ conflicts }) => conflicts.length)
@@ -185,11 +169,12 @@ export function readWorkspaceProposal(
     header: {
       proposalRef: recorded.id, status, subjectState, snapshotState, rosterSnapshotRef: snapshotInput?.snapshotRef ?? null,
       subject: changes.subject ?? null, season: changes.kind === "tv_show" ? changes.season : null,
-      episodeCount: entries.length, sourceIssue,
+      episodeCount: entries.length, sourceIssue, overlapConflictCount: overlapConflicts.length,
     },
     edits,
     entries,
     needsOverlapReview,
+    overlapTitleIds,
     evidenceNeedsReview,
   };
 }

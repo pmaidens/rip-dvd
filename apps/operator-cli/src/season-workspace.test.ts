@@ -669,3 +669,62 @@ it("marks a proposal for a displaced local Show as needing review", async () => 
     fixture.dispose();
   }
 });
+
+it("checks an earlier Season pass when a recorded proposal would complete the Disc Catalog", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const first = inspectSyntheticDvd(access, { driveName: "multi-season-source", titleCount: 2 }).inspection.discRecordId!;
+    const alternate = inspectSyntheticDvd(access, { driveName: "multi-season-alternate" }).inspection.discRecordId!;
+    const title = "Synthetic Island";
+    const tmdbId = 255;
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
+    const seasons = [1, 2].map((seasonNumber) => access.catalog.createMediaItem({
+      kind: "season", parentId: show.id, seasonNumber, title: `Season ${seasonNumber}`,
+    }));
+    const [firstEpisode, secondEpisode] = seasons.map(({ id }) => access.catalog.createMediaItem({
+      kind: "episode", parentId: id, episodeNumber: 1, title: "Arrival",
+    }));
+    identifyShow(access, first, title, tmdbId);
+    identifyShow(access, alternate, title, tmdbId);
+    const readPass = (discRecordId: DiscRecordId, seasonIndex: number, titleIndex: number) => {
+      const catalog = access.discCatalog.read(discRecordId);
+      const seasonId = seasons[seasonIndex]!.id;
+      return {
+        discRecordId, kind: "tv_show",
+        expected: catalog.expected,
+        season: { seasonId, expectedRosterRevision: access.discCatalog.readRoster(seasonId).rosterRevision },
+        source: { kind: "whole_title", layoutTitleId: catalog.layout!.titles[titleIndex]!.layoutTitleId },
+      } as const;
+    };
+    const { source: firstSource, ...firstPass } = readPass(first, 0, 0);
+    access.discCatalog.save({
+      ...firstPass, mutationKey: "synthetic-first-season", intent: "save_draft",
+      edits: [{ action: "map", role: "episode", source: firstSource, target: { episodeId: firstEpisode!.id } }],
+    });
+    const { source: alternateSource, ...alternatePass } = readPass(alternate, 0, 0);
+    access.discCatalog.save({
+      ...alternatePass, mutationKey: "synthetic-alternate-source", intent: "complete",
+      edits: [{ action: "map", role: "episode", source: alternateSource, target: { episodeId: firstEpisode!.id } }],
+    });
+    const { source: secondSource, ...secondPass } = readPass(first, 1, 1);
+    const completion = {
+      ...secondPass, intent: "complete",
+      edits: [{ action: "map", role: "episode", source: secondSource, target: { episodeId: secondEpisode!.id } }],
+    } as const;
+    const proposalRef = access.discCatalog.recordProposal(completion);
+    expect(await fixture.run(["disc-catalog", "show", first, "--season-number", "2", "--collection", "titles"], null))
+      .toMatchObject({ exitCode: 0, result: {
+        proposal: { proposalRef, status: "needs_review", overlapConflictCount: 1 },
+        page: { items: [
+          { titleNumber: 1, state: "needs_mapping_review" },
+          { titleNumber: 2, state: "proposed" },
+        ] },
+      } });
+    expect(() => access.discCatalog.save({ ...completion, mutationKey: "synthetic-multi-season-complete", proposalRef, edits: [] }))
+      .toThrow(expect.objectContaining({ code: "CATALOG_SOURCE_OVERLAP", details: expect.objectContaining({ episodeId: firstEpisode!.id }) }));
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});

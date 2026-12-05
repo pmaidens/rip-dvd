@@ -90,7 +90,7 @@ export function insertCatalogRevision(
   }
 }
 
-function episodeCoverage(reader: Reader, ids: readonly MediaItemId[]): EpisodeSourceCoverage[] {
+export function episodeCoverage(reader: Reader, ids: readonly MediaItemId[]): EpisodeSourceCoverage[] {
   if (!ids.length) return [];
   return reader.select({
     discRecordId: discCatalogs.discRecordId, completedRevisionId: discCatalogDispositions.revisionId,

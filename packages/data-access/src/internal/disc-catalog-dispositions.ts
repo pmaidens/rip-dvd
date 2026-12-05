@@ -144,14 +144,14 @@ export function checkProposedTvSources(input: {
   const resolveTarget = (edit: MapEdit) => planned.get(edit) ?? `proposal:${canonicalJson(edit.target)}` as MediaItemId;
   let generatedIds = 0;
   try {
-    applyDispositions({
+    const dispositions = applyDispositions({
       kind: "tv_show", layout: input.layout, seasonId: input.seasonId,
       previous: input.previous,
       edits: input.edits.map(({ edit }) => ({ edit, evidence: { kind: "manual" } })),
       resolveTarget, reviewedMovieOverlaps: undefined,
       createMappingId: () => `proposal-mapping-${++generatedIds}`,
     });
-    return null;
+    return { dispositions, sourceIssue: null };
   } catch (error) {
     if (!(error instanceof DiscCatalogError)) throw error;
     const { layoutTitleId, episodeId } = error.details;
@@ -160,37 +160,55 @@ export function checkProposedTvSources(input: {
     const persistedTitles = input.previous.flatMap((item) =>
       item.action === "map" && item.mediaItemId === episodeId ? [item.source.layoutTitleId] : []);
     return {
-      code: error.code,
-      message: error.message,
-      episodeId: input.edits.find(({ mediaItemId }) => mediaItemId !== null && mediaItemId === episodeId)?.mediaItemId ?? null,
-      layoutTitleIds: typeof layoutTitleId === "string" ? [layoutTitleId] : [...new Set([...proposedTitles, ...persistedTitles])],
+      dispositions: null,
+      sourceIssue: {
+        code: error.code,
+        message: error.message,
+        episodeId: input.edits.find(({ mediaItemId }) => mediaItemId !== null && mediaItemId === episodeId)?.mediaItemId ?? null,
+        layoutTitleIds: typeof layoutTitleId === "string" ? [layoutTitleId] : [...new Set([...proposedTitles, ...persistedTitles])],
+      },
     };
   }
 }
 
-export function reviewAlternateSources(input: {
+interface AlternateSourceReviewInput {
   dispositions: readonly TitleDisposition[];
   completed: readonly TitleDisposition[];
   previousDraft: readonly TitleDisposition[];
   coverage: readonly EpisodeSourceCoverage[];
   submitted: readonly EpisodeOverlapReview[];
   complete: boolean;
-}): TitleDisposition[] {
+}
+
+export function evaluateAlternateSources(input: AlternateSourceReviewInput) {
   const completed = new Set(input.completed.flatMap((item) => item.action === "map" ? [item.mappingId] : []));
   const previous = new Set(input.previousDraft.flatMap((item) => item.action === "map" ? [item.mappingId] : []));
   const submittedByEpisode = new Map(input.submitted.map((entry) => [entry.episodeId, entry.sources]));
   if (submittedByEpisode.size !== input.submitted.length) {
     throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Review alternate sources once per Episode.");
   }
-  return input.dispositions.map((item) => {
+  return input.dispositions.flatMap((item) => {
     if (item.action !== "map" || item.role !== "episode" ||
-      completed.has(item.mappingId) || (!input.complete && previous.has(item.mappingId))) return item;
+      completed.has(item.mappingId) || (!input.complete && previous.has(item.mappingId))) return [];
     const current = input.coverage.filter((other) => other.episodeId === item.mediaItemId);
     const reviewed = submittedByEpisode.get(item.mediaItemId) ?? item.reviewedOtherSources ?? [];
-    if (!sameEpisodeSourceCoverage(current, reviewed)) {
-      throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Review the current other-disc sources before mapping this Episode.",
-        { episodeId: item.mediaItemId, coverage: current });
-    }
-    return { ...item, reviewedOtherSources: current };
+    return [{
+      mappingId: item.mappingId, episodeId: item.mediaItemId, layoutTitleId: item.source.layoutTitleId,
+      coverage: current, matches: sameEpisodeSourceCoverage(current, reviewed),
+    }];
+  });
+}
+
+export function reviewAlternateSources(input: AlternateSourceReviewInput): TitleDisposition[] {
+  const reviews = evaluateAlternateSources(input);
+  const conflict = reviews.find(({ matches }) => !matches);
+  if (conflict) {
+    throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Review the current other-disc sources before mapping this Episode.",
+      { episodeId: conflict.episodeId, coverage: conflict.coverage });
+  }
+  const sourcesByMapping = new Map(reviews.map(({ mappingId, coverage }) => [mappingId, coverage]));
+  return input.dispositions.map((item) => {
+    const reviewedOtherSources = item.action === "map" ? sourcesByMapping.get(item.mappingId) : undefined;
+    return reviewedOtherSources ? { ...item, reviewedOtherSources } : item;
   });
 }
