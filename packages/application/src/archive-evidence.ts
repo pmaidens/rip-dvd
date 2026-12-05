@@ -24,7 +24,7 @@ function parseCursor(value: string | undefined): unknown[] | null {
     if (!Array.isArray(decoded) || decoded.length !== 7 || decoded[0] !== "dvd-evidence-page-v1" ||
       typeof decoded[1] !== "string" || !Number.isSafeInteger(decoded[2]) || decoded[2] < 1 ||
       typeof decoded[3] !== "string" || typeof decoded[4] !== "string" || typeof decoded[5] !== "string" ||
-      !Number.isSafeInteger(decoded[6]) || decoded[6] < 1 ||
+      !Number.isSafeInteger(decoded[6]) || decoded[6] < 0 ||
       Buffer.from(JSON.stringify(decoded)).toString("base64url") !== value) throw new Error();
     return decoded;
   } catch { throw new InvalidArchiveEvidenceInputError("Invalid archive evidence cursor."); }
@@ -48,7 +48,7 @@ export async function inspectArchiveEvidence(
     schemaVersion: 1, originalDiscArchiveId: archiveId,
     available: false, unavailableReason: reason, recordedIntegrity: archive.integrity,
     revision, evidence: null, ranges: null, rangeOffset: null,
-    truncated: false, complete: false, nextCursor: null,
+    truncated: false, complete: false, previousCursor: null, nextCursor: null,
   });
   let manifest;
   try {
@@ -77,12 +77,17 @@ export async function inspectArchiveEvidence(
   const allRanges = manifest.unrecoveredSourceRanges;
   if (cursor !== null && offset >= allRanges.length)
     throw new InvalidArchiveEvidenceInputError("Archive evidence cursor is outside the range map.");
-  const ranges = allRanges.slice(offset, offset + (options.limit ?? 20));
+  const limit = options.limit ?? 20;
+  const ranges = allRanges.slice(offset, offset + limit);
   const nextOffset = offset + ranges.length;
   const complete = nextOffset === allRanges.length;
   const classifications = { skipped_untested: 0, individually_failed: 0 };
   for (const range of allRanges) classifications[range.classification] += range.sectorCount;
   const unresolvedSectorCount = classifications.skipped_untested + classifications.individually_failed;
+  const cursorAt = (position: number) => Buffer.from(JSON.stringify([
+    "dvd-evidence-page-v1", archiveId, revision.number, revision.manifestId,
+    revision.manifestDigest, revision.publicationDigest, position,
+  ])).toString("base64url");
   return {
     schemaVersion: 1, originalDiscArchiveId: archiveId,
     available: true, unavailableReason: null, recordedIntegrity: archive.integrity, revision,
@@ -96,9 +101,7 @@ export async function inspectArchiveEvidence(
       rangeCount: allRanges.length,
     },
     ranges, rangeOffset: offset, truncated: !complete, complete,
-    nextCursor: complete ? null : Buffer.from(JSON.stringify([
-      "dvd-evidence-page-v1", archiveId, revision.number, revision.manifestId,
-      revision.manifestDigest, revision.publicationDigest, nextOffset,
-    ])).toString("base64url"),
+    previousCursor: offset > 0 ? cursorAt(Math.max(0, offset - limit)) : null,
+    nextCursor: complete ? null : cursorAt(nextOffset),
   };
 }

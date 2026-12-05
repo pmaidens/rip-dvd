@@ -423,12 +423,29 @@ test("swipes between drives while leaving vertical touch scrolling to the browse
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     const initialScroll = await page.evaluate(() => window.scrollY);
+    await page.evaluate((startingScroll) => {
+      // The next gesture must start after Chromium finishes native touch scrolling.
+      const settled = new Promise<void>((resolve) => {
+        const onScrollEnd = () => {
+          if (window.scrollY <= startingScroll) return;
+          document.removeEventListener("scrollend", onScrollEnd);
+          resolve();
+        };
+        document.addEventListener("scrollend", onScrollEnd);
+      });
+      Object.assign(window, { syntheticSwipeScrollSettled: settled });
+    }, initialScroll);
     await gesture(x, y, 0, -95);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(initialScroll);
+    await page.evaluate(() => (window as unknown as { syntheticSwipeScrollSettled: Promise<void> }).syntheticSwipeScrollSettled);
     await expect(selected(page, 2)).toBeVisible();
-    await media.scrollIntoViewIfNeeded();
+    await media.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
     const scrolledBox = (await media.boundingBox())!;
-    await gesture(x, scrolledBox.y + scrolledBox.height / 2, -68, 0);
+    const header = (await page.getByRole("banner").boundingBox())!;
+    const visibleTop = Math.max(scrolledBox.y, header.y + header.height);
+    const visibleBottom = Math.min(scrolledBox.y + scrolledBox.height, page.viewportSize()!.height);
+    expect(visibleBottom).toBeGreaterThan(visibleTop);
+    await gesture(scrolledBox.x + scrolledBox.width / 2, (visibleTop + visibleBottom) / 2, -68, 0);
     await expect(selected(page, 3)).toBeVisible();
     await expect(page.getByRole("button", { name: "Show Optical Drive (drive 1)" }))
       .toHaveCSS("transition-duration", "0s");

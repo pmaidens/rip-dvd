@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 
-export type InspectionRead<T> = {
+export type IntakeRead<T> = {
   value?: T;
   error?: "missing" | "stale" | "temporary";
   pending: boolean;
 };
 
-export function useDiscInspectionRead<T>(
+export function useDiscIntakeRead<T>(
   url: string,
   polling?: { intervalMs: number; pinUrl?: (url: string, result: T) => string },
-): InspectionRead<T> & { reload: (options?: { refreshHead: boolean }) => void } {
+): IntakeRead<T> & { reload: (options?: { refreshHead: boolean }) => void } {
   const { intervalMs, pinUrl } = polling ?? {};
   const pinned = useRef<{ url: string; nextUrl: string } | null>(null);
   const [revision, setRevision] = useState({ count: 0, refreshHead: false });
-  const [read, setRead] = useState<InspectionRead<T> & { url: string }>({ url, pending: true });
+  const [read, setRead] = useState<IntakeRead<T> & { url: string }>({ url, pending: true });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -41,7 +41,7 @@ export function useDiscInspectionRead<T>(
           if (response.status === 404 || response.status === 409) {
             setRead({ url, error: response.status === 404 ? "missing" : "stale", pending: false });
           } else {
-            throw new Error("Disc Inspection read unavailable");
+            throw new Error("Disc intake read unavailable");
           }
         }
       } catch {

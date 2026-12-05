@@ -229,7 +229,7 @@ function parseCursor(
       typeof manifestId !== "string" ||
       typeof manifestDigest !== "string" ||
       typeof offset !== "number" ||
-      !Number.isSafeInteger(offset) || offset < 1
+      !Number.isSafeInteger(offset) || offset < 0
     ) {
       throw new Error();
     }
@@ -295,6 +295,7 @@ export async function inspectArchiveRecoveryRanges(
     rangeCount: null,
     truncated: false,
     complete: false,
+    previousCursor: null,
     nextCursor: null,
   });
   let presented;
@@ -371,6 +372,14 @@ export async function inspectArchiveRecoveryRanges(
   const ranges = presented.ranges;
   const nextOffset = offset + ranges.length;
   const complete = nextOffset === presented.rangeCount;
+  const cursorAt = (position: number) => encodeCursor({
+    archiveRecoveryId,
+    originalDiscArchiveId: recovery.originalDiscArchiveId,
+    checkpointRevision: presented.checkpoint.revision,
+    manifestId: presented.checkpoint.manifestId,
+    manifestDigest: presented.checkpoint.manifestDigest,
+    offset: position,
+  });
   return {
     schemaVersion: 1,
     archiveRecoveryId,
@@ -386,15 +395,7 @@ export async function inspectArchiveRecoveryRanges(
     rangeCount: presented.rangeCount,
     truncated: !complete,
     complete,
-    nextCursor: complete
-      ? null
-      : encodeCursor({
-          archiveRecoveryId,
-          originalDiscArchiveId: recovery.originalDiscArchiveId,
-          checkpointRevision: presented.checkpoint.revision,
-          manifestId: presented.checkpoint.manifestId,
-          manifestDigest: presented.checkpoint.manifestDigest,
-          offset: nextOffset,
-        }),
+    previousCursor: offset > 0 ? cursorAt(Math.max(0, offset - rangeLimit)) : null,
+    nextCursor: complete ? null : cursorAt(nextOffset),
   };
 }

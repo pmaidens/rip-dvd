@@ -1,6 +1,7 @@
 import {
   inspectOperationsWithArtifacts,
   isOperationKind,
+  supportsOperationSummary,
   validOperationLimit,
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
@@ -31,7 +32,7 @@ export async function createOperationsResponse(
       kind !== "encode-jobs" || id === undefined)) ||
     (id !== undefined && limit !== undefined && kind !== "encode-jobs") ||
     (id !== undefined && kind === "activity") ||
-    (view !== undefined && (view !== "summary" || kind !== "disc-inspections" || id === undefined))) {
+    (view !== undefined && (view !== "summary" || !supportsOperationSummary(kind) || id === undefined))) {
     return Response.json({ error: { code: "INVALID_ARGUMENTS" } }, {
       status: 400, headers: { "Cache-Control": "no-store" },
     });

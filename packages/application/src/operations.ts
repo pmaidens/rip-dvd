@@ -2,6 +2,7 @@ import {
   describeCurrentDiscInspectionAttempt,
   describeDiscInspectionCollectionAvailability,
 } from "./disc-inspection-evidence.js";
+import { describeArchiveAttempt, findInitialArchiveJob, readRecordedArchiveCheckpoint } from "./archive-investigation.js";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import { describeDetectedDiscRecord, describeInspectionDiscRecord } from "./disc-record.js";
 import {
@@ -14,6 +15,8 @@ import {
   DVD_RECOVERY_EVIDENCE_ADMISSION,
   DVD_RECOVERY_EVIDENCE_ENCODING,
   dvdRecoveryEvidenceFormatForArchive,
+  dvdDiscVerificationCheckpointIsCurrent,
+  dvdDiscVerificationInsertionIsCurrent,
   type DvdArchiveEvidenceHeader,
   DVD_RECOVERY_EVIDENCE_FORMAT,
   WORKER_KINDS,
@@ -100,6 +103,11 @@ export interface OperationInspectionOptions {
   archiveImageOwnership?: Pick<ArchiveImageOwnership, "inspect">;
 }
 
+export function supportsOperationSummary(kind: OperationKind) {
+  return kind === "disc-inspections" || kind === "archive-requests" ||
+    kind === "archive-jobs" || kind === "original-disc-archives";
+}
+
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
@@ -161,6 +169,8 @@ function archiveRecoveryOperation(
     "originalsLibraryPath" | "archiveImageOwnership"
   > = {},
   includeProgress = false,
+  archive = access.catalog.listOriginalDiscArchives({ ids: [recovery.originalDiscArchiveId] })[0],
+  checkpoint = access.catalog.findDvdArchiveEvidenceHeader(recovery.originalDiscArchiveId),
 ) {
   const reconciliation = access.dvdRecoveryReconciliations
     .findLatestForRecovery(recovery.id);
@@ -179,10 +189,7 @@ function archiveRecoveryOperation(
       (recovery.status === "waiting_for_disc" ||
         recovery.status === "paused" || recovery.status === "stopped" ||
         recovery.status === "faulted" || recovery.status === "completed");
-  const encodeJobs = access.catalog.listDiscSelections({
-    originalDiscArchiveId: recovery.originalDiscArchiveId,
-    includeHistorical: true,
-  }).flatMap(({ id }) => access.encodeJobs.listForDiscSelection(id));
+  const encodeJobs = access.encodeJobs.listActiveWorkForArchive(recovery.originalDiscArchiveId);
   const rangeEvidence = includeProgress
     ? access.catalog.readDvdArchiveRecoveryRangeEvidence(recovery.id, {
         rangeOffset: 0,
@@ -192,9 +199,6 @@ function archiveRecoveryOperation(
   const presentedRangeEvidence = rangeEvidence === null
     ? null
     : presentArchiveRecoveryRangeEvidence(rangeEvidence);
-  const archive = access.catalog.listOriginalDiscArchives({
-    ids: [recovery.originalDiscArchiveId],
-  })[0];
   const ownership = archive === undefined ||
       options.originalsLibraryPath === undefined
     ? null
@@ -210,9 +214,7 @@ function archiveRecoveryOperation(
       ? reportedRecoveryStatus
       : reconciliation?.status ?? "idle",
     reconciliation: visibleDvdRecoveryReconciliation(reconciliation),
-    checkpoint: access.catalog.findDvdArchiveEvidenceHeader(
-      recovery.originalDiscArchiveId,
-    ),
+    checkpoint,
     ...(includeProgress
       ? {
           progress: presentedRangeEvidence?.progress ?? null,
@@ -232,9 +234,7 @@ function archiveRecoveryOperation(
       dvdRecoveryStopAction(recovery, encodeJobs),
       dvdRecoveryResumeAction({
         recovery,
-        checkpoint: access.catalog.findDvdArchiveEvidenceHeader(
-          recovery.originalDiscArchiveId,
-        ),
+        checkpoint,
         reconciliation,
         ownershipReasons: ownership?.stableRead.blockingReasons ?? [],
         storageReason: describeDvdRecoveryStorage(
@@ -814,6 +814,106 @@ function readList(
   }
 }
 
+function summarizeArchiveRequest(access: ConsistentReadAccess, request: ArchiveRequest, observedAt: Date) {
+  const [latest] = access.archiveJobs.listLatestForRequests([request.id]);
+  const [disc] = access.catalog.listDetectedDiscs(undefined, { ids: [request.detectedDiscId] });
+  return {
+    id: request.id,
+    detectedDiscId: request.detectedDiscId,
+    rearchiveSourceArchiveId: request.rearchiveSourceArchiveId,
+    label: disc?.volumeLabel ?? null,
+    status: request.status,
+    origin: request.origin,
+    observedAt: observedAt.toISOString(),
+    cancellationRequestedAt: request.cancellationRequestedAt?.toISOString() ?? null,
+    waiting: describeArchiveRequestWaitingStatus(access.archiveRequests.waitingStatus(request.id)),
+    currentAttemptId: latest?.id ?? null,
+    savedArchiveId: request.status === "fulfilled" ? latest?.originalDiscArchiveId ?? null : null,
+    collectionAvailability: { attempts: "available" as const },
+    availableActions: requestActions(request).map((action) => ({
+      ...action,
+      target: { kind: "archive-requests" as const, id: request.id },
+    })),
+  };
+}
+
+function summarizeOriginalArchive(
+  access: ConsistentReadAccess,
+  archive: OriginalDiscArchive,
+  options: Pick<OperationInspectionOptions, "originalsLibraryPath" | "archiveImageOwnership"> & { observedAt: Date },
+) {
+  const [disc] = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] });
+  const { checkpoint, availability: checkpointAvailability } = readRecordedArchiveCheckpoint(access, archive.id);
+  const job = checkpointAvailability === "unavailable" ? null : findInitialArchiveJob(access, archive.id, checkpoint);
+  const recovery = access.catalog.findArchiveRecovery(archive.id);
+  const state = recovery ? archiveRecoveryOperation(access, recovery, options, false, archive, checkpoint) : null;
+  const latestVerification = state ? access.dvdDiscVerifications.findLatestForRecovery(state.id) : null;
+  const verificationInspection = latestVerification
+    ? access.discInspections.list({ ids: [latestVerification.discInspectionId] })[0]
+    : undefined;
+  const archiveView = withAuthoritativeDvdArchiveIntegrity(archive, checkpoint);
+
+  return {
+    id: archive.id,
+    detectedDiscId: archive.detectedDiscId,
+    label: disc?.volumeLabel ?? null,
+    savedAt: archive.archivedAt.toISOString(),
+    observedAt: options.observedAt.toISOString(),
+    integrity: checkpointAvailability === "unavailable" ? "unknown" as const : archiveView.integrity,
+    checkpointAvailability,
+    initialJob: job ? describeArchiveAttempt(job, options.observedAt) : null,
+    checkpoint: checkpoint ? {
+      revision: checkpoint.currentManifestRevision,
+      manifestId: checkpoint.currentManifestId,
+      manifestDigest: checkpoint.currentManifestDigest,
+      sourceArchiveJobId: checkpoint.sourceArchiveJobId,
+      unresolvedSectorCount: checkpoint.unrecoveredSourceRanges.reduce((total, range) => total + range.sectorCount, 0),
+    } : null,
+    recovery: state ? {
+      id: state.id,
+      attemptId: state.attemptId,
+      attemptOrdinal: state.attemptOrdinal,
+      status: state.status,
+      recoveryStatus: state.recoveryStatus,
+      pauseReason: state.pauseReason,
+      faultCode: state.faultCode,
+      speedRequestResult: state.speedRequestResult,
+      sourceContinuityRisk: checkpoint && recovery
+        ? access.catalog.hasDvdSourceContinuityRisk(recovery, checkpoint.currentManifestRevision)
+        : null,
+      reconciliation: state.reconciliation && {
+        id: state.reconciliation.id,
+        status: state.reconciliation.status,
+        phase: state.reconciliation.phase,
+        outcome: state.reconciliation.outcome,
+        failureCode: state.reconciliation.failureCode,
+      },
+      verification: latestVerification && {
+        id: latestVerification.id,
+        status: latestVerification.status,
+        outcome: latestVerification.outcome,
+        discInspectionId: latestVerification.discInspectionId,
+        checkpointRevision: latestVerification.checkpointRevision,
+        current: latestVerification.archiveRecoveryAttemptId === state.attemptId &&
+          dvdDiscVerificationCheckpointIsCurrent(latestVerification, checkpoint && {
+            revision: checkpoint.currentManifestRevision, digest: checkpoint.currentManifestDigest,
+          }) && dvdDiscVerificationInsertionIsCurrent(latestVerification, verificationInspection),
+      },
+      availableActions: state.availableActions.map((action) => ({
+        ...action,
+        target: { kind: "archive-recoveries" as const, id: state.id, originalDiscArchiveId: archive.id },
+      })),
+    } : null,
+    collectionAvailability: {
+      sourceRanges: checkpoint ? "available" as const : "unavailable" as const,
+      recoveryHistory: recovery ? "available" as const : "unavailable" as const,
+    },
+  };
+}
+
+export type ArchiveRequestSummary = ReturnType<typeof summarizeArchiveRequest>;
+export type OriginalArchiveSummary = ReturnType<typeof summarizeOriginalArchive>;
+
 function readDetail(
   access: ConsistentReadAccess,
   kind: Exclude<OperationKind, "activity">,
@@ -882,6 +982,7 @@ function readDetail(
     case "archive-requests": {
       const request = access.archiveRequests.find(id as ArchiveRequestId);
       if (!request) return null;
+      if (options.view === "summary") return summarizeArchiveRequest(access, request, options.observedAt);
       return {
         ...request,
         waiting: describeArchiveRequestWaitingStatus(
@@ -899,6 +1000,14 @@ function readDetail(
     case "archive-jobs": {
       const job = access.archiveJobs.find(id as ArchiveJobId);
       if (!job) return null;
+      if (options.view === "summary") {
+        return {
+          ...describeArchiveAttempt(job, options.observedAt),
+          target: job.originalDiscArchiveId === null
+            ? { kind: "archive-requests" as const, id: job.archiveRequestId }
+            : { kind: "original-disc-archives" as const, id: job.originalDiscArchiveId },
+        };
+      }
       const request = access.archiveRequests.find(job.archiveRequestId);
       const archives = job.originalDiscArchiveId === null
         ? []
@@ -931,6 +1040,7 @@ function readDetail(
     case "original-disc-archives": {
       const archive = access.catalog.listOriginalDiscArchives({ ids: [id as OriginalDiscArchiveId] })[0];
       if (!archive) return null;
+      if (options.view === "summary") return summarizeOriginalArchive(access, archive, options);
       const previousArchive = archive.rearchiveSourceArchiveId === null
         ? null
         : access.catalog.listOriginalDiscArchives({
@@ -1252,7 +1362,7 @@ function inspectOperationsAt(
     (options.offset !== undefined &&
       (kind !== "encode-jobs" || options.id === undefined)) ||
     (kind === "activity" && options.id !== undefined) ||
-    (options.view !== undefined && (options.view !== "summary" || kind !== "disc-inspections" ||
+    (options.view !== undefined && (options.view !== "summary" || !supportsOperationSummary(kind) ||
       options.id === undefined || options.limit !== undefined))) {
     throw new RangeError("Invalid operation query.");
   }

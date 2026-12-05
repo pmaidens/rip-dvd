@@ -35,6 +35,7 @@ import {
   watchDashboardActivity,
   type DashboardStreamStatus,
 } from "../lib/dashboard-activity";
+import { archiveDetailHref, type ArchiveDetailKind, type ArchiveDetailOrigin } from "../lib/disc-inspection-navigation";
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { displayTerm } from "../lib/display-term";
 import { countLabel, formatDuration } from "../lib/display-value";
@@ -939,11 +940,13 @@ function ArchiveRequestItem({
   onCancel,
   onRetry,
   busy,
+  showDetailsLink = false,
 }: {
   request: DashboardArchiveRequest;
   onCancel(id: string): void;
   onRetry(id: string): void;
   busy: boolean;
+  showDetailsLink?: boolean;
 }) {
   const detail = {
     pending: "Waiting for this disc to be inserted and inspected",
@@ -966,6 +969,7 @@ function ArchiveRequestItem({
         </div>
         <StatusBadge value={request.status} />
       </div>
+      {showDetailsLink && <DurableArchiveLink kind="archive-requests" id={request.id} origin="discs">View Archive Request</DurableArchiveLink>}
       {request.status === "pending" ||
       request.status === "running" ||
       request.status === "needs_attention" ? (
@@ -1234,6 +1238,7 @@ function DetectedDiscItem({
       {disc.archiveRequest ? (
         <ArchiveRequestItem
           request={disc.archiveRequest}
+          showDetailsLink
           onCancel={onCancelArchiveRequest}
           onRetry={onRetryArchiveRequest}
           busy={busyWorkflowId === disc.archiveRequest.id}
@@ -1278,6 +1283,22 @@ function attentionState(
     : state;
 }
 
+const recordFocusKey = "archiveDetailFocus";
+
+function DurableArchiveLink({ kind, id, origin, attemptId, children }: {
+  kind: ArchiveDetailKind;
+  id: string;
+  origin: ArchiveDetailOrigin;
+  attemptId?: string;
+  children: React.ReactNode;
+}) {
+  const focus = `${kind}:${id}${attemptId ? `:${attemptId}` : ""}`;
+  return <Link href={archiveDetailHref(kind, id, { attemptId, focus, origin })}
+    data-archive-detail-focus={focus} onNavigate={() => {
+      window.history.replaceState({ ...window.history.state, [recordFocusKey]: focus }, "");
+    }}>{children}</Link>;
+}
+
 function AttentionCard({
   eyebrow,
   title,
@@ -1285,6 +1306,7 @@ function AttentionCard({
   href,
   linkLabel,
   state,
+  recordKind,
 }: {
   eyebrow: string;
   title: string;
@@ -1292,6 +1314,7 @@ function AttentionCard({
   href: string;
   linkLabel: string;
   state: AttentionState;
+  recordKind?: ArchiveDetailKind;
 }) {
   const hasAttention = state.status === "loaded" && state.count > 0;
   return (
@@ -1329,7 +1352,9 @@ function AttentionCard({
       ) : (
         <ul className="attention-items">
           {state.items.map((item) => (
-            <li key={item.id}>{item.label}</li>
+            <li key={item.id}>{recordKind
+              ? <DurableArchiveLink kind={recordKind} id={item.id} origin="overview">{item.label}</DurableArchiveLink>
+              : item.label}</li>
           ))}
           {state.count > state.items.length ? (
             <li>+{state.count - state.items.length} more</li>
@@ -1379,6 +1404,7 @@ export function ActionOverview({ state }: { state: ActionOverviewLoadState }) {
           href="/discs"
           linkLabel="Open archive requests"
           state={archiveRequests}
+          recordKind="archive-requests"
         />
         <AttentionCard
           eyebrow="Media queue"
@@ -1395,6 +1421,7 @@ export function ActionOverview({ state }: { state: ActionOverviewLoadState }) {
           href="/catalog"
           linkLabel="Open catalog review"
           state={catalogReview}
+          recordKind="original-disc-archives"
         />
         <AttentionCard
           eyebrow="Recorded files"
@@ -1674,6 +1701,8 @@ export function DashboardView({
                           {displayTerm(attempt.status)}
                         </span>
                         <ArchiveJobTimingDisplay timing={attempt.timing} />
+                        {investigation && <DurableArchiveLink kind="archive-requests" id={attempt.archiveRequestId}
+                          attemptId={attempt.id} origin="discs">Open report for attempt {attempt.attemptOrdinal}</DurableArchiveLink>}
                         {investigation ? (
                           <button
                             type="button"
@@ -1694,6 +1723,12 @@ export function DashboardView({
                 </ol>
               </details>
             ) : null}
+            <div className="operation-actions">
+              {group.latest.originalDiscArchiveId
+                ? <DurableArchiveLink kind="original-disc-archives" id={group.latest.originalDiscArchiveId} origin="discs">View Original Disc Archive</DurableArchiveLink>
+                : group.latest.investigation && <DurableArchiveLink kind="archive-requests" id={group.archiveRequestId}
+                    attemptId={group.latest.id} origin="discs">Open Archive Job report</DurableArchiveLink>}
+            </div>
           </div>
         )}
       />
@@ -2794,6 +2829,37 @@ export function OperationsDashboard({
         ? "loaded"
         : actionOverview.status
       : connectionStatus;
+  const main = React.useRef<HTMLElement>(null);
+  const restoredArchiveFocus = React.useRef<string | null>(null);
+  useEffect(() => {
+    if (pageConnectionStatus === "loading" || (page !== "overview" && page !== "discs")) return;
+
+    function restoreFocus(historyRestored = false) {
+      const url = new URL(window.location.href);
+      const requestedFocus = url.searchParams.get("focus");
+      const focus = requestedFocus ?? window.history.state?.[recordFocusKey];
+      if (typeof focus !== "string" || (!historyRestored && !requestedFocus && restoredArchiveFocus.current === focus)) return;
+      const target = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-archive-detail-focus]") ?? [])
+        .find((element) => element.dataset.archiveDetailFocus === focus);
+      const collapsedHistory = target?.closest("details");
+      if (collapsedHistory) collapsedHistory.open = true;
+      (target ?? main.current?.querySelector("h1"))?.focus();
+      restoredArchiveFocus.current = focus;
+      if (requestedFocus) {
+        url.searchParams.delete("focus");
+        window.history.replaceState({ ...window.history.state, [recordFocusKey]: focus }, "", url);
+      }
+    }
+
+    function restoreCachedPage(event: PageTransitionEvent) {
+      if (event.persisted) restoreFocus(true);
+    }
+
+    restoreFocus();
+    window.addEventListener("pageshow", restoreCachedPage);
+    return () => window.removeEventListener("pageshow", restoreCachedPage);
+  }, [page, pageConnectionStatus]);
+
   const copy = pageCopy[page];
   const encodeJobCounts = countEncodeJobsByFilter(state.encodeJobs);
 
@@ -2857,11 +2923,11 @@ export function OperationsDashboard({
   };
 
   return (
-    <main className="dashboard-shell">
+    <main className="dashboard-shell" ref={main}>
       <header className="dashboard-header">
         <div>
           <p className="kicker">{copy.kicker}</p>
-          <h1>{copy.title}</h1>
+          <h1 tabIndex={-1}>{copy.title}</h1>
           <p className="dashboard-summary">{copy.summary}</p>
         </div>
         <div className="dashboard-controls">

@@ -2558,6 +2558,13 @@ export interface ArchiveJobAccess {
   find(id: ArchiveJobId): ArchiveJob | null;
   listForInspection(id: DiscInspectionId): ArchiveJob[];
   listForArchive(id: OriginalDiscArchiveId): ArchiveJob[];
+  findFirstCompletedForArchive(id: OriginalDiscArchiveId): ArchiveJob | null;
+  pageForRequest(id: ArchiveRequestId, options: {
+    after: number;
+    through: number;
+    order: "oldest" | "newest";
+    limit: number;
+  }): ArchiveJob[];
   startForInspection(
     inspectionId: DiscInspectionId,
     workerId: string,
@@ -2736,6 +2743,7 @@ export interface EncodeJobAccess {
   listDvdTitleDamageAcceptanceWithdrawalWork(options: {
     discSelectionIds: readonly DiscSelectionId[];
   }): EncodeJob[];
+  listActiveWorkForArchive(id: OriginalDiscArchiveId): Pick<EncodeJob, "id" | "status" | "createdAt">[];
   listActiveForOriginalDiscArchives(options: {
     originalDiscArchiveIds: readonly OriginalDiscArchiveId[];
     limit: number;
@@ -3152,6 +3160,7 @@ export interface ConsistentReadAccess {
   readonly archiveJobs: Pick<
     ArchiveJobAccess,
     "find" | "list" | "listForInspection" | "listForArchive" | "listLatestForRequests"
+    | "findFirstCompletedForArchive" | "pageForRequest"
   >;
   readonly encodeJobs: Pick<
     EncodeJobAccess,
@@ -3163,6 +3172,7 @@ export interface ConsistentReadAccess {
     | "listForOriginalDiscArchive"
     | "listActiveForDiscSelections"
     | "listDvdTitleDamageAcceptanceWithdrawalWork"
+    | "listActiveWorkForArchive"
     | "listActiveForOriginalDiscArchives"
     | "hasReservedOutputPathConflict"
     | "hasReservedOutputPath"

@@ -5,9 +5,10 @@ import { readStructuredObject, StructuredInputError } from "./structured-input.j
 import {
   CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
-  DiscInspectionEvidenceError,
-  readDiscInspectionHistory,
-  readDiscInspectionReport,
+  DiscIntakeEvidenceError,
+  readDiscIntakeHistory,
+  supportsOperationSummary,
+  readDiscIntakeReport,
   DvdDiscVerificationUnavailableError,
   DvdRecoveryResumeUnavailableError,
   InvalidCatalogTitleDamageInputError,
@@ -177,10 +178,10 @@ const commandDefinitions = [
   },
   {
     name: "disc-intake",
-    description: "Observe all registered Optical Drives or read bounded Disc Inspection evidence and attempt reports.",
-    usage: "rip-dvd disc-intake overview | history disc-inspections <id> [--collection attempts|titles|chapters|audio|subtitles] [--title <number>] [--limit 1..100] [--cursor <cursor>] | report disc-inspections <id> <attempt-id>",
+    description: "Observe all registered Optical Drives or read bounded Disc Inspection and Archive Request history and parent-scoped reports.",
+    usage: "rip-dvd disc-intake overview | history <disc-inspections|archive-requests|original-disc-archives> <id> [--collection <name>] [--title <number>] [--limit 1..100] [--cursor <cursor>] | report <disc-inspections|archive-requests|original-disc-archives> <id> <attempt-id>",
     inputs: {
-      arguments: ["overview|history|report", "kind and inspection ID for history and report", "attempt ID for report"],
+      arguments: ["overview|history|report", "parent kind and ID for history and report", "attempt ID for report"],
       options: ["--collection", "--title (required for chapters, audio and subtitles)", "--limit (default 20)", "--cursor"],
     },
     example: "rip-dvd disc-intake overview",
@@ -462,7 +463,7 @@ const commandDefinitions = [
       options: [
         "--limit 1..100 (lists and Encode Job output history; default 50)",
         "--offset 0.. (Encode Job output history only)",
-        "--view summary (one Disc Inspection only)",
+        "--view summary (one Disc Inspection, Archive Request, Archive Job, or Original Disc Archive)",
       ],
     },
     example: "rip-dvd inspect disc-inspections synthetic-id",
@@ -1722,20 +1723,20 @@ async function runDiscIntake(args: readonly string[], io: CommandIO) {
     }
     if (action === "history") {
       const options = parseNamedOptions(
-        tail, ["--collection", "--title", "--limit", "--cursor"], "Invalid Disc Inspection history options.",
+        tail, ["--collection", "--title", "--limit", "--cursor"], "Invalid Disc intake history options.",
       );
-      return withAccess(io.openAccess, (access) => readDiscInspectionHistory(access, {
+      return withAccess(io.openAccess, (access) => readDiscIntakeHistory(access, {
         kind, id, collection: options.get("--collection"), title: options.get("--title"),
         limit: options.get("--limit"), cursor: options.get("--cursor"),
       }));
     }
     if (action === "report" && tail.length === 1) {
-      return withAccess(io.openAccess, (access) => readDiscInspectionReport(access, { kind, id, attemptId: tail[0] }));
+      return withAccess(io.openAccess, (access) => readDiscIntakeReport(access, { kind, id, attemptId: tail[0] }));
     }
     throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-intake overview, history or report.", 2);
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
-    if (error instanceof DiscInspectionEvidenceError) throw new CommandFailure(error.code, error.message, 2);
+    if (error instanceof DiscIntakeEvidenceError) throw new CommandFailure(error.code, error.message, 2);
     throw new CommandFailure("DISC_INTAKE_UNAVAILABLE", "Disc intake read is temporarily unavailable.", 1);
   }
 }
@@ -1852,7 +1853,7 @@ async function inspectCommand(rest: readonly string[], io: CommandIO) {
     (offset !== undefined && (kind !== "encode-jobs" ||
       positional.length !== 2 || !Number.isSafeInteger(offset))) ||
     (kind === "activity" && positional.length === 2) ||
-    (viewIndex !== -1 && (view !== "summary" || kind !== "disc-inspections" || id === undefined)) ||
+    (viewIndex !== -1 && (view !== "summary" || !supportsOperationSummary(kind) || id === undefined)) ||
     (positional.length === 2 && (id === undefined || id.length === 0 ||
       id.length > 256 || id.startsWith("--")))) {
     throw new CommandFailure("INVALID_ARGUMENTS", "Invalid inspect arguments.", 2);

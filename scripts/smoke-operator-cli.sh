@@ -84,6 +84,14 @@ timing_request="$(printf '%s\n' "$timing_result" | node -e '
 ')"
 request_result="$(invoke inspect archive-requests "$timing_request")"
 printf '%s\n' "$request_result" | assert_json_fields 'item.origin=manual'
+invoke inspect archive-requests "$timing_request" --view summary | assert_json_fields \
+  "item.id=$timing_request" "item.currentAttemptId=$timing_job"
+invoke inspect archive-jobs "$timing_job" --view summary | assert_json_fields \
+  'item.target.kind=archive-requests' "item.target.id=$timing_request"
+invoke disc-intake history archive-requests "$timing_request" | assert_json_fields \
+  "parentId=$timing_request" "items.0.id=$timing_job"
+invoke disc-intake report archive-requests "$timing_request" "$timing_job" | assert_json_fields \
+  "parentId=$timing_request" "attempt.id=$timing_job" 'availability=available'
 
 notification_status="$(invoke notifications status)"
 printf '%s\n' "$notification_status" | assert_json_fields \

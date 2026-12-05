@@ -15729,6 +15729,8 @@ export function createDataAccessInternal(
           list: (statuses, options) => access.archiveJobs.list(statuses, options),
           listForInspection: (id) => access.archiveJobs.listForInspection(id),
           listForArchive: (id) => access.archiveJobs.listForArchive(id),
+          findFirstCompletedForArchive: (id) => access.archiveJobs.findFirstCompletedForArchive(id),
+          pageForRequest: (id, options) => access.archiveJobs.pageForRequest(id, options),
           listLatestForRequests: (archiveRequestIds) =>
             access.archiveJobs.listLatestForRequests(archiveRequestIds),
         },
@@ -15746,6 +15748,7 @@ export function createDataAccessInternal(
           listDvdTitleDamageAcceptanceWithdrawalWork: (options) =>
             access.encodeJobs
               .listDvdTitleDamageAcceptanceWithdrawalWork(options),
+          listActiveWorkForArchive: (id) => access.encodeJobs.listActiveWorkForArchive(id),
           listActiveForOriginalDiscArchives: (options) =>
             access.encodeJobs.listActiveForOriginalDiscArchives(options),
           hasReservedOutputPathConflict: (job) =>
@@ -23050,6 +23053,24 @@ export function createDataAccessInternal(
             .orderBy(asc(archiveJobs.createdAt), asc(archiveJobs.id))
             .all();
         },
+        findFirstCompletedForArchive(id) {
+          return database.select().from(archiveJobs)
+            .where(and(eq(archiveJobs.originalDiscArchiveId, id), eq(archiveJobs.status, "completed")))
+            .orderBy(asc(archiveJobs.createdAt), asc(archiveJobs.id))
+            .limit(1)
+            .get() ?? null;
+        },
+        pageForRequest(id, { after, through, order, limit }) {
+          return database.select().from(archiveJobs)
+            .where(and(
+              eq(archiveJobs.archiveRequestId, id),
+              gt(archiveJobs.attemptOrdinal, after),
+              lte(archiveJobs.attemptOrdinal, through),
+            ))
+            .orderBy((order === "oldest" ? asc : desc)(archiveJobs.attemptOrdinal))
+            .limit(limit)
+            .all();
+        },
       startForInspection(inspectionId, workerIdInput) {
         const timestamp = now();
         const workerId = requireNonEmpty(workerIdInput, "workerId");
@@ -23995,6 +24016,9 @@ export function createDataAccessInternal(
           options.discSelectionIds,
           ["queued", "running"],
         );
+      },
+      listActiveWorkForArchive(id) {
+        return listActiveEncodeWorkForArchive(database, id);
       },
       listActiveForOriginalDiscArchives(options) {
         const originalDiscArchiveIds = [
