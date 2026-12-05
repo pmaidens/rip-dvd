@@ -1,3 +1,4 @@
+import { describeDvdRecoveryHandoff, dvdRecoveryFinishAction, dvdRecoveryFinished, DVD_RECOVERY_FINISHED_REASON } from "./dvd-recovery-handoff.js";
 import {
   activeEncodeWorkIdentities,
   archiveBoundaryEvidenceFromRecord,
@@ -42,7 +43,7 @@ export interface ArchiveArtifactReason {
 }
 
 export interface ArchiveArtifactAction {
-  name: "stop" | "resume" | "verify-disc" | "confirm-disc" | "reconcile";
+  name: "finish" | "stop" | "resume" | "verify-disc" | "confirm-disc" | "reconcile";
   available: boolean;
   blockingReasons: readonly ArchiveArtifactReason[];
   requiredInputs: readonly string[];
@@ -122,6 +123,7 @@ export interface ArchiveArtifact {
       expiryReason: string | null;
     } | null;
   };
+  publication?: ReturnType<typeof describeDvdRecoveryHandoff>;
   actions: readonly ArchiveArtifactAction[];
 }
 
@@ -235,6 +237,7 @@ export function describeArchiveArtifact(
     ? null
     : access.archiveRequests.find(archiveJob.archiveRequestId);
   const recovery = access.catalog.findArchiveRecovery(archive.id);
+  const handoff = access.dvdRecoveryHandoffs?.find(archive.id) ?? null;
   const recoveryState = presentedRecoveryState(recovery);
   const rangeEvidence = recovery === null || checkpoint === null
     ? null
@@ -264,8 +267,8 @@ export function describeArchiveArtifact(
     ? null
     : (options.archiveImageOwnership ?? defaultArchiveImageOwnership).inspect({
         archiveId: archive.id,
-        imagePath: archive.archivePath,
-        originalsLibraryPath: options.originalsLibraryPath,
+        imagePath: handoff?.bindingDigest != null ? null : archive.archivePath,
+        originalsLibraryPath: handoff?.scratchPath ?? options.originalsLibraryPath,
       }));
   const boundaryReason = archiveBoundaryEvidenceFromRecord(archive) === null
     ? {
@@ -343,9 +346,9 @@ export function describeArchiveArtifact(
     code: "CONSISTENCY_FAULT",
     message: "Archive Recovery state is unavailable.",
   };
-  const reconciliationBlockingReasons = recovery === null
-    ? []
-    : dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation);
+  const reconciliationBlockingReasons = dvdRecoveryFinished(handoff) || (handoff !== null && recovery?.status === "completed")
+    ? [DVD_RECOVERY_FINISHED_REASON]
+    : recovery === null ? [] : dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation);
   const actions: ArchiveArtifactAction[] = recovery === null
     ? [
         unavailableRecoveryAction("stop", recoveryUnavailable, [
@@ -384,7 +387,8 @@ export function describeArchiveArtifact(
           recovery,
           checkpoint,
           reconciliation,
-          ownershipReasons: ownership?.stableRead.blockingReasons ?? [],
+          ownershipReasons: dvdRecoveryFinished(handoff)
+            ? [DVD_RECOVERY_FINISHED_REASON] : ownership?.stableRead.blockingReasons ?? [],
           storageReason: storage.blockingReasons[0] ?? null,
           encodeJobs,
         })),
@@ -397,8 +401,14 @@ export function describeArchiveArtifact(
         },
       ];
 
+  if (handoff !== null) {
+    actions.push(dvdRecoveryFinishAction(handoff, recovery, checkpoint,
+      reconciliation === null || reconciliation.status === "completed"));
+  }
+
   return {
     schemaVersion: 1,
+    ...(handoff === null ? {} : { publication: describeDvdRecoveryHandoff(handoff, recovery) }),
     evidenceFormat: "dvd-recovery-evidence-v1",
     originalDiscArchiveId: archive.id,
     initialPreservation: {
@@ -478,6 +488,7 @@ function mergeAction(
 const ARCHIVE_ARTIFACT_ACTION_ORDER: readonly ArchiveArtifactAction["name"][] = [
   "stop",
   "resume",
+  "finish",
   "verify-disc",
   "confirm-disc",
   "reconcile",

@@ -86,11 +86,11 @@ async function step(controls: PublicationControls, name: DvdInitialPublicationSt
   await controls.fault?.(`after:${name}`);
   await authorize(controls);
 }
-async function syncDirectory(path: string) {
+export async function syncDirectory(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try { await file.sync(); } finally { await file.close(); }
 }
-async function ensureDirectory(path: string) {
+export async function ensureDirectory(path: string) {
   try { await mkdir(path, { mode: 0o700 }); } catch (error) {
     if (!hasCode(error, "EEXIST")) throw error;
   }
@@ -141,9 +141,9 @@ export async function resolveDvdInitialArchivePublicationImagePaths(
     ),
   };
 }
-async function readRecord(path: string, code: DvdInitialPublicationFaultCode): Promise<unknown | undefined> {
+export async function readRecord(path: string, code: DvdInitialPublicationFaultCode): Promise<unknown | undefined> {
   let file;
-  try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error) {
+  try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
     if (hasCode(error, "ENOENT")) return undefined;
     throw new DvdInitialPublicationFault(code, { cause: error });
   }
@@ -159,7 +159,8 @@ async function readRecord(path: string, code: DvdInitialPublicationFaultCode): P
   } catch (error) { throw new DvdInitialPublicationFault(code, { cause: error }); }
   finally { await file.close(); }
 }
-async function installRecord(path: string, value: unknown, code: DvdInitialPublicationFaultCode) {
+export async function installRecord(path: string, value: unknown, code: DvdInitialPublicationFaultCode,
+  temporaryPrefix = ".publication-") {
   const bytes = canonicalPublicationJson(value);
   const existing = await readRecord(path, code);
   if (existing !== undefined) {
@@ -169,10 +170,10 @@ async function installRecord(path: string, value: unknown, code: DvdInitialPubli
     await syncDirectory(dirname(path));
     return;
   }
-  const temporary = join(dirname(path), `.publication-${randomUUID()}.tmp`);
+  const temporary = join(dirname(path), `${temporaryPrefix}${randomUUID()}.tmp`);
   const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
   try {
+    try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
     try { await link(temporary, path); } catch (error) {
       if (!hasCode(error, "EEXIST")) throw error;
       if (canonicalPublicationJson(await readRecord(path, code)) !== bytes) throw new DvdInitialPublicationFault(code);

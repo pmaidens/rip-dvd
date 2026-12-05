@@ -252,6 +252,7 @@ function unsupportedResult(
 }
 
 function requireSafeRoot(path: string): string {
+  if (!isAbsolute(path)) throw new Error("DVD recovery storage path is invalid");
   const resolved = resolve(path);
   if (!isAbsolute(resolved) || Buffer.byteLength(resolved) > 4_096) {
     throw new Error("Originals Library path is invalid");

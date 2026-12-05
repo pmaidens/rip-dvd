@@ -15,6 +15,7 @@ import {
   type DvdCopyRunner,
   withCancelledDvdArchiveInactive,
 } from "./dvd-archiver.js";
+import { DvdScratchFault } from "./dvd-recovery-scratch.js";
 import type { DvdSalvageValidator } from "./dvd-salvage-validator.js";
 import type { DvdCompletenessProver } from "./dvd-completeness-prover.js";
 import type { DvdGeometryValidator } from "./dvd-geometry-validator.js";
@@ -47,6 +48,7 @@ export interface PollArchiveWorkerOptions {
   geometryValidator?: DvdGeometryValidator;
   endpointProver?: DvdEndpointProver;
   hardware: OpticalDriveHardware;
+  dvdRecoveryScratchPath?: string;
   log(message: string): void;
   originalsLibraryPath?: string;
   rescueWorkspaceLock?: DvdRescueWorkspaceLock;
@@ -153,6 +155,7 @@ async function pollArchiveWorkerWithDriveAdmission(
     endpointProver,
     hardware,
     log,
+    dvdRecoveryScratchPath,
     originalsLibraryPath,
     rescueWorkspaceLock = defaultDvdRescueWorkspaceLock,
     salvageValidator,
@@ -192,6 +195,7 @@ async function pollArchiveWorkerWithDriveAdmission(
       () => access.archiveJobs.listExpiredCancellations(),
     );
     for (const claim of expiredCancellations) {
+      if (dvdRecoveryScratchPath !== undefined && claim.evidenceFormat !== null) continue;
       try {
         const disc = access.catalog.listDetectedDiscs(undefined, {
           ids: [claim.detectedDiscId],
@@ -316,9 +320,8 @@ async function pollArchiveWorkerWithDriveAdmission(
       const detectedDiscId = completed.inspection.detectedDiscId;
       if (
         detectedDiscId === null ||
-        !access.archiveRequests.hasPendingRequestForDetectedDiscFingerprint(
-          detectedDiscId,
-        )
+        (dvdRecoveryScratchPath === undefined &&
+          !access.archiveRequests.hasPendingRequestForDetectedDiscFingerprint(detectedDiscId))
       ) {
         return;
       }
@@ -328,6 +331,7 @@ async function pollArchiveWorkerWithDriveAdmission(
         completenessProver,
         configuredCanonicalPath,
         copyRunner,
+        dvdRecoveryScratchPath,
         geometryValidator,
         endpointProver,
         hardware,
@@ -341,6 +345,10 @@ async function pollArchiveWorkerWithDriveAdmission(
     } catch (error) {
       if (signal.aborted) {
         throw error;
+      }
+      if (error instanceof DvdScratchFault) {
+        log(`DVD archive admission blocked: ${error.message}`);
+        return;
       }
       const message = error instanceof Error ? error.message : String(error);
       log(`DVD scan failed for ${drive.devicePath}: ${message}`);

@@ -689,6 +689,18 @@ export const archiveAuditFindings = sqliteTable(
   ],
 );
 
+export const dvdRecoveryHandoffs = sqliteTable("dvd_recovery_handoffs", {
+  originalDiscArchiveId: text("original_disc_archive_id").$type<OriginalDiscArchiveId>()
+    .primaryKey().notNull().references(() => originalDiscArchives.id, { onDelete: "restrict" }),
+  scratchPath: text("scratch_path").notNull(),
+  finishKey: text("finish_key").unique(),
+  finishAttemptId: text("finish_attempt_id"),
+  finishCheckpointDigest: text("finish_checkpoint_digest"),
+  bindingDigest: text("binding_digest"),
+  cleanupComplete: integer("cleanup_complete", { mode: "boolean" }).notNull().default(false),
+  failureCode: text("failure_code"),
+}, (table) => [check("dvd_recovery_handoffs_id_not_null", sql`${table.originalDiscArchiveId} is not null`)]);
+
 export const originalDiscArchives = sqliteTable(
   "original_disc_archives",
   {

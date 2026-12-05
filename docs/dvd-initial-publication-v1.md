@@ -13,6 +13,11 @@ keep it through the database save and cleanup. No legacy
 rescue helper may keep write access after this ownership transfer. The module
 does no optical reads, recovery reads, whole-image hashing, or metadata recheck.
 
+When the dedicated recovery scratch is configured for marked work, this
+operation saves the working ISO and initial evidence on scratch. The
+[DVD recovery handoff](dvd-recovery-handoff-v1.md) publishes the settled ISO to
+the final Originals Library and records its destination identity.
+
 ## Files and identities
 
 The publication uses `<archive-id>.iso` in the Originals Library and an

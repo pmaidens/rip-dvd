@@ -5,6 +5,7 @@ import {
   defaultArchiveImageOwnership,
   type ArchiveImageOwnership,
 } from "@rip-dvd/worker-runtime";
+import { dvdScratchInitialImagePath } from "./dvd-recovery-scratch.js";
 import { runDvdInitialArchiveBoundaryForArchiveJob, type ProvenDvdInitialArchiveBoundary } from "./dvd-initial-boundary.js";
 import {
   runDvdStructuralCheck,
@@ -19,6 +20,7 @@ import {
 } from "./dvd-initial-publication.js";
 
 type SaveOptions = {
+  recoveryScratchPath?: string;
   access: DataAccess;
   claim: RunningArchiveJob;
   originalsLibraryPath: string;
@@ -85,13 +87,15 @@ async function commitSave(options: SaveOptions, publication: Awaited<ReturnType<
   options.signal?.throwIfAborted();
   options.assertArchiveOwnership?.();
   const completed = options.access.archiveJobs.publishDvdInitial(options.claim, {
-    archivePath: publication.archivePath, boundaryEvidence: publication.manifest.boundaryEvidence,
+    archivePath: publication.archivePath, recoveryScratchPath: options.recoveryScratchPath, boundaryEvidence: publication.manifest.boundaryEvidence,
     manifest: publication.manifest,
   });
   await options.fault?.("after:database");
-  await options.fault?.("before:cleanup");
-  await publication.finalizePublication();
-  await options.fault?.("after:cleanup");
+  if (options.recoveryScratchPath === undefined) {
+    await options.fault?.("before:cleanup");
+    await publication.finalizePublication();
+    await options.fault?.("after:cleanup");
+  }
   return completed;
 }
 
@@ -104,6 +108,10 @@ async function withOwnedClaim<T>(
   initializeOwnership = false,
 ): Promise<T> {
   const identity = publicationOptions(options);
+  if (options.recoveryScratchPath !== undefined &&
+      imagePath !== dvdScratchInitialImagePath(options.recoveryScratchPath, options.claim.id)) {
+    throw new DvdInitialSaveFault("DVD_INITIAL_SAVE_CONSISTENCY_FAULT");
+  }
   const signal = options.signal ?? new AbortController().signal;
   try {
     const ownership = options.archiveImageOwnership ??
@@ -141,7 +149,19 @@ async function withOwnedClaim<T>(
           } catch (error) { controller.abort(error); }
         }, Math.floor(ARCHIVE_JOB_LEASE_DURATION_MS / 3));
         heartbeat.unref();
-        try { return await task(owned); } finally { clearInterval(heartbeat); }
+        const cancellationPoll = setInterval(() => {
+          try {
+            if (options.access.archiveJobs.find(claim.id)?.status === "completed") return;
+            if (options.access.archiveJobs.isCancellationRequested(claim)) {
+              controller.abort(new Error("Archive Request cancellation requested"));
+            }
+          } catch (error) { controller.abort(error); }
+        }, 1_000);
+        cancellationPoll.unref();
+        try { return await task(owned); } finally {
+          clearInterval(heartbeat);
+          clearInterval(cancellationPoll);
+        }
       };
       const current = options.access.archiveJobs.find(options.claim.id);
       if (current?.status === "completed") return run(options.claim);
@@ -153,6 +173,7 @@ async function withOwnedClaim<T>(
       const writer = options.writer;
       if (!writer) throw new DvdInitialSaveFault("DVD_INITIAL_SAVE_OWNERSHIP_LOST");
       let result: { value: T } | undefined;
+      let reclaimed: RunningArchiveJob | undefined;
       let taskFailed = false;
       try {
         await writer.runner.withDeviceInactive(writer.devicePath, async () => {
@@ -168,13 +189,15 @@ async function withOwnedClaim<T>(
             const claim = options.access.archiveJobs.reclaimDvdInitialSave(
               options.claim, options.workerId ?? options.claim.claimedBy ?? "dvd-initial-save",
             );
-            result = { value: await run(claim) };
+            if (initializeOwnership) reclaimed = claim;
+            else result = { value: await run(claim) };
           } catch (error) { taskFailed = true; throw error; }
         });
       } catch (cause) {
         if (taskFailed) throw cause;
         throw new DvdInitialSaveFault("DVD_INITIAL_SAVE_OWNERSHIP_LOST", { cause });
       }
+      if (reclaimed !== undefined) return run(reclaimed);
       if (!result) throw new DvdInitialSaveFault("DVD_INITIAL_SAVE_OWNERSHIP_LOST");
       return result.value;
           },
@@ -243,7 +266,11 @@ export async function reconcileDvdInitialArchiveForArchiveJob(options: SaveOptio
 /** Full initial-copy/save workflow. Lease renewal runs independently of byte
  * progress. Exclusion lasts through helper closure, save and staging cleanup. */
 export async function runDvdInitialArchiveJob(options: SaveOptions & {
-  boundary: Parameters<typeof runDvdInitialArchiveBoundaryForArchiveJob>[0];
+  boundary: Omit<Parameters<typeof runDvdInitialArchiveBoundaryForArchiveJob>[0],
+    "authorizeCopy" | "authorizeBoundaryProbe"> & {
+    authorizeCopy?(signal: AbortSignal): void | Promise<void>;
+    authorizeBoundaryProbe(signal: AbortSignal): void | Promise<void>;
+  };
   structuralChecker?: DvdStructuralChecker;
 }) {
   const signal = options.signal
@@ -264,12 +291,12 @@ export async function runDvdInitialArchiveJob(options: SaveOptions & {
         archiveOwnershipDescriptor: owned.archiveOwnershipDescriptor!,
         async authorizeCopy() {
           await identity.authorizeMutation();
-          await options.boundary.authorizeCopy?.();
+          await options.boundary.authorizeCopy?.(owned.signal!);
           await identity.authorizeMutation();
         },
         async authorizeBoundaryProbe() {
           await identity.authorizeMutation();
-          await options.boundary.authorizeBoundaryProbe();
+          await options.boundary.authorizeBoundaryProbe(owned.signal!);
           await identity.authorizeMutation();
         },
       });

@@ -15,6 +15,8 @@ import { createNodeDvdSalvageValidator } from "./dvd-salvage-validator.js";
 import { recordDvdRecoveryStoragePreflight } from "./dvd-recovery-storage-preflight.js";
 import { runDvdDiscVerificationWorker } from "./dvd-disc-verification-worker.js";
 import { runDvdRecoveryReconciliationWorker } from "./dvd-recovery-reconciliation-worker.js";
+import { runDvdRecoveryHandoffWorker } from "./dvd-recovery-handoff-worker.js";
+import { pinDvdRecoveryScratch } from "./dvd-recovery-scratch.js";
 import { runDvdRecoveryWorker } from "./dvd-recovery-worker.js";
 
 await runConfiguredAsyncWorker(
@@ -34,10 +36,19 @@ await runConfiguredAsyncWorker(
     });
     const workerExecutionId =
       `archive-worker:${process.pid}:${randomUUID()}`;
+    const dvdRecoveryScratchPath = process.env.RIP_DVD_RECOVERY_SCRATCH_PATH?.trim() || undefined;
+    const scratchMount = dvdRecoveryScratchPath === undefined
+      ? null : await pinDvdRecoveryScratch(dvdRecoveryScratchPath).catch(() => {
+        log("DVD recovery requires the configured dedicated local scratch mount.");
+        return null;
+      });
+    const preflightPath = dvdRecoveryScratchPath === undefined ? config.originalsLibraryPath : scratchMount?.root ?? "";
     const storagePreflight = recordDvdRecoveryStoragePreflight(
       access,
-      config.originalsLibraryPath,
+      preflightPath,
     );
+    const recoveryScratch = dvdRecoveryScratchPath === undefined ? undefined
+      : storagePreflight.status === "supported" ? scratchMount : null;
     log(
       storagePreflight.status === "supported"
         ? "DVD Archive Recovery storage preflight passed"
@@ -62,6 +73,7 @@ await runConfiguredAsyncWorker(
         configuredDevicePath: config.archiveDevicePath,
         completenessProver: createNodeDvdCompletenessProver(),
         copyRunner,
+        dvdRecoveryScratchPath,
         endpointProver: createNodeDvdEndpointProver({ copyRunner }),
         hardware: createLinuxOpticalDriveHardware(),
         geometryValidator: createNodeDvdGeometryValidator(),
@@ -86,6 +98,7 @@ await runConfiguredAsyncWorker(
         workerExecutionId,
       })), stopOnFailure(runDvdRecoveryReconciliationWorker({
         access,
+        recoveryScratch,
         originalsLibraryPath: config.originalsLibraryPath,
         intervalMs: config.workerPollIntervalMs,
         log,
@@ -93,13 +106,20 @@ await runConfiguredAsyncWorker(
         workerExecutionId,
       })), stopOnFailure(runDvdRecoveryWorker({
         access,
+        recoveryScratch,
         deviceInactivity: copyRunner,
         intervalMs: config.workerPollIntervalMs,
         log,
         originalsLibraryPath: config.originalsLibraryPath,
         signal: workers.signal,
         workerExecutionId,
-      })), stopOnFailure(runArchiveAuditWorker({
+      })), ...(dvdRecoveryScratchPath === undefined ? [] : [
+        stopOnFailure(runDvdRecoveryHandoffWorker({
+          access, scratchPath: dvdRecoveryScratchPath, originalsLibraryPath: config.originalsLibraryPath,
+          runner: copyRunner, workerId: workerExecutionId, intervalMs: config.workerPollIntervalMs,
+          log, signal: workers.signal,
+        })),
+      ]), stopOnFailure(runArchiveAuditWorker({
         access,
         databasePath: config.databasePath,
         originalsLibraryPath: config.originalsLibraryPath,

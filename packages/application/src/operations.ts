@@ -1,3 +1,4 @@
+import { describeDvdRecoveryHandoff, dvdRecoveryFinishAction, dvdRecoveryFinished, DVD_RECOVERY_FINISHED_REASON } from "./dvd-recovery-handoff.js";
 import {
   describeCurrentDiscInspectionAttempt,
   describeDiscInspectionCollectionAvailability,
@@ -174,8 +175,11 @@ function archiveRecoveryOperation(
 ) {
   const reconciliation = access.dvdRecoveryReconciliations
     .findLatestForRecovery(recovery.id);
-  const reconciliationBlockingReasons =
-    dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation);
+  const handoff = access.dvdRecoveryHandoffs?.find(recovery.originalDiscArchiveId) ?? null;
+  const finished = dvdRecoveryFinished(handoff);
+  const reconciliationBlockingReasons = finished || (handoff !== null && recovery.status === "completed")
+    ? [DVD_RECOVERY_FINISHED_REASON]
+    : dvdRecoveryReconciliationBlockingReasons(recovery, reconciliation);
   const reconciliationIsActive = reconciliation?.status === "queued" ||
     reconciliation?.status === "running";
   const recoveryPassIsQueued = recovery.status === "eligible" &&
@@ -204,8 +208,8 @@ function archiveRecoveryOperation(
     ? null
     : (options.archiveImageOwnership ?? defaultArchiveImageOwnership).inspect({
         archiveId: archive.id,
-        imagePath: archive.archivePath,
-        originalsLibraryPath: options.originalsLibraryPath,
+        imagePath: handoff?.bindingDigest != null ? null : archive.archivePath,
+        originalsLibraryPath: handoff?.scratchPath ?? options.originalsLibraryPath,
       });
   return {
     ...visibleArchiveRecovery(recovery),
@@ -215,6 +219,7 @@ function archiveRecoveryOperation(
       : reconciliation?.status ?? "idle",
     reconciliation: visibleDvdRecoveryReconciliation(reconciliation),
     checkpoint,
+    ...(handoff === null ? {} : { publication: describeDvdRecoveryHandoff(handoff, recovery) }),
     ...(includeProgress
       ? {
           progress: presentedRangeEvidence?.progress ?? null,
@@ -232,11 +237,16 @@ function archiveRecoveryOperation(
         ),
       },
       dvdRecoveryStopAction(recovery, encodeJobs),
+      ...(handoff === null ? [] : [dvdRecoveryFinishAction(
+        handoff, recovery, checkpoint, reconciliation === null || reconciliation.status === "completed",
+      )]),
       dvdRecoveryResumeAction({
         recovery,
         checkpoint,
         reconciliation,
-        ownershipReasons: ownership?.stableRead.blockingReasons ?? [],
+        ownershipReasons: finished
+          ? [DVD_RECOVERY_FINISHED_REASON]
+          : ownership?.stableRead.blockingReasons ?? [],
         storageReason: describeDvdRecoveryStorage(
           access.dvdRecoveryStorage.readCurrent(),
         ).blockingReasons[0] ?? null,

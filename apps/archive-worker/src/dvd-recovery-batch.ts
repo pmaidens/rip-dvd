@@ -1,3 +1,5 @@
+import { recoveryManifestTemporaryPath, recoveryPointerTemporaryPath } from "./dvd-recovery-temporary-files.js";
+import { requireDvdScratchFreeSpace } from "./dvd-recovery-scratch.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
@@ -234,7 +236,15 @@ export interface DvdRecoveryBatchOptions {
   readCheckpoint?: typeof readCommittedDvdCheckpoint;
   directorySync?(path: string): Promise<void>;
   signal?: AbortSignal;
+  assertScratch?(): void;
   fault?(point: `before:${DvdRecoveryBatchStep}` | `after:${DvdRecoveryBatchStep}`): void | Promise<void>;
+}
+
+function assertScratchStorage(options: DvdRecoveryBatchOptions, retainRecoveryWork = false) {
+  try { options.assertScratch?.(); }
+  catch (cause) {
+    throw new DvdRecoveryBatchFault("STORAGE_UNSUPPORTED", { cause, retainRecoveryWork, storageFault: true });
+  }
 }
 
 function assertRecoveryWorkClaim(options: DvdRecoveryBatchOptions): void {
@@ -442,6 +452,7 @@ async function step(
     assertRecoveryWriteAuthority(options, name !== "cleanup");
     options.signal?.throwIfAborted();
     ownership.assertOwned();
+    assertScratchStorage(options, true);
     mutationStarted = true;
     await work();
     assertRecoveryWorkClaim(options);
@@ -646,7 +657,7 @@ async function installImmutableRecord(
       });
     }
   }
-  const temporary = `${path}.${process.pid}.tmp`;
+  const temporary = recoveryManifestTemporaryPath(path);
   const descriptor = await open(
     temporary,
     constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
@@ -711,7 +722,7 @@ async function replacePointer(
   value: unknown,
   directorySync?: (path: string) => Promise<void>,
 ): Promise<void> {
-  const temporary = `${path}.${process.pid}.next`;
+  const temporary = recoveryPointerTemporaryPath(path);
   const descriptor = await open(
     temporary,
     constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
@@ -859,6 +870,7 @@ async function runOwnedBatch(
   ownership: ArchiveImageOwnershipHandle,
   paths: RecoveryPaths,
 ): Promise<{ manifest: CommittedDvdRecoveryEvidence; header: DvdArchiveEvidenceHeader }> {
+  assertScratchStorage(options);
   assertRecoveryWorkClaim(options);
   assertRecoveryWriteAuthority(options, true);
   const archive = options.access.catalog.listOriginalDiscArchives({ ids: [options.originalDiscArchiveId] })[0];
@@ -911,6 +923,15 @@ async function runOwnedBatch(
   if (!Number.isSafeInteger(options.observation.startLba) || options.observation.startLba < 0 ||
     (options.observation.outcome === "recovered" && options.observation.bytes.length !== 2_048)) {
     throw new DvdRecoveryBatchFault("CONSISTENCY_FAULT");
+  }
+  if (options.access.dvdRecoveryHandoffs.find(options.originalDiscArchiveId) !== null) {
+    try {
+      // The new manifest grows from the current one. Leave space for the
+      // range split, journal metadata and the pointer's atomic replacement.
+      await requireDvdScratchFreeSpace(paths.root, Buffer.byteLength(canonicalPublicationJson(current)) + 1024 * 1024);
+    } catch (cause) {
+      throw new DvdRecoveryBatchFault("JOURNAL_CAPACITY_INSUFFICIENT", { cause, storageFault: true });
+    }
   }
   const targetedRange = current.unrecoveredSourceRanges.find((range) =>
     options.observation.startLba >= range.startLba &&
@@ -1245,6 +1266,7 @@ export async function commitDvdRecoveryBatch(
       : recovery.work as ClaimedArchiveRecoveryWork;
     const currentOptions = { ...options, recoveryWorkClaim };
     assertRecoveryWriteAuthority(currentOptions, true);
+    assertScratchStorage(currentOptions);
     const paths = await pathsFor(currentOptions);
     const signal = currentOptions.signal ?? new AbortController().signal;
     const ownership = currentOptions.archiveImageOwnership ??

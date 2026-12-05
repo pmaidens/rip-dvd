@@ -1,11 +1,19 @@
-import type { DataAccess } from "@rip-dvd/data-access";
+import { randomUUID } from "node:crypto";
+import type { ArchiveJobId, DataAccess } from "@rip-dvd/data-access";
 import {
   ARCHIVE_JOB_LEASE_DURATION_MS,
   assertDvdRecoveryEvidenceAdmissionAvailable,
+  DvdRecoveryEvidenceAdmissionClosedError,
 } from "@rip-dvd/data-access";
 import { decodeDvdTitleMap } from "@rip-dvd/data-access/dvd-scan";
 
 import type { OpticalDriveHardware } from "./archive-worker-contracts.js";
+import { runDvdInitialArchiveJob } from "./dvd-initial-save.js";
+import type { DvdInitialCopyRunner } from "./dvd-initial-copy.js";
+import {
+  DvdScratchFault, dvdScratchInitialImageExists, dvdScratchInitialImagePath,
+  dvdScratchInitialIntentExists, pinDvdRecoveryScratch, readDvdScratchJob, reserveDvdRecoveryScratch,
+} from "./dvd-recovery-scratch.js";
 import { confirmAuthorizedDrive } from "./authorized-optical-drive.js";
 import type { CompletedDiscInspection } from "./disc-inspection-runner.js";
 import type { DvdSalvageValidator } from "./dvd-salvage-validator.js";
@@ -25,10 +33,11 @@ export interface RunArchiveJobOptions {
   completed: CompletedDiscInspection;
   configuredCanonicalPath: string;
   completenessProver?: DvdCompletenessProver;
-  copyRunner: DvdCopyRunner;
+  copyRunner: DvdCopyRunner & Partial<DvdInitialCopyRunner>;
   geometryValidator?: DvdGeometryValidator;
   endpointProver?: DvdEndpointProver;
   hardware: OpticalDriveHardware;
+  dvdRecoveryScratchPath?: string;
   log(message: string): void;
   originalsLibraryPath: string;
   rescueWorkspaceLock: DvdRescueWorkspaceLock;
@@ -43,6 +52,7 @@ export async function runArchiveJob({
   configuredCanonicalPath,
   completenessProver,
   copyRunner,
+  dvdRecoveryScratchPath,
   geometryValidator,
   endpointProver,
   hardware,
@@ -65,15 +75,95 @@ export async function runArchiveJob({
   if (disc === undefined || scanData === null) {
     throw new Error("Completed Disc Inspection has invalid catalog findings");
   }
-  const claim = access.archiveJobs.startForInspection(inspection.id, workerId);
-  if (!claim) {
+  const verifySourceWithSignal = async (sourceSignal: AbortSignal) => {
+    await confirmAuthorizedDrive({
+      access, configuredCanonicalPath, expected: binding.drive, hardware,
+      phase: "DVD persistence", signal: sourceSignal,
+    });
+    await hardware.confirmOpticalDrive(binding, sourceSignal);
+    if (await hardware.observeMediaGeneration(binding, sourceSignal) !== mediaGeneration) {
+      throw new Error("DVD medium changed during archiving");
+    }
+  };
+  const requestForDisc = access.archiveRequests.findRelevantForDetectedDisc(disc.id);
+  if (requestForDisc && requestForDisc.evidenceFormat !== null) {
+    const copyInitial = copyRunner.copyInitial?.bind(copyRunner);
+    // The rollout gate controls new admissions. A durably admitted job can
+    // still finish its reserved work even when fresh admissions are paused.
+    let reservation;
+    let scratch: Awaited<ReturnType<typeof pinDvdRecoveryScratch>>;
+    if (requestForDisc.status === "pending") {
+      try {
+        assertDvdRecoveryEvidenceAdmissionAvailable(requestForDisc.evidenceFormat);
+      } catch (error) {
+        if (error instanceof DvdRecoveryEvidenceAdmissionClosedError) return;
+        throw error;
+      }
+      if (copyInitial === undefined || endpointProver === undefined) {
+        throw new Error("Owned DVD initial copying is unavailable.");
+      }
+      const jobId = randomUUID() as ArchiveJobId;
+      scratch = await pinDvdRecoveryScratch(dvdRecoveryScratchPath);
+      reservation = await reserveDvdRecoveryScratch({
+        root: scratch.root, assertScratch: () => scratch.assertMounted(`dvd-${jobId}`),
+        jobId, sizeBytes: archiveSizeBytes, devicePath: binding.drive.devicePath,
+        hasRetainedHandoff: () => access.dvdRecoveryHandoffs.listRetained().length !== 0,
+      }, () => {
+        signal.throwIfAborted();
+        return access.archiveJobs.startForInspection(inspection.id, workerId, {
+          jobId, archiveRequestId: requestForDisc.id,
+        });
+      });
+    } else if (requestForDisc.status === "running" && dvdRecoveryScratchPath !== undefined) {
+      scratch = await pinDvdRecoveryScratch(dvdRecoveryScratchPath);
+      const { root } = scratch;
+      const active = await readDvdScratchJob(root);
+      if (active === null) return;
+      scratch.assertMounted(`dvd-${active.jobId}`);
+      const claim = access.archiveJobs.find(active.jobId as ArchiveJobId);
+      if (claim?.status !== "running" || claim.claimToken === null ||
+          claim.evidenceFormat !== requestForDisc.evidenceFormat ||
+          claim.archiveRequestId !== requestForDisc.id || claim.discInspectionId !== inspection.id ||
+          claim.updatedAt.getTime() > Date.now() - ARCHIVE_JOB_LEASE_DURATION_MS) return;
+      if (active.devicePath !== binding.drive.devicePath || active.sizeBytes !== archiveSizeBytes) return;
+      if (await dvdScratchInitialIntentExists(root, active.jobId)) return;
+      if (await dvdScratchInitialImageExists(root, active.jobId)) {
+        throw new DvdScratchFault("DVD_SCRATCH_INTERRUPTED_INITIAL_COPY");
+      }
+      reservation = {
+        claim: { ...claim, status: claim.status, claimToken: claim.claimToken },
+        root, outputPath: dvdScratchInitialImagePath(root, active.jobId),
+      };
+    } else return;
+    if (reservation === null || reservation === undefined) return;
+    if (copyInitial === undefined || endpointProver === undefined) {
+      throw new Error("Owned DVD initial copying is unavailable.");
+    }
+    const { root: scratchPath, outputPath, claim } = reservation;
+    const authorizeMutation = () => scratch.assertMounted(`dvd-${claim.id}`);
+    authorizeMutation();
+    await runDvdInitialArchiveJob({
+      access, claim, originalsLibraryPath: scratchPath, recoveryScratchPath: scratchPath,
+      exclusion: rescueWorkspaceLock, signal, workerId, authorizeMutation,
+      writer: { runner: copyRunner, devicePath: binding.drive.devicePath, outputPath },
+      boundary: {
+        runner: { copyInitial, waitForInactive: copyRunner.waitForInactive.bind(copyRunner) }, outputPath, sizeBytes: archiveSizeBytes,
+        devicePath: binding.drive.devicePath, expectedTitleMap: scanData,
+        endpointProver, completenessProver, signal,
+        authorizeCopy: verifySourceWithSignal, authorizeBoundaryProbe: verifySourceWithSignal,
+        onProgress: () => {},
+      },
+    });
     return;
   }
-  assertDvdRecoveryEvidenceAdmissionAvailable(claim.evidenceFormat);
-  const request = access.archiveRequests.find(claim.archiveRequestId);
-  if (request === null) {
-    throw new Error("Archive Job has no Archive Request");
+  signal.throwIfAborted();
+  const claim = access.archiveJobs.startForInspection(inspection.id, workerId);
+  if (!claim) return;
+  if (claim.evidenceFormat !== null) {
+    throw new Error("Archive Job has no admitted DVD recovery scratch reservation.");
   }
+  const request = access.archiveRequests.find(claim.archiveRequestId);
+  if (request === null) throw new Error("Archive Job has no Archive Request");
   const claimController = new AbortController();
   const archiveSignal = AbortSignal.any([signal, claimController.signal]);
   const heartbeat = setInterval(() => {
@@ -109,24 +199,7 @@ export async function runArchiveJob({
     access.archiveJobs.renewClaim(claim);
     archiveSignal.throwIfAborted();
   };
-  const verifySource = async () => {
-    await confirmAuthorizedDrive({
-      access,
-      configuredCanonicalPath,
-      expected: binding.drive,
-      hardware,
-      phase: "DVD persistence",
-      signal: archiveSignal,
-    });
-    await hardware.confirmOpticalDrive(binding, archiveSignal);
-    const observedGeneration = await hardware.observeMediaGeneration(
-      binding,
-      archiveSignal,
-    );
-    if (observedGeneration !== mediaGeneration) {
-      throw new Error("DVD medium changed during archiving");
-    }
-  };
+  const verifySource = () => verifySourceWithSignal(archiveSignal);
   const revalidateReadFailure = async () => {
     authorizeClaim();
     await verifySource();

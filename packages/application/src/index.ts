@@ -735,6 +735,27 @@ export function createApplicationOperations(
         attemptId: attemptId as ArchiveRecoveryAttemptId,
       });
     },
+    finishDvdRecovery: (input: {
+      mutationKey: unknown;
+      archiveRecoveryId: unknown;
+      attemptId: unknown;
+      checkpointDigest: unknown;
+    }) => {
+      const recoveryId = requiredString(input.archiveRecoveryId, "Archive Recovery ID");
+      const attemptId = requiredString(input.attemptId, "Archive Recovery attempt ID");
+      const checkpointDigest = requiredString(input.checkpointDigest, "Archive Recovery checkpoint digest");
+      if (recoveryId.length > 256 || attemptId.length > 256 || !/^[0-9a-f]{64}$/.test(checkpointDigest)) {
+        throw new RangeError("Invalid Archive Recovery Finish identity.");
+      }
+      const handoff = access.dvdRecoveryHandoffs.requestFinish({
+        recoveryId: recoveryId as ArchiveRecoveryId,
+        mutationKey: parseMutationKey(input.mutationKey),
+        attemptId,
+        checkpointDigest,
+      });
+      return { archiveRecoveryId: recoveryId, originalDiscArchiveId: handoff.originalDiscArchiveId,
+        attemptId, checkpointDigest, status: "requested" as const };
+    },
     resumeDvdRecovery: (input: {
       mutationKey: unknown;
       archiveRecoveryId: unknown;

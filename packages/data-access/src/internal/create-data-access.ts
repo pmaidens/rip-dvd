@@ -101,6 +101,7 @@ import {
   dvdDiscConfirmations,
   dvdDiscVerifications,
   dvdRecoveryReconciliations,
+  dvdRecoveryHandoffs,
   dvdStructuralAssessments,
   dvdStructuralCheckAttempts,
   dvdTitleDamageAssessmentAttempts,
@@ -8960,6 +8961,16 @@ export function createDataAccessInternal(
     return asRunningArchiveJob(renewed);
   }
 
+  // Persist handoff state before the next step can change another filesystem.
+  function withDurableHandoffCommit<T>(commit: () => T): T {
+    sqlite.exec("PRAGMA synchronous = FULL");
+    try {
+      return commit();
+    } finally {
+      sqlite.exec("PRAGMA synchronous = NORMAL");
+    }
+  }
+
   function publishArchive(
     claim: RunningArchiveJob,
     input: Parameters<import("../types.js").ArchiveJobAccess["publish"]>[1],
@@ -9420,13 +9431,24 @@ export function createDataAccessInternal(
           createdAt: timestamp, updatedAt: timestamp,
         }).run();
       }
-      recordNotificationOutcome(createNotificationEventWriter(transaction, now), {
-        kind: "archive_saved",
-        sourceEventId: `archive-job:${job.id}:completed`,
-        archiveJobId: job.id,
-        label: disc.volumeLabel,
-        remainingSource: (integrityEvidence.badSectorCount ?? 0) > 0,
-      });
+      if (initialSave?.recoveryScratchPath !== undefined) {
+        const scratchPath = resolve(initialSave.recoveryScratchPath);
+        if (archive.archivePath !== join(scratchPath, `${archive.id}.iso`)) {
+          throw new DomainInvariantError("The staged DVD image does not belong to the recovery scratch.");
+        }
+        transaction.insert(dvdRecoveryHandoffs).values({
+          originalDiscArchiveId: archive.id,
+          scratchPath,
+        }).run();
+      } else {
+        recordNotificationOutcome(createNotificationEventWriter(transaction, now), {
+          kind: "archive_saved",
+          sourceEventId: `archive-job:${job.id}:completed`,
+          archiveJobId: job.id,
+          label: disc.volumeLabel,
+          remainingSource: (integrityEvidence.badSectorCount ?? 0) > 0,
+        });
+      }
       return job;
     }, { behavior: "immediate" });
     archiveProgress.delete(claim.id);
@@ -9548,6 +9570,7 @@ export function createDataAccessInternal(
     ownership: import("../types.js").DvdCheckpointReadOwnership,
     readCheckpoint: (input: {
       originalsLibraryPath: string;
+      handoffBindingDigest?: string;
       archive: OriginalDiscArchive;
       header: DvdArchiveEvidenceHeader | null;
       jobs: readonly ArchiveJob[];
@@ -9584,6 +9607,7 @@ export function createDataAccessInternal(
       const recovery = reader.catalog.findArchiveRecovery(id);
       return {
         archive,
+        handoff: reader.dvdRecoveryHandoffs.find(id),
         header: reader.catalog.findDvdArchiveEvidenceHeader(id),
         jobs: reader.archiveJobs.listForArchive(id),
         reconciliation: recovery === null
@@ -9612,10 +9636,15 @@ export function createDataAccessInternal(
         storageFault: true,
       });
     }
+    const handoff = admissionSnapshot.handoff;
+    const ownershipRoot = handoff?.scratchPath ?? normalizedOriginalsLibraryPath;
+    const isPublishedHandoff = handoff?.bindingDigest != null;
     const owned = await ownership.withConsistentRead<OwnedReadState>({
       archiveId: id,
-      imagePath: admissionSnapshot.archive.archivePath,
-      originalsLibraryPath: normalizedOriginalsLibraryPath,
+      // Final sealed images on NFS have no application writer. The local lock
+      // still serializes archive operations and protects the database snapshot.
+      imagePath: isPublishedHandoff ? null : admissionSnapshot.archive.archivePath,
+      originalsLibraryPath: ownershipRoot,
       signal,
       ...(passive ? { passive } : {}),
       task: async (handle) => {
@@ -9630,7 +9659,8 @@ export function createDataAccessInternal(
           );
         }
         const checkpoint = await readCheckpoint({
-          originalsLibraryPath: normalizedOriginalsLibraryPath,
+          originalsLibraryPath: isPublishedHandoff ? normalizedOriginalsLibraryPath : ownershipRoot,
+          handoffBindingDigest: handoff?.bindingDigest ?? undefined,
           ...snapshot,
           assertImageOwnership: handle.assertOwned,
         });
@@ -12421,6 +12451,136 @@ export function createDataAccessInternal(
     dvdTitleDamageAssessments: {
       inspect: inspectDvdTitleDamageAssessment,
     },
+    dvdRecoveryHandoffs: {
+      find(id) {
+        return database.select().from(dvdRecoveryHandoffs)
+          .where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, id)).get() ?? null;
+      },
+      listRetained() {
+        return database.select().from(dvdRecoveryHandoffs)
+          .where(eq(dvdRecoveryHandoffs.cleanupComplete, false)).all();
+      },
+      requestFinish(input) {
+        const operation = "archive_recovery.finish";
+        const semanticInput = canonicalPublicationJson({
+          recoveryId: input.recoveryId, attemptId: input.attemptId, checkpointDigest: input.checkpointDigest,
+        });
+        const requestFinish = () => database.transaction((transaction) => {
+          const replay = readMutationInvocation(transaction, input.mutationKey, operation, semanticInput, (value) => {
+            const id: unknown = JSON.parse(value);
+            if (typeof id !== "string") throw new DomainInvariantError("DVD Finish receipt is invalid.");
+            return id as OriginalDiscArchiveId;
+          });
+          if (replay !== undefined) {
+            return requireRow(transaction.select().from(dvdRecoveryHandoffs)
+              .where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, replay)).get(), "DVD Recovery Handoff", replay);
+          }
+          const recovery = findArchiveRecoveryRecord(transaction, {
+            archiveRecoveryId: input.recoveryId,
+          });
+          if (recovery === null) throw new RecordNotFoundError("Archive Recovery", input.recoveryId);
+          const handoff = transaction.select().from(dvdRecoveryHandoffs)
+            .where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, recovery.originalDiscArchiveId)).get();
+          if (handoff === undefined || handoff.finishKey !== null || handoff.bindingDigest !== null) {
+            throw new DomainInvariantError("Finish is unavailable for this Archive Recovery.");
+          }
+          const header = transaction.select().from(dvdArchiveEvidenceHeaders)
+            .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, recovery.originalDiscArchiveId)).get();
+          if (recovery.attemptId !== input.attemptId) {
+            throw new StaleArchiveRecoveryAttemptError({
+              archiveRecoveryId: recovery.id, attemptId: recovery.attemptId,
+            });
+          }
+          const reconciliation = transaction.select({ status: dvdRecoveryReconciliations.status })
+            .from(dvdRecoveryReconciliations).where(eq(dvdRecoveryReconciliations.archiveRecoveryId, recovery.id))
+            .orderBy(desc(dvdRecoveryReconciliations.attemptOrdinal)).limit(1).get();
+          if (recovery.status !== "stopped" || recovery.work !== null ||
+              (reconciliation !== undefined && reconciliation.status !== "completed") ||
+              header === undefined) {
+            throw new DomainInvariantError("Finish requires a stopped Archive Recovery and the current checkpoint.");
+          }
+          if (header.currentManifestDigest !== input.checkpointDigest) {
+            throw new StaleArchiveRecoveryCheckpointError({
+              archiveRecoveryId: recovery.id,
+              checkpoint: { revision: header.currentManifestRevision, digest: header.currentManifestDigest },
+            });
+          }
+          const requested = requireRow(transaction.update(dvdRecoveryHandoffs).set({
+            finishKey: input.mutationKey, finishAttemptId: input.attemptId,
+            finishCheckpointDigest: input.checkpointDigest,
+          }).where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, recovery.originalDiscArchiveId)).returning().get(),
+          "DVD Recovery Handoff", recovery.originalDiscArchiveId);
+          recordMutationInvocation(transaction, input.mutationKey, operation, semanticInput, requested.originalDiscArchiveId, now());
+          return requested;
+        }, { behavior: "immediate" });
+        return withDurableHandoffCommit(requestFinish);
+      },
+      commit(input) {
+        withDurableHandoffCommit(() => {
+          database.transaction((transaction) => {
+            const handoff = requireRow(transaction.select().from(dvdRecoveryHandoffs)
+              .where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, input.id)).get(), "DVD Recovery Handoff", input.id);
+            const archive = requireRow(transaction.select().from(originalDiscArchives)
+              .where(eq(originalDiscArchives.id, input.id)).get(), "Original Disc Archive", input.id);
+            if (normalizedOriginalsLibraryPath === undefined ||
+                input.archivePath !== join(normalizedOriginalsLibraryPath, `${input.id}.iso`) ||
+                !/^[0-9a-f]{64}$/.test(input.bindingDigest)) {
+              throw new DomainInvariantError("DVD publication destination or binding is invalid.");
+            }
+            if (handoff.bindingDigest !== null) {
+              if (handoff.bindingDigest !== input.bindingDigest || archive.archivePath !== input.archivePath) {
+                throw new DomainInvariantError("DVD publication conflicts with the committed destination.");
+              }
+              return;
+            }
+            const recovery = findArchiveRecoveryRecord(transaction, { originalDiscArchiveId: input.id });
+            const header = transaction.select().from(dvdArchiveEvidenceHeaders)
+              .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, input.id)).get();
+            if (!recovery || !header || recovery.work !== null ||
+                header.currentManifestDigest !== input.checkpointDigest ||
+                archive.archivePath !== join(handoff.scratchPath, `${input.id}.iso`) ||
+                (recovery.status === "completed" && currentDvdUnrecoveredSourceRanges(transaction, input.id).length > 0) ||
+                (recovery.status !== "completed" && !(recovery.status === "stopped" &&
+                  recovery.attemptId === handoff.finishAttemptId &&
+                  handoff.finishCheckpointDigest === input.checkpointDigest))) {
+              throw new DomainInvariantError("DVD publication requires the current settled recovery checkpoint.");
+            }
+            transaction.update(originalDiscArchives).set({
+              archivePath: input.archivePath,
+              verificationStatus: null,
+              verificationMessage: null,
+              verifiedAt: null,
+              updatedAt: now(),
+            }).where(eq(originalDiscArchives.id, input.id)).run();
+            transaction.update(dvdRecoveryHandoffs).set({
+              bindingDigest: input.bindingDigest,
+              failureCode: null,
+            }).where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, input.id)).run();
+            const disc = requireRow(transaction.select().from(detectedDiscs)
+              .where(eq(detectedDiscs.id, archive.detectedDiscId)).get(), "Detected Disc", archive.detectedDiscId);
+            recordNotificationOutcome(createNotificationEventWriter(transaction, now), {
+              kind: "archive_saved",
+              sourceEventId: `archive-job:${header.sourceArchiveJobId}:completed`,
+              archiveJobId: header.sourceArchiveJobId,
+              label: disc.volumeLabel,
+              remainingSource: (archive.badSectorCount ?? 0) > 0,
+            });
+          }, { behavior: "immediate" });
+        });
+      },
+      recordFailure(id, code) {
+        database.update(dvdRecoveryHandoffs).set({ failureCode: code })
+          .where(and(eq(dvdRecoveryHandoffs.originalDiscArchiveId, id),
+            eq(dvdRecoveryHandoffs.cleanupComplete, false))).run();
+      },
+      completeCleanup(id, bindingDigest) {
+        const row = withDurableHandoffCommit(() => database.update(dvdRecoveryHandoffs)
+          .set({ cleanupComplete: true, failureCode: null })
+          .where(and(eq(dvdRecoveryHandoffs.originalDiscArchiveId, id),
+            eq(dvdRecoveryHandoffs.bindingDigest, bindingDigest))).returning().get());
+        if (row === undefined) throw new DomainInvariantError("DVD publication cleanup requires the committed binding.");
+      },
+    },
     dvdRecoveryStorage: {
       readCurrent: readCurrentDvdRecoveryStoragePreflight,
       record(input) {
@@ -13250,6 +13410,11 @@ export function createDataAccessInternal(
               input.archiveRecoveryId,
             );
           }
+          const handoff = transaction.select().from(dvdRecoveryHandoffs)
+            .where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, recovery.originalDiscArchiveId)).get();
+          if (handoff && (handoff.finishKey !== null || handoff.bindingDigest !== null)) {
+            throw new DomainInvariantError("Archive Recovery has been finished for publication.");
+          }
           if (recovery.attemptId !== input.attemptId) {
             throw new StaleArchiveRecoveryAttemptError({
               archiveRecoveryId: recovery.id,
@@ -13980,7 +14145,7 @@ export function createDataAccessInternal(
         }, { behavior: "immediate" });
       },
       settlePass(claim) {
-        return database.transaction((transaction) => {
+        const settle = () => database.transaction((transaction) => {
           const recovery = requireCurrentArchiveRecoveryClaim(
             transaction,
             claim,
@@ -14085,6 +14250,8 @@ export function createDataAccessInternal(
             recovery.id,
           );
         }, { behavior: "immediate" });
+        return access.dvdRecoveryHandoffs.find(claim.originalDiscArchiveId) === null
+          ? settle() : withDurableHandoffCommit(settle);
       },
       markFault(input) {
         requireNonEmpty(input.faultCode, "faultCode");
@@ -14399,6 +14566,11 @@ export function createDataAccessInternal(
             "Archive Recovery",
             input.archiveRecoveryId,
           );
+          const handoff = transaction.select().from(dvdRecoveryHandoffs)
+            .where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, recovery.originalDiscArchiveId)).get();
+          if (handoff && (handoff.finishKey !== null || handoff.bindingDigest !== null || recovery.status === "completed")) {
+            throw new DomainInvariantError("Archive Recovery has been finished for publication.");
+          }
           if (
             recovery.status === "running" || recovery.status === "stopping" ||
             ((recovery.status === "eligible" ||
@@ -15688,6 +15860,7 @@ export function createDataAccessInternal(
     },
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
+        dvdRecoveryHandoffs: { find: (id) => access.dvdRecoveryHandoffs.find(id) },
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
         discIdentification: {
           find: findDiscIdentification,
@@ -23159,7 +23332,7 @@ export function createDataAccessInternal(
             .limit(limit)
             .all();
         },
-      startForInspection(inspectionId, workerIdInput) {
+      startForInspection(inspectionId, workerIdInput, scratchReservation) {
         const timestamp = now();
         const workerId = requireNonEmpty(workerIdInput, "workerId");
         const preflight = database
@@ -23182,7 +23355,7 @@ export function createDataAccessInternal(
           .get();
         if (
           preflight === undefined ||
-          !hasPendingArchiveRequestForDisc(preflight, { admittedOnly: true })
+          !hasPendingArchiveRequestForDisc(preflight, { admittedOnly: scratchReservation === undefined })
         ) {
           return null;
         }
@@ -23193,7 +23366,7 @@ export function createDataAccessInternal(
           );
         }
         const claimToken = newId<ArchiveJobClaimToken>();
-        return database.transaction((transaction) => {
+        const start = () => database.transaction((transaction) => {
           const inspection = transaction
             .select()
             .from(discInspections)
@@ -23314,8 +23487,11 @@ export function createDataAccessInternal(
           if (request === undefined) {
             return null;
           }
+          if (scratchReservation !== undefined &&
+              (request.id !== scratchReservation.archiveRequestId || request.evidenceFormat === null)) return null;
           if (request.evidenceFormat !== null) {
-            return null;
+            if (scratchReservation === undefined) return null;
+            assertDvdRecoveryEvidenceAdmissionAvailable(request.evidenceFormat);
           }
           if (
             request.rearchiveSourceArchiveId === null &&
@@ -23367,7 +23543,7 @@ export function createDataAccessInternal(
             .from(archiveJobs)
             .where(eq(archiveJobs.archiveRequestId, request.id))
             .get()?.value ?? 0;
-          const id = newId<ArchiveJobId>();
+          const id = scratchReservation?.jobId ?? newId<ArchiveJobId>();
           const transitioned = transaction
             .update(archiveRequests)
             .set({ status: "running", updatedAt: timestamp })
@@ -23414,6 +23590,7 @@ export function createDataAccessInternal(
           archiveProgress.delete(id);
           return asRunningArchiveJob(job);
         }, { behavior: "immediate" });
+        return scratchReservation === undefined ? start() : withDurableHandoffCommit(start);
       },
 
       renewDvdInitialClaim(claim) {
@@ -23867,7 +24044,7 @@ export function createDataAccessInternal(
       },
       publishDvdInitial(claim, input) {
         const ranges = input.manifest.unrecoveredSourceRanges.map(({ startLba, sectorCount }) => ({ startLba, sectorCount }));
-        return publishArchive(claim, {
+        const publish = () => publishArchive(claim, {
           archivePath: input.archivePath, boundaryEvidence: input.boundaryEvidence,
           sizeBytes: input.manifest.boundaryPublishedSizeBytes,
           integrityEvidence: ranges.length === 0
@@ -23875,6 +24052,7 @@ export function createDataAccessInternal(
             : { integrity: "incomplete_read", policyVersion: DVD_RECOVERY_EVIDENCE_FORMAT,
                 badSectorCount: ranges.reduce((n, r) => n + r.sectorCount, 0), badAreaCount: ranges.length, badSectorRanges: ranges },
         }, input);
+        return input.recoveryScratchPath === undefined ? publish() : withDurableHandoffCommit(publish);
       },
 
       fail(claim, errorMessageInput) {

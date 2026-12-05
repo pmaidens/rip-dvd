@@ -105,7 +105,7 @@ interface OwnershipRequest<Result> {
 export interface ArchiveImageOwnership {
   inspect(input: {
     archiveId: string;
-    imagePath: string;
+    imagePath: string | null;
     originalsLibraryPath: string;
   }): ArchiveImageOwnershipInspection;
   withInitialPublicationWriter<Result>(
@@ -400,7 +400,7 @@ async function pathsFor(
 function pathsForSync(
   originalsLibraryPath: string,
   archiveId: string,
-  imagePath: string,
+  imagePath: string | null,
   authorityRootPath: string | undefined,
   inspectStorage: (path: string) => LinuxStorageInspection,
 ): OwnershipPaths | null {

@@ -79,6 +79,7 @@ export function withSnapshotOverrides(
           browserRenditions: snapshotAccess.browserRenditions,
           damagePreviews: snapshotAccess.damagePreviews,
           dvdDiscVerifications: snapshotAccess.dvdDiscVerifications,
+          dvdRecoveryHandoffs: snapshotAccess.dvdRecoveryHandoffs,
           dvdTitleDamageAssessments: {
             ...snapshotAccess.dvdTitleDamageAssessments,
             ...overrides.dvdTitleDamageAssessments,
