@@ -12,6 +12,7 @@ import {
   createDvdRecoveryStopRoute,
 } from "./route.js";
 import { createOperationsResponse } from "../../../operations/route.js";
+import { createDiscIntakeRoute } from "../../../disc-intake/route.js";
 
 import { notificationWorkflow } from "../../../../../../operator-cli/src/notification-workflow.test-support.js";
 import { handleNotifications } from "../../../notifications/route.js";
@@ -52,6 +53,22 @@ it("offers the same attempt-bound durable Stop through web and CLI", async () =>
 
   const access = fixture.openAccess();
   try {
+    const readControls = async () => {
+      const response = await createOperationsResponse(access, new Request(
+        `http://localhost:3000/api/operations?kind=original-disc-archives&id=${seeded.archive.id}&view=summary`,
+      ), fixture.originalsLibraryPath);
+      expect(response.status).toBe(200);
+      return (await response.json()).item.recovery.controls;
+    };
+    const overview = await createDiscIntakeRoute(() => access);
+    const { drives } = await overview.json();
+    const controls = await readControls();
+    expect(drives[0].insertion.archiveRecovery.controls).toEqual(controls);
+    expect(controls.stop).toMatchObject({
+      review: "confirmation", eligible: true,
+      target: { id: seeded.recoveryId, originalDiscArchiveId: seeded.archive.id },
+      expectedInputs: { attemptId: seeded.attemptId },
+    });
     const web = await createDvdRecoveryStopRoute(
       request(seeded.recoveryId, mutationKey, seeded.attemptId),
       seeded.recoveryId,
@@ -83,6 +100,7 @@ it("offers the same attempt-bound durable Stop through web and CLI", async () =>
         status: "stopping",
       },
     });
+    expect(await readControls()).toMatchObject({ stopOperationId: expect.any(String), status: "stopping" });
     const competing = await createDvdRecoveryStopRoute(
       request(
         seeded.recoveryId,
@@ -108,6 +126,13 @@ it("offers the same attempt-bound durable Stop through web and CLI", async () =>
       attemptId: stopping.attemptId,
       stopOperationId: stopping.stopOperationId!,
     });
+    const settledControls = await readControls();
+    expect(settledControls).toMatchObject({
+      stopOperationId: stopping.stopOperationId, status: "stopped",
+      resume: { eligible: true, review: "speed_choice", expectedInputs: { speedModes: ["normal", "low"] } },
+    });
+    expect((await fixture.run(["inspect", "original-disc-archives", seeded.archive.id, "--view", "summary"])).result)
+      .toMatchObject({ item: { recovery: { controls: settledControls } } });
     const deliveries = await fixture.run(["notifications", "deliveries"]);
     expect(deliveries.result).toMatchObject({ deliveries: [
       { status: "queued" }, { status: "queued" },
@@ -197,7 +222,7 @@ it("offers the same attempt-bound durable Stop through web and CLI", async () =>
   } finally {
     access.close();
   }
-});
+}, 15_000);
 
 it("retains the Stop operation identity through a terminal fault", async () => {
   const fixture = createOperatorWorkflowFixture();

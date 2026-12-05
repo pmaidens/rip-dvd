@@ -1,0 +1,28 @@
+.controls { margin-block: .85rem; text-align: start; }
+.controls:focus, .dialog :focus-visible { outline: 2px solid #f2d095; outline-offset: .2rem; }
+.status p, .buttons p, .submission p { margin: .35rem 0; }
+.status p, .buttons p { color: #c3d4ca; }
+.submission { border-inline-start: .18rem solid #8da998; padding-inline-start: .8rem; margin-block: .75rem; }
+.buttons { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem .8rem; }
+.buttons button { min-height: 2.75rem; }
+.buttons button:disabled { opacity: .66; cursor: default; }
+.primary:not(:disabled) { background: #efca84; border-color: #efca84; color: #1b241e; }
+.dialog {
+  box-sizing: border-box;
+  width: min(34rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: clamp(1rem, 4vw, 1.6rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: #edf4ef;
+  background: #14251e;
+  border: 1px solid #506c5f;
+  border-radius: 1rem;
+}
+.dialog::backdrop { background: #060d0ac9; }
+.dialog h2 { margin: 0 0 .8rem; font-size: 1.35rem; }
+.dialog fieldset { border: 1px solid #506c5f; border-radius: .5rem; margin: 1rem 0; }
+.dialog legend { font-weight: 700; }
+.dialog label { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; }
+.dialog input { accent-color: #efca84; }
+.dialog .buttons { justify-content: end; margin-top: 1rem; }

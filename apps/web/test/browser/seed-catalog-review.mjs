@@ -904,6 +904,16 @@ try {
   });
   seedTitleDamagePaging("desktop", "ab");
   seedTitleDamagePaging("mobile", "cd");
+  for (const [variant, fingerprint] of [["desktop", "bd"], ["tablet", "bdfe"], ["mobile", "df"]]) {
+    const { archive } = seedTitleDamagePaging(`recovery-${variant}`, fingerprint);
+    const disc = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] })[0];
+    const drive = access.catalog.listOpticalDrives({ ids: [disc.opticalDriveId] })[0];
+    access.catalog.upsertOpticalDrive({ devicePath: drive.devicePath, isEnabled: true, isPresent: true });
+    const database = new DatabaseSync(databasePath);
+    database.prepare("UPDATE disc_inspections SET is_current = 1 WHERE detected_disc_id = ?")
+      .run(archive.detectedDiscId);
+    database.close();
+  }
   seedTitleDamagePaging("notification", "ef");
   const recoveryAlert = seedTitleDamagePaging("recovery-alert", "fa");
   const recovery = access.catalog.findArchiveRecoveryById(recoveryAlert.recoveryId);
