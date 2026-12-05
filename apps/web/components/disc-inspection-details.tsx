@@ -263,8 +263,9 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
 }
 
 function InspectionState({ item }: { item: DiscInspectionSummary }) {
+  const retryWaiting = item.isCurrent && item.status === "running" && item.phase === "retry_wait";
   const status = item.retryRequested ? "Retry requested" :
-    item.phase === "retry_wait" ? "Inspection retry waiting" : words(item.status);
+    retryWaiting ? "Inspection retry waiting" : words(item.status);
   return (
     <>
       {item.volumeLabel && <p className={styles.discLabel}>{item.volumeLabel}</p>}

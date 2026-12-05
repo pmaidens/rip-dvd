@@ -298,6 +298,10 @@ test("shows a scheduled retry as waiting while the failed attempt stays readable
     await expect(page.getByRole("status").filter({ hasText: "Inspection retry waiting" })).toBeVisible();
     await page.getByRole("link", { name: "View report for attempt 1" }).click();
     await expect(page.getByLabel("Selectable report text")).toContainText("drive_not_ready");
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: /^aborted$/ })).toBeVisible();
+    await expect(page.getByLabel("Selectable report text")).toContainText("drive_not_ready");
   } finally {
     access.close();
   }
