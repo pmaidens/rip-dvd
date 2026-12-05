@@ -2710,7 +2710,7 @@ export interface ArchiveRequestAccess {
   hasPendingRequestForDetectedDiscFingerprint(
     detectedDiscId: DetectedDiscId,
   ): boolean;
-  waitingStatus(id: ArchiveRequestId): ArchiveRequestWaitingStatus | null;
+  waitingStatus(id: ArchiveRequestId, driveScope?: ReadonlySet<OpticalDriveId>): ArchiveRequestWaitingStatus | null;
 }
 
 export interface ArchivingSettings {

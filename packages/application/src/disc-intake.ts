@@ -7,6 +7,7 @@ import {
   dvdDiscVerificationInsertionIsCurrent,
   type ArchiveJob,
   type ArchiveRequest,
+  type ArchiveRequestWaitingStatus,
   type CatalogReviewOutcome,
   type ConsistentReadAccess,
   type DataAccess,
@@ -299,14 +300,24 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
     }
   }
 
+  function requestWaitingStatus(request: ArchiveRequest, represented: boolean): ArchiveRequestWaitingStatus | null {
+    if (request.status !== "pending") return null;
+    if (represented) return access.archiveRequests.waitingStatus(request.id);
+    // A retained request has no drive binding. Check independent blockers against
+    // available drives without treating an unaffiliated drive as ready for this work.
+    if (request.evidenceFormat !== null || (request.rearchiveSourceArchiveId !== null && availableDrives.size > 0)) {
+      const status = access.archiveRequests.waitingStatus(request.id, availableDrives);
+      if (status?.code === "dvd_recovery_evidence_admission_closed" || status?.code === "source_continuity_unavailable") {
+        return status;
+      }
+    }
+    return { code: "matching_disc_required" };
+  }
+
   function readRequest(request: ArchiveRequest, represented: boolean) {
     const latestJob = represented || request.status === "running"
       ? access.archiveJobs.listLatestForRequests([request.id])[0] ?? null : null;
-    const waiting = request.status === "pending"
-      ? (represented || request.evidenceFormat !== null)
-        ? access.archiveRequests.waitingStatus(request.id)
-        : { code: "matching_disc_required" as const }
-      : null;
+    const waiting = requestWaitingStatus(request, represented);
     return { latestJob, waiting, conditions: requestConditions(request, latestJob, waiting, observedAt) };
   }
 

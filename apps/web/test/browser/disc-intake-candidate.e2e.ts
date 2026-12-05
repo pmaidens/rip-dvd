@@ -464,7 +464,7 @@ test("keeps Previous discs reachable without drives and returns focus when a pag
   const access = createDataAccess({ databasePath: resolve("test-results/catalog-review-browser-data/rip-dvd.sqlite") });
   const inspectionId = (() => {
     try {
-      const variant = info.project.name;
+      const variant = `${info.project.name}-${info.retry}`;
       const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-previous-${variant}`, isPresent: true });
       const { claim, inspection } = access.discInspections.beginOrResume({
         opticalDriveId: drive.id, mediaGeneration: `synthetic-previous-${variant}`, mediaCapacityBytes: null,

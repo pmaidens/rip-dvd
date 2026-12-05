@@ -15812,7 +15812,7 @@ export function createDataAccessInternal(
             access.archiveRequests.listRelevantForDetectedDiscs(
               detectedDiscIds,
             ),
-          waitingStatus: (id) => access.archiveRequests.waitingStatus(id),
+          waitingStatus: (id, driveScope) => access.archiveRequests.waitingStatus(id, driveScope),
         },
         archiveJobs: {
           find: (id) => access.archiveJobs.find(id),
@@ -23103,7 +23103,7 @@ export function createDataAccessInternal(
           return hasPendingArchiveRequestForDisc(disc);
         },
 
-        waitingStatus(id) {
+        waitingStatus(id, driveScope) {
           const candidate = database
             .select({
               request: archiveRequests,
@@ -23140,7 +23140,8 @@ export function createDataAccessInternal(
               detectedDiscs,
               eq(detectedDiscs.id, discInspections.detectedDiscId),
             )
-            .where(eq(discInspections.isCurrent, true))
+            .where(and(eq(discInspections.isCurrent, true),
+              driveScope ? inArray(discInspections.opticalDriveId, [...driveScope]) : undefined))
             .all();
           const ready = currentInspections.some(({ disc, inspection }) => {
             if (

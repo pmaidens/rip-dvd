@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { DiscIntakeOverview } from "@rip-dvd/application";
 import { createCleanReadArchiveIntegrityEvidence, DVD_RECOVERY_EVIDENCE_FORMAT } from "@rip-dvd/data-access";
+import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 import { expect, it, vi } from "vitest";
 
@@ -204,6 +205,41 @@ it("reports the admission gate when an absent pending request uses historical DV
     });
   } finally {
     sqlite.close();
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("explains why a matching disc cannot resume a retained re-archive request without historical source evidence", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = createLegacySidecarDataAccess({ databasePath: fixture.databasePath });
+  try {
+    const inserted = inspectSyntheticDvd(access, { driveName: "returned-rearchive-source" });
+    const originalDrive = access.catalog.upsertOpticalDrive({
+      devicePath: "/dev/synthetic-migrated-drive", isEnabled: false, isPresent: false,
+    });
+    const oldDisc = access.catalog.registerDetectedDisc({
+      opticalDriveId: originalDrive.id, discKind: "dvd", fingerprint: inserted.disc.fingerprint,
+      scanData: inserted.disc.scanData, volumeLabel: "Synthetic migrated disc",
+    });
+    access.catalog.updateDetectedDiscStatus(oldDisc.id, "scanned");
+    access.catalog.updateDetectedDiscStatus(oldDisc.id, "approved");
+    const archive = access.catalog.createOriginalDiscArchive({
+      detectedDiscId: oldDisc.id, discKind: "dvd", archiveFormat: "iso",
+      archivePath: join(fixture.originalsLibraryPath, "synthetic-migrated.iso"), fingerprint: oldDisc.fingerprint,
+    });
+    const request = access.archiveRequests.submitRearchive({
+      mutationKey: "synthetic-migrated-rearchive", sourceArchiveId: archive.id,
+    });
+    const previous = () => fixture.run(["disc-intake", "previous"]);
+    expect(await previous()).toMatchObject({ exitCode: 0, result: { items: [{
+      target: { kind: "archive-requests", id: request.id }, reason: { code: "archive_source_continuity_unavailable" },
+    }] } });
+    access.catalog.upsertOpticalDrive({ devicePath: inserted.drive.devicePath, isEnabled: false, isPresent: false });
+    expect(await previous()).toMatchObject({ exitCode: 0, result: { items: [{
+      target: { kind: "archive-requests", id: request.id }, reason: { code: "archive_waiting_for_disc" },
+    }] } });
+  } finally {
     access.close();
     fixture.dispose();
   }
