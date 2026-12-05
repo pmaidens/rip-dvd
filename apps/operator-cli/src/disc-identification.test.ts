@@ -55,7 +55,9 @@ it("searches local and provider titles independently and saves the reviewed type
     expect(await fixture.run(["disc-identification", "show", replacementId])).toMatchObject({
       exitCode: 0, result: { suggestedQuery: "", identity: null },
     });
-    for (const volumeLabel of ["GENERIC_DISC", "S01D02", "SEASON01", "DISC02", "SPECIAL_EDITION"]) {
+    for (const volumeLabel of [
+      "GENERIC_DISC", "S01D02", "SEASON01", "DISC02", "SPECIAL_EDITION", "VIDEO_TITLE_SET", "DVD_ROM", "DVD_VR", "NO_NAME",
+    ]) {
       const { inspection: generic } = inspectSyntheticDvd(access, { driveName: `generic-${volumeLabel}`, volumeLabel });
       expect(await fixture.run(["disc-identification", "show", generic.discRecordId!])).toMatchObject({
         exitCode: 0, result: { observedLabel: volumeLabel, suggestedQuery: "" },

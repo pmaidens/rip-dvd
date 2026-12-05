@@ -273,6 +273,10 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
     await search.click();
     await expect(dialog.getByRole("alert")).toHaveText("Enter a title with at least one letter or number.");
     await expect(provider).toHaveCount(0);
+    await query.fill("Tern\tSignal");
+    await search.click();
+    await expect(dialog.getByRole("alert")).toHaveText("Remove control characters from the title query.");
+    await expect(provider).toHaveCount(0);
     await query.fill("Tern Signal");
 
     let failProvider = false;

@@ -23,6 +23,7 @@ const searchLimit = 20;
 const queryLengthLimit = 256;
 const controlCharacters = /[\u0000-\u001f\u007f]/u;
 const digestPattern = /^[a-f0-9]{64}$/;
+const genericLabelPhrase = /\b(?:dvd (?:video recorder|video|rom|volume|vr|rw|r)|video (?:title set|ts)|no name)\b/gu;
 const genericLabelWord = /^(?:dvd(?:video|rom|volume|vr|r|rw)?|video(?:ts)?|vts|ts|disc|disk|volume|vol|side|title|generic|unknown|untitled|unlabeled|label|no|new|cd(?:rom)?|data|s|season|d|of|\d+)$/u;
 
 function requireId(value: string | undefined, label: string) {
@@ -47,7 +48,7 @@ function archiveStatus(attempt: ReturnType<DiscIdentificationAccess["findArchive
 function suggestedTitleQuery(label: string | null) {
   if (!label) return "";
   const { query } = catalogDiscLabelHints(label);
-  const words = normalizeMediaItemSearchTitle(query);
+  const words = normalizeMediaItemSearchTitle(query).replace(genericLabelPhrase, "generic");
   return query.length <= queryLengthLimit && /\p{L}/u.test(words) &&
     !words.split(" ").every((word) => genericLabelWord.test(word)) ? query : "";
 }
@@ -96,9 +97,10 @@ export async function searchDiscIdentification(
     throw new InvalidDiscIdentificationInputError("Choose local, provider, or both for the search source.");
   }
   const query = input.query?.trim();
-  if (!query || query.length > queryLengthLimit || controlCharacters.test(query) || !normalizeMediaItemSearchTitle(query)) {
+  if (!query || query.length > queryLengthLimit || !normalizeMediaItemSearchTitle(query)) {
     throw new InvalidDiscIdentificationInputError("Enter a title query of at most 256 characters containing a letter or number.");
   }
+  if (controlCharacters.test(query)) throw new InvalidDiscIdentificationInputError("Remove control characters from the title query.");
   const { decision, matches } = access.readConsistentSnapshot((snapshot) => {
     const decision = snapshot.discIdentification.find(discRecordId);
     if (!decision) throw new RecordNotFoundError("Disc Record", discRecordId);

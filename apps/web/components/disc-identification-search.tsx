@@ -56,6 +56,14 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
       const response = await fetch(`${url}?${parameters}`, {
         signal: AbortSignal.any([search.controller.signal, AbortSignal.timeout(8_000)]),
       });
+      if (response.status === 400) {
+        const failure: { error?: { message?: string } } = await response.json();
+        if (active.current === search) {
+          setQueryError(failure.error?.message ?? "Check the title query and try again.");
+          update({ state: "idle" });
+        }
+        return;
+      }
       if (!response.ok) throw new Error("Search unavailable");
       const result: DiscIdentificationSearch = await response.json();
       if (active.current === search) {
@@ -81,6 +89,7 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
       active.current?.controller.abort();
       const request = { query: query.trim(), controller: new AbortController() };
       active.current = request;
+      setQueryError("");
       setRetrying(false);
       void search("local", request);
       void search("provider", request);
