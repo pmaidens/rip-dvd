@@ -12,10 +12,14 @@ import styles from "./disc-identification-dialog.module.css";
 type Source = "local" | "provider";
 type Outcome = DiscIdentificationSearchResults | { state: "idle" | "searching" };
 
-function statusMessage(source: Source, state: Outcome["state"]) {
+function statusMessage(source: Source, outcome: Outcome) {
   const local = source === "local";
-  switch (state) {
+  switch (outcome.state) {
     case "searching": return local ? "Searching local Catalog…" : "Searching TMDB…";
+    case "results": {
+      const count = outcome.candidates.length;
+      return `${count} ${local ? "local Catalog" : "TMDB"} ${count === 1 ? "match" : "matches"}.`;
+    }
     case "no_results": return local ? "No local matches." : "No TMDB matches.";
     case "failed": return local ? "Local search is unavailable." : "TMDB search failed.";
     case "unconfigured": return "TMDB is not configured.";
@@ -38,6 +42,7 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
   const [local, setLocal] = useState<Outcome>({ state: "idle" });
   const [provider, setProvider] = useState<Outcome>({ state: "idle" });
   const [retrying, setRetrying] = useState(false);
+  const [queryError, setQueryError] = useState("");
   const active = useRef<{ query: string; controller: AbortController } | null>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
@@ -67,7 +72,12 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
   return <>
     <form className={styles.searchForm} onSubmit={(event) => {
       event.preventDefault();
-      if (disabled || !query.trim()) return;
+      if (disabled) return;
+      if (!/[\p{L}\p{N}]/u.test(query.normalize("NFKC"))) {
+        setQueryError("Enter a title with at least one letter or number.");
+        titleInput.current?.focus();
+        return;
+      }
       active.current?.controller.abort();
       const request = { query: query.trim(), controller: new AbortController() };
       active.current = request;
@@ -77,28 +87,32 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
     }}>
       <label className={styles.searchLabel}>Title search
         <input ref={titleInput} type="search" value={query} maxLength={256} required disabled={disabled}
+          aria-invalid={queryError ? true : undefined}
+          aria-describedby={queryError ? "disc-identification-query-error" : undefined}
           onChange={(event) => {
             active.current?.controller.abort();
             active.current = null;
             setLocal({ state: "idle" });
             setProvider({ state: "idle" });
             setRetrying(false);
+            setQueryError("");
             onQueryChange(event.target.value);
           }} />
       </label>
       <button type="submit" disabled={disabled || !query.trim()}>Search</button>
     </form>
+    {queryError && <p id="disc-identification-query-error" className={styles.error} role="alert">{queryError}</p>}
     {(["local", "provider"] as const).map((source) => {
       const outcome = source === "local" ? local : provider;
-      if (outcome.state === "idle") return null;
       const candidates = "candidates" in outcome ? outcome.candidates : [];
-      return <fieldset key={source} className={styles.results} disabled={disabled}>
-        <legend>{source === "local" ? "Local Catalog" : "TMDB"}</legend>
-        <p className={styles.searchStatus} role="status">{statusMessage(source, outcome.state)}</p>
+      const idle = outcome.state === "idle";
+      return <fieldset key={source} className={idle ? styles.idleResults : styles.results} disabled={disabled}>
+        <legend hidden={idle}>{source === "local" ? "Local Catalog" : "TMDB"}</legend>
+        <p className={styles.searchStatus} role="status">{statusMessage(source, outcome)}</p>
         {candidates.map((candidate) => {
           const key = candidateKey(candidate);
           return <label key={key} className={styles.candidate}>
-            <input type="radio" name="identification-candidate" checked={selected !== null && candidateKey(selected) === key}
+            <input type="radio" name="identification-candidate" checked={selected?.selection.token === candidate.selection.token}
               onChange={() => choose(candidate)} />
             <span>
               <strong>{candidate.title}</strong>

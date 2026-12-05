@@ -46,8 +46,8 @@
 .results { display: grid; gap: .45rem; min-inline-size: 0; margin: 0 0 .8rem; padding: .6rem; border: 1px solid #506c5f; border-radius: .625rem; }
 .results legend { padding: 0 .25rem; }
 .results button { justify-self: start; }
+.idleResults { margin: 0; padding: 0; border: 0; }
 .searchStatus { margin: 0; color: #c8d9cf; }
-.searchStatus:empty { display: none; }
 .candidate { display: flex; align-items: center; gap: .75rem; padding: .6rem; border: 1px solid #334a3e; border-radius: .45rem; background: #0d1a15; cursor: pointer; }
 .candidate:has(input:checked) { border-color: #efca84; }
 .candidate input { accent-color: #efca84; }

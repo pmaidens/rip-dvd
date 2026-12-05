@@ -1,6 +1,6 @@
 import type {
-  CatalogMetadataCandidate,
   CatalogMetadataLookup,
+  CatalogMetadataSearchCandidate,
   CatalogMetadataSeason,
   CatalogMetadataTvDetails,
 } from "./catalog-automation.js";
@@ -42,7 +42,7 @@ function yearFromDate(value: unknown): number | null {
     : null;
 }
 
-function candidate(value: unknown): CatalogMetadataCandidate | null {
+function candidate(value: unknown): CatalogMetadataSearchCandidate | null {
   const item = record(value);
   const id = integer(item?.id);
   const mediaType = item?.media_type;

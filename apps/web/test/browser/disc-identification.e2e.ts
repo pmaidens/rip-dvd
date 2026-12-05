@@ -252,9 +252,8 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
     });
     const duration = info.project.name === "desktop" ? 3500 : 3550;
     const original = await inspectDvd(access, drive.id, "TERN_SIGNAL_S01D02", duration);
-    if (access.catalog.searchMediaItems({ query: "A Tern Signal", limit: 1 }).length === 0) {
-      access.catalog.createMediaItem({ kind: "movie", title: "A Tern Signal", year: 2020 });
-    }
+    const localTitle = `A Tern Signal ${info.project.name}`;
+    const localItem = access.catalog.createMediaItem({ kind: "movie", title: localTitle, year: 2020 });
     access.discIdentification.save({
       discRecordId: original.inspection.discRecordId!, mutationKey: `synthetic-search-previous-${info.project.name}`,
       expectedDecisionRevision: 0, identity: { kind: "movie", title: "The Cloud Compass", seasonNumber: null },
@@ -270,8 +269,13 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
     const manual = dialog.getByRole("button", { name: "Enter a title manually" });
     const manualTitle = dialog.getByLabel("Title", { exact: true });
     await expect(query).toHaveValue("Tern Signal");
+    await query.fill("!!!");
+    await search.click();
+    await expect(dialog.getByRole("alert")).toHaveText("Enter a title with at least one letter or number.");
+    await expect(provider).toHaveCount(0);
+    await query.fill("Tern Signal");
 
-    let attempts = 0;
+    let failProvider = false;
     let releaseOlder!: () => void;
     let startedOlder!: () => void;
     const olderStarted = new Promise<void>((resolve) => { startedOlder = resolve; });
@@ -280,7 +284,8 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
       const { searchParams } = new URL(route.request().url());
       if (searchParams.get("source") === "provider") {
         const title = searchParams.get("query");
-        if (title === "Tern Signal" && ++attempts === 2) {
+        if (title === "Tern Signal" && failProvider) {
+          failProvider = false;
           return route.fulfill({ status: 503 });
         }
         if (title === "Paper Observatory") {
@@ -292,7 +297,17 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
       await route.continue();
     });
     await search.click();
-    await expect(local.getByRole("radio", { name: /A Tern Signal.*Movie.*2020/ })).toBeVisible();
+    await local.getByRole("radio", { name: new RegExp(localTitle) }).check();
+    await expect(local.getByRole("status")).toContainText(/local Catalog match/);
+    await expect(provider.getByRole("status")).toHaveText("1 TMDB match.");
+    await expect(providerMatch).toBeVisible();
+    const renamedTitle = `The Renewed Tern Signal ${info.project.name}`;
+    access.catalog.updateMediaItem(localItem.id, { title: renamedTitle });
+    await search.click();
+    const refreshedLocal = local.getByRole("radio", { name: new RegExp(renamedTitle) });
+    await expect(refreshedLocal).not.toBeChecked();
+    await refreshedLocal.check();
+    await expect(dialog.getByText(new RegExp(`Selected candidate · ${renamedTitle}`))).toBeVisible();
     await providerMatch.check();
     await expect(dialog.getByText("The Cloud Compass · Movie")).toBeVisible();
     await capture(page, `identification-search-${info.project.name}-success`);
@@ -300,9 +315,10 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
     await manual.click();
     await manualTitle.fill("Synthetic preserved draft");
     await dialog.getByRole("button", { name: "Use search results" }).click();
+    failProvider = true;
     await search.click();
     await expect(provider.getByText("TMDB search failed.")).toBeVisible();
-    await expect(local.getByRole("radio")).toBeVisible();
+    await expect(refreshedLocal).toBeVisible();
     await expect(dialog.getByText(/Selected candidate · The Tern Signal/)).toBeVisible();
     await capture(page, `identification-search-${info.project.name}-retry`);
     await provider.getByRole("button", { name: "Retry search" }).click();

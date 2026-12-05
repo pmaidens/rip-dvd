@@ -13,7 +13,7 @@ import {
   type MediaItemId,
 } from "@rip-dvd/data-access";
 
-import { catalogDiscHints, type CatalogMetadataLookup } from "./catalog-automation.js";
+import { catalogDiscLabelHints, type CatalogMetadataLookup } from "./catalog-automation.js";
 import { archivingMetric } from "./disc-intake-presentation.js";
 import { parseMutationKey } from "./mutation-key.js";
 
@@ -23,6 +23,7 @@ const searchLimit = 20;
 const queryLengthLimit = 256;
 const controlCharacters = /[\u0000-\u001f\u007f]/u;
 const digestPattern = /^[a-f0-9]{64}$/;
+const genericLabelWord = /^(?:dvd(?:video|rom|volume|vr|r|rw)?|video(?:ts)?|vts|ts|disc|disk|volume|vol|side|title|generic|unknown|untitled|unlabeled|label|no|new|cd(?:rom)?|data|s|season|d|of|\d+)$/u;
 
 function requireId(value: string | undefined, label: string) {
   if (value === undefined || value.trim() === "" || value.length > 256) {
@@ -45,10 +46,10 @@ function archiveStatus(attempt: ReturnType<DiscIdentificationAccess["findArchive
 
 function suggestedTitleQuery(label: string | null) {
   if (!label) return "";
-  const { query } = catalogDiscHints(label, []);
+  const { query } = catalogDiscLabelHints(label);
   const words = normalizeMediaItemSearchTitle(query);
-  const generic = /^(?:(?:dvd(?:video|rom|volume|vr|r|rw)?|video(?: ?ts| title set)?|vts|disc|disk|volume|vol|side|title|unknown|untitled|unlabeled|label|no|new|cd(?:rom)?|data|s|season|d|of|\d+)\b *)+$/u;
-  return query.length <= queryLengthLimit && /\p{L}/u.test(words) && !generic.test(words) ? query : "";
+  return query.length <= queryLengthLimit && /\p{L}/u.test(words) &&
+    !words.split(" ").every((word) => genericLabelWord.test(word)) ? query : "";
 }
 
 export function readDiscIdentification(access: ConsistentReadAccess, id: string | undefined, inspection?: string) {
