@@ -224,7 +224,7 @@ export type LegacyCatalogSelectionOutcome = {
       | "conflicting_mapping" | "conflicting_subject" | "operator_catalog_exists" | "association_changed";
   }
   | {
-    status: "linked"; mappingId: string; inputRevision: string;
+    status: "linked"; mappingId: string;
     playback: { titleNumber: number; chapterStart: number; chapterEnd: number; effectiveAngle: 1; proofId: string };
   }
 );
@@ -233,6 +233,7 @@ export interface LegacyCatalogMigrationUnit {
   key: string;
   revision: string;
   associationEpoch: number;
+  sourceRevision: string;
   archiveIds: readonly OriginalDiscArchiveId[];
   discRecordId: DiscRecordId | null;
   association: "comparable_fingerprint" | "incomparable_fingerprint";

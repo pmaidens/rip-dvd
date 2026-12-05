@@ -400,6 +400,8 @@ it("retains conflicting TV mappings across archive generations for review, with 
       originalDiscArchiveId: first.archiveId, mediaItemId: episodes[0]!.id, sourceIdentity: { kind: "dvd_title", titleNumber: 1 },
     });
     const initialPlan = access.legacyCatalogMigration.plan()[0]!;
+    access.legacyCatalogMigration.apply(initialPlan);
+    expect(access.discCatalog.read(first.discRecordId).unresolvedLayoutTitleIds).toHaveLength(1);
     // This retained database predates explicit Re-archive Acceptance.
     const secondSource = { id: "synthetic-second-generation-selection" };
     const fixture = new DatabaseSync(databasePath);
@@ -411,8 +413,12 @@ it("retains conflicting TV mappings across archive generations for review, with 
     } finally {
       fixture.close();
     }
-    expect(() => access.legacyCatalogMigration.apply(initialPlan))
-      .toThrow(expect.objectContaining({ code: "STALE_CATALOG_REVISION" }));
+    expect(access.legacyCatalogMigration.apply(initialPlan)).toEqual(initialPlan);
+    expect(access.discCatalog.read(first.discRecordId)).toMatchObject({
+      reviewRequired: true,
+      reviewRequiredDispositions: [{ mediaItemId: episodes[0]!.id }],
+      unresolvedLayoutTitleIds: [expect.any(String), expect.any(String)],
+    });
     const plan = access.legacyCatalogMigration.plan()[0]!;
     expect(plan.discRecordId).toBe(first.discRecordId);
     expect(plan.archiveIds).toHaveLength(2);

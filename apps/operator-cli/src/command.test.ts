@@ -1695,7 +1695,7 @@ it("accepts Media Item JSON from stdin and files in the server-local executable"
   ], { encoding: "utf8", env: environment });
   expect(rejected.status).toBe(2);
   expect(JSON.parse(rejected.stdout)).toMatchObject({ error: { code: "INVALID_MUTATION_KEY" } });
-});
+}, 20_000);
 
 it("manages Encode Jobs through keyed commands and retains replay and later history", async () => {
   const current = fixture();

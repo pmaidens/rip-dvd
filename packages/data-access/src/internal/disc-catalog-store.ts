@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { ACTIVE_ENCODE_WORK_STATUSES } from "../archive-recovery-work.js";
@@ -11,15 +11,15 @@ import { decodeDvdTitleMap, type DvdTitle } from "../dvd-scan.js";
 import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError } from "../errors.js";
 import type { DiscIdentificationDecision, DiscRecordId, MediaItem, MediaItemId, TmdbIdentity } from "../types.js";
 import { applyDispositions, dispositionTitleId, reviewAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
-import { legacySelectionInputRevision } from "./disc-catalog-legacy-evidence.js";
+import { legacyCatalogSourceRevision } from "./disc-catalog-legacy-evidence.js";
 import { adoptSeasonRoster, catalogDigest, readSeasonRoster, saveRosterSnapshot, type InsertCatalogItem } from "./disc-catalog-roster.js";
 import { validateTvMediaItem } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {
   archiveJobs, detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
-  discCatalogRevisions, discCatalogs, discInspections, discInspectionScans, discRecords, discSelections, discSelectionSupersessions, encodeJobs, mediaItems,
+  discCatalogRevisions, discCatalogs, discInspections, discInspectionScans, discRecords, discSelections, encodeJobs, mediaItems,
   dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
-  legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
+  legacyCatalogAssociation, legacyCatalogAssociationEpoch, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
   originalDiscArchives, tmdbRosterSnapshots,
 } from "./schema.js";
 import { requireNonEmpty } from "./validation.js";
@@ -245,23 +245,14 @@ function validImportedTarget(reader: Reader, mapping: Extract<TitleDisposition, 
     (item.parentId === revision.subjectId || (season != null && item.parentId === season.id));
 }
 
-function currentStagedMappingIds(reader: Reader, revisionId: string): Set<string> | null {
-  const staged = reader.select({ key: legacyCatalogMigrationReceipts.key }).from(legacyCatalogMigrationReceipts)
-    .where(eq(legacyCatalogMigrationReceipts.stagedDraftRevision, revisionId)).get();
-  if (!staged) return null;
-  const entries = reader.select({
-    outcome: legacyCatalogSelectionLinks.outcome, selection: discSelections, archive: originalDiscArchives,
-    checkpoint: dvdArchiveEvidenceHeaders.currentManifestDigest,
-  }).from(legacyCatalogSelectionLinks)
-    .innerJoin(discSelections, eq(discSelections.id, legacyCatalogSelectionLinks.selectionId))
-    .innerJoin(originalDiscArchives, eq(originalDiscArchives.id, discSelections.originalDiscArchiveId))
-    .leftJoin(dvdArchiveEvidenceHeaders, eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, originalDiscArchives.id))
-    .leftJoin(discSelectionSupersessions, eq(discSelectionSupersessions.supersededDiscSelectionId, discSelections.id))
-    .where(and(eq(legacyCatalogSelectionLinks.catalogRevisionId, revisionId), eq(discSelections.isCatalogActive, true),
-      isNull(discSelectionSupersessions.supersededDiscSelectionId))).all();
-  return new Set(entries.flatMap(({ outcome, selection, archive, checkpoint }) =>
-    outcome.status === "linked" && outcome.inputRevision === legacySelectionInputRevision(selection, archive, checkpoint)
-      ? [outcome.mappingId] : []));
+function stagedSourcesCurrent(reader: Reader, revisionId: string): boolean {
+  const receipt = reader.select({ outcome: legacyCatalogMigrationReceipts.outcome }).from(legacyCatalogMigrationReceipts)
+    .where(eq(legacyCatalogMigrationReceipts.stagedDraftRevision, revisionId)).get()?.outcome;
+  if (!receipt) return true;
+  const epoch = reader.select({ revision: legacyCatalogAssociationEpoch.revision }).from(legacyCatalogAssociationEpoch)
+    .where(eq(legacyCatalogAssociationEpoch.id, 1)).get()?.revision;
+  return epoch === receipt.associationEpoch &&
+    legacyCatalogSourceRevision(reader, receipt.archiveIds) === receipt.sourceRevision;
 }
 
 function reviewContext(
@@ -276,13 +267,13 @@ function reviewContext(
     .where(and(eq(mediaItems.parentId, active.subjectId), eq(mediaItems.kind, "season"),
       eq(mediaItems.seasonNumber, correctedSeason))).all();
   const seasonId = seasons.length === 1 ? seasons[0]!.id : null;
-  const reviewedStagedMappings = currentStagedMappingIds(reader, active.id);
+  const currentStagedSources = stagedSourcesCurrent(reader, active.id);
   const fits = (item: TitleDisposition) =>
     resolvedSubjectId === active.subjectId && layoutIds.has(dispositionTitleId(item)) &&
     (item.action !== "map" || (
       (correctedSeason === null || (seasonId !== null && item.seasonId === seasonId)) &&
       (item.evidence.kind !== "legacy" ||
-        ((reviewedStagedMappings === null || reviewedStagedMappings.has(item.mappingId)) && validImportedTarget(reader, item, active)))
+        (currentStagedSources && validImportedTarget(reader, item, active)))
     ));
   const carry: TitleDisposition[] = [];
   const review = [...active.reviewRequiredDispositions];

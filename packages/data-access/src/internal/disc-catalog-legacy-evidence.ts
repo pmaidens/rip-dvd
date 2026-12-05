@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import type { LegacyCatalogSelectionOutcome } from "../disc-catalog.js";
@@ -7,7 +7,7 @@ import { decodeDvdTitleMap, isDvdMetadataFingerprint } from "../dvd-scan.js";
 import type { DvdTitleDamageDecisionInspection, OriginalDiscArchiveId } from "../types.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
 import {
-  archiveJobs, archiveRecoveries, detectedDiscs, discInspections, discInspectionScans, discSelections,
+  archiveJobs, archiveRecoveries, detectedDiscs, discInspections, discInspectionScans, discSelections, discSelectionSupersessions,
   dvdArchiveEvidenceHeaders, dvdArchiveEvidenceManifests, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
   encodeClaimSnapshots, encodeJobs, originalDiscArchives,
 } from "./schema.js";
@@ -17,12 +17,21 @@ type Archive = typeof originalDiscArchives.$inferSelect;
 type Selection = typeof discSelections.$inferSelect;
 type Playback = Extract<LegacyCatalogSelectionOutcome, { status: "linked" }>["playback"];
 
-export function legacySelectionInputRevision(selection: Selection, archive: Archive, checkpoint: string | null): string {
-  return catalogDigest([
-    selection.id, selection.mediaItemId, selection.sourceKey, selection.kind, selection.titleNumber,
-    selection.chapterStart, selection.chapterEnd, selection.label, selection.updatedAt,
-    archive.fingerprint, archive.updatedAt, checkpoint,
-  ]);
+export function legacyCatalogSourceRevision(reader: Reader, archiveIds: readonly OriginalDiscArchiveId[]): string {
+  const rows = reader.select({
+    archive: originalDiscArchives, selection: discSelections,
+    supersededBy: discSelectionSupersessions.replacementDiscSelectionId,
+    observation: dvdTitleIdentitySelectionBindings.lastObservationId,
+    bindingState: dvdTitleIdentitySelectionBindings.state,
+    checkpoint: dvdArchiveEvidenceHeaders.currentManifestDigest,
+  }).from(originalDiscArchives)
+    .leftJoin(discSelections, eq(discSelections.originalDiscArchiveId, originalDiscArchives.id))
+    .leftJoin(discSelectionSupersessions, eq(discSelectionSupersessions.supersededDiscSelectionId, discSelections.id))
+    .leftJoin(dvdTitleIdentitySelectionBindings, eq(dvdTitleIdentitySelectionBindings.discSelectionId, discSelections.id))
+    .leftJoin(dvdArchiveEvidenceHeaders, eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, originalDiscArchives.id))
+    .where(inArray(originalDiscArchives.id, [...archiveIds]))
+    .orderBy(asc(originalDiscArchives.id), asc(discSelections.id)).all();
+  return catalogDigest(rows);
 }
 
 export function legacyArchiveLayout(reader: Reader, archive: Archive) {
@@ -71,7 +80,7 @@ export function readLegacyPlayback(
   reader: Reader, archiveId: OriginalDiscArchiveId, selection: Selection,
   original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
   inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
-): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string; checkpointDigest: string | null } | null {
+): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string } | null {
   const checkpoint = reader.select().from(dvdArchiveEvidenceHeaders)
     .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
   if (!checkpoint) {
@@ -88,7 +97,7 @@ export function readLegacyPlayback(
       inspectedTitleNumber: selection.titleNumber, observedChapterCount: title.chapters,
       playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
         proofId: original.originalJobId },
-      path: catalogDigest([original.originalJobId, title, chapterStart, chapterEnd, 1]), checkpointDigest: null,
+      path: catalogDigest([original.originalJobId, title, chapterStart, chapterEnd, 1]),
     };
   }
   if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;
@@ -153,6 +162,5 @@ export function readLegacyPlayback(
       titleNumber: evidence.displayTitleNumber, chapterStart, chapterEnd, effectiveAngle: 1, proofId: evidence.id,
     },
     path: catalogDigest([evidence.contentDigest, chapterStart, chapterEnd, evidence.angleNumber]),
-    checkpointDigest: checkpoint.currentManifestDigest,
   };
 }

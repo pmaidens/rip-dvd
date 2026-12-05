@@ -9,7 +9,7 @@ import type {
 import { DiscCatalogError } from "../errors.js";
 import type { DiscRecordId, DvdTitleDamageDecisionInspection, MediaItem, MediaItemId, OriginalDiscArchiveId } from "../types.js";
 import { sourcesOverlap, unresolvedTitles } from "./disc-catalog-dispositions.js";
-import { legacyArchiveLayout, legacySelectionInputRevision, readLegacyPlayback } from "./disc-catalog-legacy-evidence.js";
+import { legacyArchiveLayout, legacyCatalogSourceRevision, readLegacyPlayback } from "./disc-catalog-legacy-evidence.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
 import { catalogLayout, insertCatalogRevision, readDiscCatalogLayout } from "./disc-catalog-store.js";
 import { validateTvMediaItem } from "./media-item-validation.js";
@@ -149,10 +149,7 @@ export function createLegacyCatalogMigrationAccess(
           },
           subjectId: target.subjectId, kind: target.kind,
         });
-        return {
-          ...reference, status: "linked", mappingId, playback: proof.playback,
-          inputRevision: legacySelectionInputRevision(selection, member.archive, proof.checkpointDigest),
-        };
+        return { ...reference, status: "linked", mappingId, playback: proof.playback };
       });
       const conflicting = new Set<string>();
       const possible = [...mappings.values()];
@@ -182,10 +179,12 @@ export function createLegacyCatalogMigrationAccess(
       const kept = possible.filter(({ value }) => keptIds.has(value.mappingId));
       const dispositions = kept.map(({ value }) => value);
       const unresolvedTitleIds = unresolvedTitles(layout, dispositions);
+      const sourceRevision = legacyCatalogSourceRevision(reader, archiveIds);
       const entry: LegacyCatalogMigrationUnit = {
         key,
-        revision: catalogDigest([key, associationEpoch, layout, rows, outcomes, selections, archives, operatorCatalog, record?.identificationSubjectRevision ?? 0]),
-        associationEpoch,
+        revision: catalogDigest([key, associationEpoch, sourceRevision, layout, rows, outcomes, selections,
+          operatorCatalog, record?.identificationSubjectRevision ?? 0]),
+        associationEpoch, sourceRevision,
         archiveIds,
         discRecordId,
         association: fingerprint ? "comparable_fingerprint" : "incomparable_fingerprint",
