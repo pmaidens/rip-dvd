@@ -188,7 +188,7 @@ export function DiscIntakeCandidate() {
           focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
         }
         if (focused instanceof HTMLElement && focused === identifyButton.current) {
-          const { discRecordId, driveId } = focused.dataset;
+          const { discRecordId, identificationDriveId: driveId } = focused.dataset;
           if (discRecordId && driveId) identificationReturn.current ??= { discRecordId, driveId, focusedButton: focused };
         }
         setOverview(snapshot);
@@ -270,7 +270,8 @@ export function DiscIntakeCandidate() {
   }
 
   function handleArrow(event: KeyboardEvent<HTMLElement>) {
-    if (!multiple || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!multiple || event.target === identifyButton.current ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     const focusedChip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-drive-id]");
     const from = focusedChip?.dataset.driveId ?? selectedId;
@@ -438,7 +439,7 @@ export function DiscIntakeCandidate() {
           </div>
           <DriveObservation drive={selected} lastKnown={lastKnown} identificationAction={
             recordId && insertion && <button key={recordId} ref={identifyButton} type="button"
-              data-disc-record-id={recordId} data-drive-id={selected.id}
+              data-disc-record-id={recordId} data-identification-drive-id={selected.id}
               onClick={() => openIdentification({
                 discRecordId: recordId, inspectionId: insertion.inspection.id, driveId: selected.id, label: insertion.label,
               })}>

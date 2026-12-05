@@ -56,12 +56,17 @@ test("keeps the original draft and save through Archiving, removal and replaceme
       devicePath: `/dev/synthetic-identification-${info.project.name}`,
       displayName: driveName, isEnabled: true, isPresent: true,
     });
+    access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-identification-neighbor-${info.project.name}`,
+      isEnabled: true, isPresent: true,
+    });
     const originalLabel = "Synthetic harbour disc";
     const original = await inspectDvd(access, drive.id, originalLabel, info.project.name === "desktop" ? 2700 : 2710);
     access.archiveRequests.create({ detectedDiscId: original.disc.id });
     const claim = access.archiveJobs.startForInspection(original.inspection.id, "synthetic-identification-worker")!;
     access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 } });
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    const driveUrl = `/discs/candidate?drive=${drive.id}`;
+    await page.goto(driveUrl);
     const action = page.getByRole("button", { name: "Identify disc", exact: true });
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
     const close = dialog.getByRole("button", { name: "Close", exact: true });
@@ -69,6 +74,9 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     const title = dialog.getByLabel("Title");
     const selectedDriveHeading = page.locator("main h2");
 
+    await action.press("ArrowRight");
+    await expect(action).toBeFocused();
+    await expect(page).toHaveURL(driveUrl);
     await action.click();
     await expect(close).toBeFocused();
     await expect(dialog.getByText(originalLabel, { exact: true })).toBeVisible();
