@@ -8,7 +8,7 @@ import type {
 } from "@rip-dvd/application";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { candidateHref, inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
@@ -43,20 +43,44 @@ function words(code: string) {
   return code.replaceAll("_", " ");
 }
 
-function ReadStatus({ read, missing, stale, unavailable, retry, startOver }: {
+function RecoveryButton({ target, recover, children }: {
+  target: RefObject<HTMLElement | null>;
+  recover: () => void;
+  children: ReactNode;
+}) {
+  const action = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    const button = action.current;
+    return () => {
+      // A polling response can clear a focused recovery action as well.
+      if (document.activeElement === button) target.current?.focus({ preventScroll: true });
+    };
+  }, [target]);
+
+  return <button type="button" ref={action} onClick={() => {
+    target.current?.focus({ preventScroll: true });
+    recover();
+  }}>{children}</button>;
+}
+
+function ReadStatus({ read, missing, stale, unavailable, retry, startOver, focusTarget }: {
   read: InspectionRead<unknown>;
   missing: string;
   stale?: string;
   unavailable?: string;
   retry: () => void;
   startOver?: () => void;
+  focusTarget: RefObject<HTMLElement | null>;
 }) {
   if (read.error === "missing") return <p role="status">{missing}</p>;
   if (read.error === "stale") return <p role="status">
-    {stale ?? "The evidence changed."} <button type="button" onClick={startOver}>First page</button>
+    {stale ?? "The evidence changed."}{" "}
+    <RecoveryButton target={focusTarget} recover={startOver ?? retry}>First page</RecoveryButton>
   </p>;
   if (read.error === "temporary") return <p role="status">
-    {unavailable ?? "This section is temporarily unavailable."} <button type="button" onClick={retry}>Try again</button>
+    {unavailable ?? "This section is temporarily unavailable."}{" "}
+    <RecoveryButton target={focusTarget} recover={retry}>Try again</RecoveryButton>
   </p>;
   return read.pending && !read.value ? <p role="status">Loading…</p> : null;
 }
@@ -80,20 +104,11 @@ function HistoryPage<C extends HistoryCollection>({ id, collection, title, child
     else setCursor(undefined);
   }
 
-  function recheck() {
-    region.current?.focus({ preventScroll: true });
-    read.reload();
-  }
-
-  function recoverFirstPage() {
-    region.current?.focus({ preventScroll: true });
-    firstPage();
-  }
-
   return (
     <div className={styles.collection} ref={region} role="group" tabIndex={-1} aria-label={labels[collection]}>
       <ReadStatus read={read} missing="The requested record or title is unavailable."
-        stale="This page no longer matches the recorded evidence." retry={recheck} startOver={recoverFirstPage} />
+        stale="This page no longer matches the recorded evidence." retry={() => read.reload()}
+        startOver={firstPage} focusTarget={region} />
       {collection === "attempts" && (
         <div className={styles.controls}>
           <button type="button" onClick={firstPage}>Refresh history</button>
@@ -104,7 +119,7 @@ function HistoryPage<C extends HistoryCollection>({ id, collection, title, child
       {page?.reason && (
         <div className={styles.controls}>
           <p role="status">{page.reason}</p>
-          <button type="button" onClick={recheck}>Check for evidence</button>
+          <RecoveryButton target={region} recover={() => read.reload()}>Check for evidence</RecoveryButton>
         </div>
       )}
       {page?.availability === "available" && (page.items.length > 0 ? children(page) :
@@ -215,15 +230,11 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
     }
   }
 
-  function recheck() {
-    region.current?.focus({ preventScroll: true });
-    read.reload();
-  }
-
   return (
     <div className={styles.collection} ref={region} role="group" tabIndex={-1} aria-label="Attempt report evidence">
       <Link href={closeHref} scroll={false}>Close report</Link>
-      <ReadStatus read={read} missing="This attempt is unavailable for the Disc Inspection." retry={recheck} />
+      <ReadStatus read={read} missing="This attempt is unavailable for the Disc Inspection."
+        retry={() => read.reload()} focusTarget={region} />
       {report && (
         <>
           <p>
@@ -233,7 +244,7 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
           {report.reason && (
             <div className={styles.controls}>
               <p role="status">{report.reason}</p>
-              <button type="button" onClick={recheck}>Check for report</button>
+              <RecoveryButton target={region} recover={() => read.reload()}>Check for report</RecoveryButton>
             </div>
           )}
           {text && (
@@ -276,6 +287,7 @@ export function DiscInspectionDetails({ id }: { id: string }) {
   const read = useDiscInspectionRead<{ item: DiscInspectionSummary }>(`/api/operations?${summaryQuery}`, { intervalMs: 3000 });
   const item = read.value?.item;
   const driveId = params.get("drive") || item?.opticalDriveId;
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const reportHeading = useRef<HTMLHeadingElement>(null);
 
@@ -290,10 +302,11 @@ export function DiscInspectionDetails({ id }: { id: string }) {
           <Link href={candidateHref(driveId, inspectionReturnFocus(id, triggeringAttemptId))}>Back to Disc intake</Link>
           <h1 ref={heading} tabIndex={-1}>Disc Inspection</h1>
         </div>
-        <button type="button" onClick={() => read.reload()}>Refresh</button>
+        <button type="button" ref={refreshButton} onClick={() => read.reload()}>Refresh</button>
       </header>
 
       <ReadStatus read={read} missing="This Disc Inspection is unavailable." retry={() => read.reload()}
+        focusTarget={refreshButton}
         unavailable={item ? "Current state is temporarily unavailable. Showing the last known state." : undefined} />
       {item && <InspectionState item={item} />}
 

@@ -212,6 +212,15 @@ test("loads technical evidence on demand and recovers a failed or stale section 
       ] },
     });
     const { id } = started.inspection;
+    let failSummary = true;
+    await page.route("**/api/operations?*", async (route) => {
+      if (failSummary) {
+        failSummary = false;
+        await route.fulfill({ status: 503 });
+      } else {
+        await route.continue();
+      }
+    });
     let titleReads = 0;
     let staleChapterPage = true;
     await page.route("**/api/disc-intake/history?*", async (route) => {
@@ -228,6 +237,9 @@ test("loads technical evidence on demand and recovers a failed or stale section 
 
     await page.goto(`/discs/inspections/${id}`);
     await expect(page.getByRole("heading", { name: "Disc Inspection", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Try again" }).press("Enter");
+    await expect(page.getByText("Current insertion", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeFocused();
     expect(titleReads).toBe(0);
     await page.getByText("Technical evidence", { exact: true }).click();
     await expect(page.getByText("This section is temporarily unavailable.", { exact: false })).toBeVisible();
