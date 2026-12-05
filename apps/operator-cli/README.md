@@ -913,8 +913,12 @@ Optical Drives, including disabled and disconnected drives. `observedAt` is
 the time of the snapshot. Drives are ordered by registration time and ID.
 Each drive reports configuration, connection and insertion separately. An
 `inserted` observation includes the current Disc Inspection and available
-durable work IDs. `empty` requires a worker observation. `unknown` means
-the application lacks a current insertion observation for that drive.
+durable work IDs. `archiveJob` is the attempt bound to that insertion.
+`originalDiscArchive.initialJob` identifies the saved archive's source
+attempt and includes its recorded timing. `unavailable` identifies related
+records that the application could not resolve. `empty` requires a worker
+observation. `unknown` means the application lacks a current insertion
+observation for that drive.
 
 The same snapshot powers the monitoring candidate at `/discs/candidate`.
 Open `/discs` for operator actions.

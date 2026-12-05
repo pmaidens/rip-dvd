@@ -1,5 +1,8 @@
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-support";
+import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
+import { beginSettledDiscInspectionForTest, createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
 import { saveTimingArchive, startTimingAttempt } from "./archive-job-timing.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -72,6 +75,18 @@ it("binds progress and timing to the actual insertion and clears them after remo
       id: opticalDriveId, insertion: { state: "empty", observedAt: expect.any(String) },
     }] } });
 
+    const probe = access.discInspections.beginOrResume({
+      opticalDriveId, mediaGeneration: "synthetic-unproven-insertion", mediaCapacityBytes: null,
+    });
+    expect(await overview()).toMatchObject({ result: { drives: [{ id: opticalDriveId, insertion: { state: "empty" } }] } });
+    access.discInspections.recordSettlingObservation(probe.claim!, {
+      mediaGeneration: probe.inspection.mediaGeneration, mediaCapacityBytes: 2048,
+    });
+    expect(await overview()).toMatchObject({ result: { drives: [{ id: opticalDriveId, insertion: {
+      state: "inserted", inspection: { id: probe.inspection.id, phase: "settling" }, archiveJob: null,
+    } }] } });
+    access.discInspections.clearCurrent({ opticalDriveId });
+
     const settled = beginSettledDiscInspectionForTest(access, {
       opticalDriveId, mediaGeneration: "synthetic-reinsertion", mediaCapacityBytes: 2048,
     });
@@ -104,10 +119,60 @@ it("reports the saved archive and the recorded duration of its exact source atte
     expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({
       exitCode: 0, result: { drives: [{ insertion: {
         state: "inserted",
-        originalDiscArchive: { id: archive.id },
+        originalDiscArchive: { id: archive.id, initialJob: {
+          id: sourceJobId, progress: null, timing: { state: "final", elapsedSeconds: 9 },
+        } },
         archiveRecovery: { id: "synthetic-timing-recovery", attemptId: "synthetic-timing-recovery:attempt:1" },
         checkpoint: { revision: 1, id: "synthetic-saved-timing-evidence-manifest" },
-        archiveJob: { id: sourceJobId, progress: null, timing: { state: "final", elapsedSeconds: 9 } },
+      } }] },
+    });
+
+    const second = access.catalog.upsertOpticalDrive({
+      devicePath: "/dev/synthetic-second", displayName: "Synthetic second drive", isEnabled: false, isPresent: false,
+    });
+    const sqlite = new DatabaseSync(fixture.databasePath);
+    try {
+      // Simulate an externally damaged checkpoint in this isolated database.
+      sqlite.exec("DROP TRIGGER dvd_evidence_manifest_update_guard");
+      sqlite.prepare("UPDATE dvd_archive_evidence_manifests SET manifest_digest = ? WHERE original_disc_archive_id = ?")
+        .run("0".repeat(64), archive.id);
+    } finally {
+      sqlite.close();
+    }
+    const broken = await fixture.run(["disc-intake", "overview"]);
+    expect(broken).toMatchObject({ exitCode: 0 });
+    expect(broken.result).toMatchObject({ drives: expect.arrayContaining([
+      expect.objectContaining({ id: second.id }),
+      expect.objectContaining({ insertion: expect.objectContaining({
+        state: "inserted", originalDiscArchive: { id: archive.id, initialJob: null },
+        checkpoint: null, unavailable: ["checkpoint"],
+      }) }),
+    ]) });
+  } finally {
+    vi.useRealTimers();
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("keeps a pending Re-archive Request separate from the saved archive's source job", async () => {
+  const { fixture, access, claim } = await startTimingAttempt();
+  try {
+    vi.setSystemTime(new Date("2026-01-01T00:00:10.250Z"));
+    const saved = access.archiveJobs.publish(claim, {
+      archivePath: join(fixture.originalsLibraryPath, "synthetic-source.iso"), sizeBytes: 2048,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(2048),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+    });
+    const rearchive = access.archiveRequests.submitRearchive({
+      sourceArchiveId: saved.originalDiscArchiveId!, mutationKey: "synthetic-rearchive-key",
+    });
+    expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({
+      exitCode: 0, result: { drives: [{ insertion: {
+        state: "inserted", archiveRequest: { id: rearchive.id, status: "pending" }, archiveJob: null,
+        originalDiscArchive: { id: saved.originalDiscArchiveId, initialJob: {
+          id: claim.id, archiveRequestId: claim.archiveRequestId, timing: { state: "final", elapsedSeconds: 10 },
+        } },
       } }] },
     });
   } finally {

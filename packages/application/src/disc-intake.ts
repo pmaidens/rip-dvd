@@ -4,12 +4,14 @@ import type {
   DiscInspection,
   OpticalDrive,
 } from "@rip-dvd/data-access";
+import { DomainInvariantError } from "@rip-dvd/data-access";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import { readDetectedDiscArchiveRequest } from "./operations.js";
 
 function describeJob(job: ArchiveJob, observedAt: Date) {
   return {
     id: job.id,
+    archiveRequestId: job.archiveRequestId,
     discInspectionId: job.discInspectionId,
     status: job.status,
     phase: job.progressPhase,
@@ -21,50 +23,71 @@ function describeJob(job: ArchiveJob, observedAt: Date) {
   };
 }
 
+function describeInspection(inspection: DiscInspection) {
+  const hashing = inspection.status === "running" && inspection.phase === "hashing_content";
+  return {
+    id: inspection.id,
+    status: inspection.status,
+    phase: inspection.phase,
+    retryRequested: inspection.manualRetryRequestedAt !== null,
+    rateBytesPerSecond: hashing ? inspection.bytesPerSecond : null,
+    etaSeconds: hashing ? inspection.etaSeconds : null,
+  };
+}
+
 function readInsertedDisc(access: ConsistentReadAccess, inspection: DiscInspection, observedAt: Date) {
   const disc = inspection.detectedDiscId === null ? undefined :
     access.catalog.listDetectedDiscs(undefined, { ids: [inspection.detectedDiscId] })[0];
-  const { request, unavailable } = disc === undefined ? { request: null, unavailable: false } :
+  const { request, unavailable: requestUnavailable } = disc === undefined ? { request: null, unavailable: false } :
     readDetectedDiscArchiveRequest(access, disc.id);
+  const unavailable: ("archive_request" | "original_disc_archive" | "archive_recovery" | "checkpoint")[] = [];
+  if (requestUnavailable) unavailable.push("archive_request");
+  function readRelated<T>(kind: (typeof unavailable)[number], read: () => T): T | null {
+    try {
+      return read();
+    } catch (error) {
+      if (!(error instanceof DomainInvariantError)) throw error;
+      unavailable.push(kind);
+      return null;
+    }
+  }
+
   const latestJob = request ? access.archiveJobs.listLatestForRequests([request.id])[0] : undefined;
   const fulfilledArchiveId = request?.status === "fulfilled" && latestJob?.status === "completed"
     ? latestJob.originalDiscArchiveId : null;
   const archiveId = fulfilledArchiveId ?? (disc?.status === "archived"
-    ? access.catalog.findOriginalDiscArchiveIdForDetectedDisc(disc.id) : null);
-  const checkpoint = archiveId ? access.catalog.findDvdArchiveEvidenceHeader(archiveId) : null;
-  const recovery = archiveId ? access.catalog.findArchiveRecovery(archiveId) : null;
+    ? readRelated("original_disc_archive", () => access.catalog.findOriginalDiscArchiveIdForDetectedDisc(disc.id)) : null);
+  if (archiveId === null && disc?.status === "archived" && !unavailable.includes("original_disc_archive")) {
+    unavailable.push("original_disc_archive");
+  }
+  const checkpoint = archiveId ? readRelated("checkpoint", () => access.catalog.findDvdArchiveEvidenceHeader(archiveId)) : null;
+  const recovery = archiveId ? readRelated("archive_recovery", () => access.catalog.findArchiveRecovery(archiveId)) : null;
 
   // A request can follow the same disc to another insertion. Its old attempt's
-  // progress cannot. A saved archive has its own durable source attempt.
+  // progress cannot. A saved archive has its own durable initial attempt.
   const currentJob = latestJob?.discInspectionId === inspection.id && request?.status !== "pending"
-    ? latestJob : undefined;
-  const savedJob = archiveId && (!currentJob || currentJob.status === "completed")
-    ? checkpoint ? access.archiveJobs.find(checkpoint.sourceArchiveJobId) :
-      access.archiveJobs.listForArchive(archiveId).reverse().find(({ status }) => status === "completed")
-    : undefined;
-  const job = savedJob ?? currentJob;
+    ? latestJob : null;
+  let initialJob: ArchiveJob | null = null;
+  if (checkpoint) {
+    initialJob = access.archiveJobs.find(checkpoint.sourceArchiveJobId);
+  } else if (archiveId && !unavailable.includes("checkpoint")) {
+    const published = access.archiveJobs.listForArchive(archiveId).reverse().find(({ status }) => status === "completed");
+    if (recovery || published?.evidenceFormat != null) unavailable.push("checkpoint");
+    else initialJob = published ?? null;
+  }
 
   return {
     state: "inserted" as const,
     observedAt: inspection.updatedAt.toISOString(),
     label: disc?.volumeLabel ?? inspection.volumeLabel,
-    inspection: {
-      id: inspection.id,
-      status: inspection.status,
-      phase: inspection.phase,
-      retryRequested: inspection.manualRetryRequestedAt !== null,
-      rateBytesPerSecond: inspection.status === "running" && inspection.phase === "hashing_content"
-        ? inspection.bytesPerSecond : null,
-      etaSeconds: inspection.status === "running" && inspection.phase === "hashing_content"
-        ? inspection.etaSeconds : null,
-    },
+    inspection: describeInspection(inspection),
     detectedDisc: disc ? { id: disc.id } : null,
     archiveRequest: request ? { id: request.id, status: request.status } : null,
-    archiveRequestUnavailable: unavailable,
-    archiveJob: job ? describeJob(job, observedAt) : null,
-    originalDiscArchive: archiveId ? { id: archiveId } : null,
+    archiveJob: currentJob ? describeJob(currentJob, observedAt) : null,
+    originalDiscArchive: archiveId ? { id: archiveId, initialJob: initialJob ? describeJob(initialJob, observedAt) : null } : null,
     archiveRecovery: recovery ? { id: recovery.id, attemptId: recovery.attemptId, status: recovery.status } : null,
     checkpoint: checkpoint ? { id: checkpoint.currentManifestId, revision: checkpoint.currentManifestRevision } : null,
+    unavailable,
   };
 }
 
@@ -95,10 +118,19 @@ function readInsertion(
   observedAt: Date,
 ) {
   if (drive.isPresent && drive.isEnabled) {
-    if (inspection) return readInsertedDisc(access, inspection, observedAt);
+    if (inspection) {
+      const awaitingCapacity = (inspection.phase === "settling" || inspection.phase === "retry_wait") &&
+        inspection.mediaCapacityBytes === null && inspection.settlingBaselineCapacityBytes === null;
+      if (!awaitingCapacity) return readInsertedDisc(access, inspection, observedAt);
+      // The worker may start settling before it can tell an empty drive from
+      // a new insertion. Keep the confirmed empty observation during that probe.
+      if (!emptyObservedAt || inspection.phase !== "settling" || inspection.status !== "running") {
+        return { state: "unknown" as const, inspection: describeInspection(inspection) };
+      }
+    }
     if (emptyObservedAt) return { state: "empty" as const, observedAt: emptyObservedAt.toISOString() };
   }
-  return { state: "unknown" as const };
+  return { state: "unknown" as const, inspection: null };
 }
 
 export function readDiscIntakeOverview(access: ConsistentReadAccess) {

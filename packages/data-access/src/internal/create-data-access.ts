@@ -21086,7 +21086,7 @@ export function createDataAccessInternal(
               "Disc Inspection requires an enabled, present Optical Drive",
             );
           }
-          if (drive.emptyObservedAt !== null) {
+          if (mediaCapacityBytes !== null && drive.emptyObservedAt !== null) {
             transaction.update(opticalDrives).set({ emptyObservedAt: null })
               .where(eq(opticalDrives.id, drive.id)).run();
           }
@@ -21570,6 +21570,11 @@ export function createDataAccessInternal(
             stableObservationCount >=
               DISC_INSPECTION_SETTLING_OBSERVATION_TARGET &&
             quietWindowElapsed >= DISC_INSPECTION_SETTLING_QUIET_WINDOW_MS;
+          if (mediaCapacityBytes !== null) {
+            transaction.update(opticalDrives).set({ emptyObservedAt: null })
+              .where(and(eq(opticalDrives.id, current.opticalDriveId), isNotNull(opticalDrives.emptyObservedAt)))
+              .run();
+          }
           const observed = requireRow(
             transaction
               .update(discInspections)
@@ -22199,11 +22204,8 @@ export function createDataAccessInternal(
               ),
             )
             .get();
-          if (
-            input.mediaGeneration !== undefined &&
-            input.mediaGeneration === current?.mediaGeneration
-          ) {
-            return current ?? null;
+          if (current && input.mediaGeneration === current.mediaGeneration) {
+            return current;
           }
           const reasonCode = input.reasonCode ?? "no_medium";
           const empty = reasonCode === "no_medium";

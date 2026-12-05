@@ -12,9 +12,9 @@ const archiving = {
   state: "inserted", observedAt, label: "Synthetic feature disc",
   inspection: { id: "synthetic-insertion", status: "completed", phase: "confirming_media", retryRequested: false, rateBytesPerSecond: null, etaSeconds: null },
   detectedDisc: { id: "synthetic-disc" },
-  archiveRequest: { id: "synthetic-request", status: "running" }, archiveRequestUnavailable: false,
+  archiveRequest: { id: "synthetic-request", status: "running" }, unavailable: [],
   archiveJob: {
-    id: "synthetic-job", discInspectionId: "synthetic-insertion", status: "running", phase: "copying",
+    id: "synthetic-job", archiveRequestId: "synthetic-request", discInspectionId: "synthetic-insertion", status: "running", phase: "copying",
     progress: { percent: 38, etaSeconds: 55 },
     timing: { state: "running", elapsedSeconds: 8, startedAt, completedAt: null, observedAt },
   },
@@ -25,14 +25,14 @@ const replacement = {
   inspection: { ...archiving.inspection, id: "synthetic-replacement-insertion", status: "failed" },
   detectedDisc: null, archiveRequest: null, archiveJob: null,
 } as const;
+const completedJob = {
+  ...archiving.archiveJob, status: "completed", progress: null,
+  timing: { ...archiving.archiveJob.timing, state: "final", elapsedSeconds: 14, completedAt: "2026-01-08T10:00:14Z" },
+} as const;
 const terminal = {
-  ...archiving,
-  archiveRequest: { ...archiving.archiveRequest, status: "fulfilled" },
-  originalDiscArchive: { id: "synthetic-archive" },
-  archiveJob: {
-    ...archiving.archiveJob, status: "completed", progress: null,
-    timing: { ...archiving.archiveJob.timing, state: "final", elapsedSeconds: 14, completedAt: "2026-01-08T10:00:14Z" },
-  },
+  ...archiving, archiveRequest: { ...archiving.archiveRequest, status: "fulfilled" },
+  originalDiscArchive: { id: "synthetic-archive", initialJob: completedJob },
+  archiveJob: completedJob,
 } as const;
 
 function snapshot({ middle = archiving, enabled = true, connected = true }:
@@ -189,6 +189,8 @@ test("honors explicit links over per-tab memory and handles absent, single and z
   await chip(page, 3).click();
   const otherTab = await context.newPage();
   await controlObservations(otherTab);
+  await otherTab.goto(candidate);
+  await expect(selected(otherTab, 3)).toBeVisible();
   await otherTab.goto(`${candidate}?drive=synthetic-a`);
   await expect(selected(otherTab, 1)).toBeVisible();
   await page.goto(candidate);
@@ -200,7 +202,7 @@ test("honors explicit links over per-tab memory and handles absent, single and z
   const fallback = snapshot({ enabled: false });
   fallback.drives = fallback.drives.map((drive) => ({ ...drive, configuration: { enabled: false } }));
   backend.respondWith(async () => fallback);
-  await page.evaluate(() => sessionStorage.clear());
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
   await page.goto(candidate);
   await expect(selected(page, 1)).toBeVisible();
   backend.respondWith(async () => ({ ...fallback, drives: [fallback.drives[0]!] }));
@@ -217,6 +219,7 @@ test("retires old observations and keeps progress frozen until fresh facts arriv
   await page.goto(candidate);
   await backend.waitForSources(1);
   await expect(page.getByText("38% of copy processed")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "38% of copy processed" })).toHaveCount(0);
   await expect(page.getByText("Estimated time remaining 55s")).toBeVisible();
   await backend.dispatch("error");
   await expect(page.getByText("Last known.", { exact: true }).first()).toBeVisible();
@@ -247,6 +250,13 @@ test("retires old observations and keeps progress frozen until fresh facts arriv
   await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
   await expect(page.getByText("Provisional, job status unconfirmed")).toHaveCount(0);
   await expect(page.getByText("38% of copy processed")).toHaveCount(0);
+
+  await backend.observe(snapshot({ middle: {
+    ...terminal, archiveJob: null, archiveRequest: { id: "synthetic-rearchive", status: "pending" },
+  } }));
+  await expect(page.getByRole("status").filter({ hasText: "Archive requested" })).toBeVisible();
+  await expect(page.getByText("Original Disc Archive saved", { exact: true })).toBeVisible();
+  await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
 
   await backend.observe(snapshot({ middle: {
     ...replacement,

@@ -13,12 +13,15 @@ const selectionKey = "rip-dvd.disc-intake.drive";
 const focusKey = "discIntakeFocus";
 
 function rememberedDrive() {
-  try { return sessionStorage.getItem(selectionKey); }
+  try { return sessionStorage.getItem(selectionKey) ?? localStorage.getItem(selectionKey); }
   catch { return null; }
 }
 
 function rememberDrive(id: string) {
-  try { sessionStorage.setItem(selectionKey, id); }
+  try {
+    sessionStorage.setItem(selectionKey, id);
+    localStorage.setItem(selectionKey, id);
+  }
   catch { /* URL selection also works when browser storage is unavailable. */ }
 }
 
@@ -27,16 +30,19 @@ function driveStatus(drive: DiscIntakeDrive): { label: string; tone: "neutral" |
   if (!drive.configuration.enabled) return { label: "Disabled", tone: "neutral" };
   if (drive.connection.state === "disconnected") return { label: "Drive disconnected", tone: "fault" };
   if (insertion.state === "empty") return { label: "No disc inserted", tone: "neutral" };
-  if (insertion.state === "unknown") return { label: "Insertion not yet observed", tone: "neutral" };
 
-  const { inspection, archiveJob, archiveRequest, originalDiscArchive } = insertion;
-  if (inspection.retryRequested) return { label: "Retry inspection requested", tone: "active" };
-  if (inspection.status === "failed") return { label: "Disc Inspection failed", tone: "fault" };
-  if (inspection.status === "running") {
-    const label = inspection.phase === "settling" ? "Settling disc" :
-      inspection.phase === "retry_wait" ? "Inspection retry waiting" : "Inspecting disc";
+  const { inspection } = insertion;
+  if (inspection?.retryRequested) return { label: "Retry inspection requested", tone: "active" };
+  if (inspection?.status === "failed") return { label: "Disc Inspection failed", tone: "fault" };
+  if (inspection?.status === "running") {
+    const label = inspection.phase === "retry_wait" ? "Inspection retry waiting" :
+      insertion.state === "unknown" ? "Checking for a disc" :
+      inspection.phase === "settling" ? "Settling disc" : "Inspecting disc";
     return { label, tone: "active" };
   }
+  if (insertion.state === "unknown") return { label: "Insertion not yet observed", tone: "neutral" };
+
+  const { archiveJob, archiveRequest, originalDiscArchive } = insertion;
   if (archiveRequest?.status === "cancellation_requested") return { label: "Cancelling archive", tone: "active" };
   if (archiveJob?.status === "running") {
     const label = archiveJob.phase === "preparing" ? "Preparing archive" :
@@ -45,11 +51,10 @@ function driveStatus(drive: DiscIntakeDrive): { label: string; tone: "neutral" |
     return { label, tone: "active" };
   }
   if (archiveRequest?.status === "needs_attention") return { label: "Archive needs attention", tone: "fault" };
-  if (originalDiscArchive) return { label: "Archive saved", tone: insertion.archiveRecovery ? "neutral" : "saved" };
   if (archiveRequest?.status === "pending") return { label: "Archive requested", tone: "active" };
   if (archiveRequest?.status === "running") return { label: "Archive Request running", tone: "active" };
   if (archiveRequest?.status === "cancelled") return { label: "Archive cancelled", tone: "neutral" };
-  if (insertion.archiveRequestUnavailable) return { label: "Archive Request unavailable", tone: "neutral" };
+  if (originalDiscArchive) return { label: "Archive saved", tone: insertion.archiveRecovery ? "neutral" : "saved" };
   return { label: "Disc inspected", tone: "neutral" };
 }
 
@@ -68,18 +73,30 @@ function DiscFace({ drive }: { drive: DiscIntakeDrive }) {
   );
 }
 
+const unavailableLabels = {
+  archive_request: "Archive Request unavailable",
+  original_disc_archive: "Saved archive association unavailable",
+  archive_recovery: "Archive Recovery unavailable",
+  checkpoint: "Archive checkpoint unavailable",
+};
+
 function DriveObservation({ drive, lastKnown }: { drive: DiscIntakeDrive; lastKnown: boolean }) {
   const { insertion } = drive;
   const status = driveStatus(drive);
   const job = insertion.state === "inserted" ? insertion.archiveJob : null;
+  const archive = insertion.state === "inserted" ? insertion.originalDiscArchive : null;
+  const initialJob = archive?.initialJob ?? null;
+  const timingJob = job && (job.status !== "completed" || !archive) ? job : initialJob;
   const rate = insertion.state === "inserted" ? insertion.inspection.rateBytesPerSecond : null;
   const eta = insertion.state === "inserted" ? job?.progress?.etaSeconds ?? insertion.inspection.etaSeconds : null;
   return (
     <div className={styles.observation}>
-      <p className={styles.primaryStatus} data-tone={status.tone} role="status">
-        <span className={styles.dot} aria-hidden="true" />
-        {lastKnown && <span className="visually-hidden">Last known. </span>}
-        {status.label}
+      <p className={styles.primaryStatus} data-tone={status.tone}>
+        <span className={styles.statusText} role="status">
+          <span className={styles.dot} aria-hidden="true" />
+          {lastKnown && <span className="visually-hidden">Last known. </span>}
+          {status.label}
+        </span>
         {job?.progress && <span className={styles.percent}>{job.progress.percent}% of copy processed</span>}
       </p>
       {insertion.state === "inserted" && <h3>{insertion.label ?? "Unlabeled disc"}</h3>}
@@ -88,9 +105,13 @@ function DriveObservation({ drive, lastKnown }: { drive: DiscIntakeDrive; lastKn
         <div><dt>Connection</dt><dd>{drive.connection.state === "connected" ? "Connected" : "Disconnected"}</dd></div>
         <div><dt>Insertion</dt><dd>{insertion.state === "inserted" ? "Disc inserted" : insertion.state === "empty" ? "Empty" : "Unknown"}</dd></div>
       </dl>
-      {(job || (!lastKnown && (rate !== null || eta !== null))) && (
+      {archive && status.label !== "Archive saved" && <p className={styles.savedArchive}>Original Disc Archive saved</p>}
+      {insertion.state === "inserted" && insertion.unavailable.map((kind) => (
+        <p className={styles.savedArchive} key={kind}>{unavailableLabels[kind]}</p>
+      ))}
+      {(timingJob || (!lastKnown && (rate !== null || eta !== null))) && (
         <div className={styles.measurements}>
-          {job && <ArchiveJobTimingDisplay key={`${job.id}:${job.timing.observedAt}`} timing={job.timing} provisional={lastKnown} />}
+          {timingJob && <ArchiveJobTimingDisplay key={`${timingJob.id}:${timingJob.timing.observedAt}`} timing={timingJob.timing} provisional={lastKnown} />}
           {!lastKnown && rate !== null && <p>Read rate {new Intl.NumberFormat().format(rate)} B/s</p>}
           {!lastKnown && eta !== null && <p>Estimated time remaining {formatDuration(eta)}</p>}
         </div>
