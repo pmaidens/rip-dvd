@@ -85,6 +85,12 @@ async function inspectDvdDiscConfirmation(
   const confirmationProvenance = access.dvdDiscConfirmations
     .listProvenanceForRecovery(archiveRecoveryId);
   const verification = inspection.verification;
+  const verifiedInsertion = verification?.current
+    ? inspection.insertionCandidates.find((candidate) =>
+      candidate.discInspectionId === verification.discInspectionId &&
+      candidate.detectedDiscId === verification.detectedDiscId &&
+      candidate.mediaGeneration === verification.mediaGeneration) ?? null
+    : null;
   const persistedVerification = verification === null
     ? null
     : access.dvdDiscVerifications.find(verification.id);
@@ -140,16 +146,16 @@ async function inspectDvdDiscConfirmation(
       verification.workerExecutionId === null ||
       expiredConfirmationForVerification ||
       inspection.checkpoint === null ||
-      inspection.insertion === null
+      verifiedInsertion === null
     ? null
     : {
         archiveRecoveryId: inspection.archiveRecovery.id,
         originalDiscArchiveId:
           inspection.archiveRecovery.originalDiscArchiveId,
         archiveRecoveryAttemptId: inspection.archiveRecovery.attemptId,
-        discInspectionId: inspection.insertion.discInspectionId,
-        detectedDiscId: inspection.insertion.detectedDiscId,
-        mediaGeneration: inspection.insertion.mediaGeneration,
+        discInspectionId: verifiedInsertion.discInspectionId,
+        detectedDiscId: verifiedInsertion.detectedDiscId,
+        mediaGeneration: verifiedInsertion.mediaGeneration,
         verificationId: verification.id,
         verificationWorkerExecutionId: verification.workerExecutionId,
         verificationOutcome: verification.outcome,
@@ -168,7 +174,7 @@ async function inspectDvdDiscConfirmation(
         inspection.archiveRecovery.originalDiscArchiveId,
       archiveRecoveryAttemptId: inspection.archiveRecovery.attemptId,
       checkpoint: inspection.checkpoint,
-      insertion: inspection.insertion,
+      insertion: verifiedInsertion,
     });
   const authority = confirmationCurrent && latestConfirmation !== null &&
       persistedVerification !== null
@@ -182,7 +188,7 @@ async function inspectDvdDiscConfirmation(
     preview: {
       archiveRecovery: inspection.archiveRecovery,
       checkpoint: inspection.checkpoint,
-      insertion: inspection.insertion,
+      insertion: verifiedInsertion ?? inspection.insertion,
       insertionCandidates: inspection.insertionCandidates,
       verification,
       confirmation: latestConfirmation === null

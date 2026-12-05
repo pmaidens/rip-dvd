@@ -1,0 +1,216 @@
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+
+const reviewDirectory = process.env.RIP_DVD_RECOVERY_SOURCE_REVIEW_DIR;
+test.use({ video: reviewDirectory ? "on" : "retain-on-failure" });
+
+async function capture(page: Page, name: string) {
+  if (!reviewDirectory) return;
+  mkdirSync(reviewDirectory, { recursive: true });
+  await page.screenshot({ path: resolve(reviewDirectory, `${name}.png`), animations: "disabled" });
+}
+
+async function savedArchive(page: Page, project: string) {
+  const variant = project === "desktop" ? "desktop" : "mobile";
+  const recoveryId = `browser-damage-${variant}-recovery`;
+  const response = await page.request.get(`http://127.0.0.1:3100/api/operations?kind=archive-recoveries&id=${recoveryId}`);
+  expect(response.ok()).toBeTruthy();
+  const { item: recovery } = await response.json();
+  return {
+    recoveryId,
+    archiveId: recovery.originalDiscArchiveId as string,
+    pageUrl: `/discs/archives/${recovery.originalDiscArchiveId}`,
+    apiUrl: `**/api/archive-recoveries/${recoveryId}`,
+  };
+}
+
+test("reads Recovery source availability on the installed saved archive route", async ({ page }, info) => {
+  const archive = await savedArchive(page, info.project.name);
+  const read = page.waitForResponse(`${archive.apiUrl}/verification`);
+  await page.goto(archive.pageUrl);
+  const response = await read;
+  expect(response.ok()).toBeTruthy();
+  const { action } = await response.json();
+  const verification = page.getByRole("region", { name: "DVD Disc Verification" });
+  const run = verification.getByRole("button", { name: "Run DVD Disc Verification" });
+  if (action.available) await expect(run).toBeEnabled();
+  else {
+    await expect(run).toBeDisabled();
+    for (const reason of action.blockingReasons) await expect(verification).toContainText(reason.message);
+  }
+  await expect(page.getByRole("region", { name: "Checkpoint reconciliation" })).toBeVisible();
+});
+
+test("verifies the reviewed insertion and requires fresh acknowledgement when confirmation evidence changes", async ({ page }, info) => {
+  const { recoveryId, archiveId, pageUrl, apiUrl } = await savedArchive(page, info.project.name);
+  const digest = "a".repeat(64);
+  const firstInspection = "synthetic-recovery-insertion-1";
+  const verificationInputs = { archiveRecoveryId: recoveryId, discInspectionId: firstInspection, checkpointRevision: 1, checkpointDigest: digest };
+  let status: "queued" | "running" | "completed" | null = null;
+  let revision = 1;
+  let stale = false;
+  let recorded = false;
+  const evidence = () => ({
+    ...verificationInputs,
+    id: `synthetic-verification-${revision}`,
+    status,
+    current: !stale,
+    outcome: status === "completed" ? revision === 1 ? "mismatch" : "inconclusive" : null,
+    checkpointRevision: revision,
+    discInspectionId: `synthetic-recovery-insertion-${revision}`,
+    reasons: status === "completed" ? ["DISC_SAMPLE_MISMATCH"] : [],
+    findings: status === "completed" ? [{ bandIndex: 0, startLba: 12, sectorCount: 1, outcome: "mismatch" }] : [],
+  });
+  const preview = () => ({
+    ...verificationInputs,
+    originalDiscArchiveId: archiveId,
+    archiveRecoveryAttemptId: `synthetic-recovery-attempt-${revision}`,
+    discInspectionId: evidence().discInspectionId,
+    detectedDiscId: `synthetic-detected-disc-${revision}`,
+    mediaGeneration: `synthetic-insertion-${revision}`,
+    verificationId: evidence().id,
+    verificationWorkerExecutionId: "synthetic-verification-worker",
+    verificationOutcome: evidence().outcome,
+    verificationResultDigest: "b".repeat(64),
+    checkpointRevision: revision,
+    acknowledgeMixedSource: true,
+  });
+  await page.route(`${apiUrl}/verification`, async (route) => {
+    if (route.request().method() === "POST") {
+      const { mutationKey, ...inputs } = route.request().postDataJSON();
+      expect(mutationKey).toEqual(expect.any(String));
+      expect(inputs).toEqual(verificationInputs);
+      status = "queued";
+      await route.fulfill({ status: 201, json: { verification: evidence() } });
+      return;
+    }
+    await route.fulfill({ json: {
+      verification: status ? evidence() : null,
+      action: { available: status === null, blockingReasons: [], expectedInputs: verificationInputs },
+    } });
+  });
+  await page.route(`${apiUrl}/confirmation`, async (route) => {
+    const confirmation = { ...preview(), id: "synthetic-confirmation", current: true };
+    if (route.request().method() === "POST") {
+      const { mutationKey, ...inputs } = route.request().postDataJSON();
+      expect(mutationKey).toEqual(expect.any(String));
+      expect(inputs).toEqual(preview());
+      recorded = true;
+      await route.fulfill({ status: 201, json: { confirmation } });
+      return;
+    }
+    const available = status === "completed" && !stale && !recorded;
+    await route.fulfill({ json: {
+      archiveRecovery: { attemptOrdinal: revision },
+      confirmation: recorded ? confirmation : null,
+      provenance: { imageUsesConfirmedSource: recorded, confirmations: recorded ? [{ confirmation, recoveredSectorCount: 2 }] : [] },
+      action: { available, blockingReasons: [], expectedInputs: available ? preview() : null },
+    } });
+  });
+
+  await page.goto(pageUrl);
+  const verification = page.getByRole("region", { name: "DVD Disc Verification" });
+  await expect(verification.getByRole("link", { name: `Intended Disc Inspection ${firstInspection}` })).toHaveAttribute("href", `/discs/inspections/${firstInspection}`);
+  await verification.getByRole("button", { name: "Run DVD Disc Verification" }).click();
+  await expect(verification).toContainText("queued · Current insertion and checkpoint");
+  status = "running";
+  await expect(verification).toContainText("running · Current insertion and checkpoint");
+  status = "completed";
+  const confirmation = page.getByRole("region", { name: "Operator Disc Confirmation" });
+  const open = confirmation.getByRole("button", { name: "Record Operator Disc Confirmation" });
+  await expect(verification).toContainText("completed · mismatch");
+  await verification.getByText("Verification evidence", { exact: true }).click();
+  await expect(verification).toContainText("LBA 12");
+  await open.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Record Operator Disc Confirmation" });
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(dialog).toContainText("Recovery attempt 1 · Checkpoint revision 1");
+  await expect(dialog).toContainText("DVD Disc Verification recorded a mismatch.");
+  await capture(page, `confirmation-review-${info.project.name}`);
+  const acknowledge = dialog.getByRole("checkbox", { name: /mixing source bytes/ });
+  const submit = dialog.getByRole("button", { name: "Record confirmation" });
+  await expect(submit).toBeDisabled();
+  await acknowledge.check();
+  await expect(submit).toBeEnabled();
+
+  stale = true;
+  await expect(dialog).toContainText("The evidence or availability changed.", { timeout: 8_000 });
+  await expect(submit).toBeDisabled();
+  await expect(acknowledge).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+  await expect(verification).toContainText("Stale verification");
+
+  stale = false;
+  revision = 2;
+  await open.click();
+  await expect(dialog).toContainText("Recovery attempt 2 · Checkpoint revision 2");
+  await expect(dialog).toContainText("DVD Disc Verification was inconclusive.");
+  await expect(acknowledge).not.toBeChecked();
+  await expect(submit).toBeDisabled();
+  await acknowledge.check();
+  await submit.click();
+  await expect(confirmation).toContainText("Current Operator Disc Confirmation · inconclusive");
+  await expect(confirmation).toContainText("Source-Continuity Risk");
+  await expect(verification).toContainText("completed · inconclusive");
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+  expect(overflow).toBe(false);
+});
+
+test("replays a lost reconciliation request after reload and shows its recorded result", async ({ page }, info) => {
+  const { recoveryId, pageUrl, apiUrl } = await savedArchive(page, info.project.name);
+  if (info.project.name === "desktop") await page.setViewportSize({ width: 820, height: 900 });
+  const digest = "c".repeat(64);
+  const checkpoint = { revision: 2, manifestDigest: digest };
+  const original = { id: "synthetic-reconciliation-original", archiveRecoveryId: recoveryId, status: "completed", phase: "completed", outcome: "rolled_forward", evidence: {
+    authoritativeCheckpoint: checkpoint, databaseProjectionBefore: { revision: 1 }, databaseProjectionAfter: checkpoint,
+    journal: "removed", uncommittedManifest: "absent",
+  } };
+  const latest = { ...original, id: "synthetic-later-reconciliation", status: "running", phase: "rolling_back", outcome: null, evidence: null };
+  let record: object | null = null;
+  let submitted: string | null = null;
+  await page.route(`${apiUrl}/reconciliation`, async (route) => {
+    if (route.request().method() === "POST") {
+      if (submitted === null) {
+        expect(route.request().postDataJSON()).toEqual({ archiveRecoveryId: recoveryId, mutationKey: expect.any(String) });
+        submitted = route.request().postData();
+        record = { ...original, status: "queued", phase: "queued", outcome: null, evidence: null };
+        await route.abort("failed");
+        return;
+      }
+      expect(route.request().postData()).toBe(submitted);
+      await route.fulfill({ status: 201, json: { reconciliation: original } });
+      return;
+    }
+    await route.fulfill({ json: {
+      reconciliation: record,
+      requirement: { code: "CONSISTENCY_FAULT", message: "Recovery Stop could not settle the archive." },
+      action: { available: record === null, expectedInputs: { archiveRecoveryId: recoveryId }, blockingReasons: [] },
+    } });
+  });
+
+  await page.goto(pageUrl);
+  const reconciliation = page.getByRole("region", { name: "Checkpoint reconciliation" });
+  await expect(reconciliation).toContainText("Recovery Stop could not settle the archive.");
+  const reconcile = reconciliation.getByRole("button", { name: "Reconcile checkpoint" });
+  await reconcile.click();
+  await expect(page.getByText("Outcome not yet confirmed", { exact: false })).toBeVisible();
+  await expect(reconciliation).toContainText("Queued");
+  record = latest;
+  await page.reload();
+  await expect(reconciliation).toContainText("Running · Rolling back the interrupted update");
+  await expect(reconcile).toBeDisabled();
+  await page.getByRole("button", { name: "Replay original request" }).click();
+  await expect(reconciliation).toContainText("Checkpoint rolled forward");
+  await expect(reconciliation).toContainText("Result of the original request");
+  await reconciliation.getByText("Reconciliation evidence", { exact: true }).last().click();
+  await expect(reconciliation.getByText(digest, { exact: true })).toBeVisible();
+  await capture(page, `reconciliation-${info.project.name}`);
+
+  record = { ...latest, status: "failed", failureCode: "WRITER_NOT_QUIESCENT" };
+  await expect(reconciliation).toContainText("Checkpoint fault remains · WRITER_NOT_QUIESCENT");
+  await expect(reconciliation).toContainText("Checkpoint rolled forward");
+});

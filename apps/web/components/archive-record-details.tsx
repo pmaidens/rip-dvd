@@ -3,7 +3,7 @@
 import type { ArchiveAttempt, ArchiveRequestHistoryPage, ArchiveRequestSummary, OriginalArchiveSummary, RecoveryHistoryPage } from "@rip-dvd/application";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { archiveDetailHref, archiveDetailOrigin, candidateHref, inspectionHref, type ArchiveDetailKind } from "../lib/disc-inspection-navigation";
@@ -12,12 +12,12 @@ import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { ArchiveSourceEvidence } from "./archive-source-evidence";
 import { DetailHistoryPage, DisplayedReport, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
+import { RecoverySourceActions } from "./recovery-source-actions";
 import styles from "./disc-intake-details.module.css";
 
 const actionLabels: Record<string, string> = {
   cancel: "Cancel archive request",
   retry: "Retry archive",
-  reconcile: "Reconcile checkpoint",
   stop: "Stop and keep archive",
   resume: "Resume Recovery",
 };
@@ -73,12 +73,13 @@ function ArchiveState({ item }: { item: OriginalArchiveSummary }) {
   </section>;
 }
 
-function RecoveryState({ item, lastKnown, refresh, href, inspectionDetails }: {
+function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, href }: {
   item: OriginalArchiveSummary;
   lastKnown: boolean;
+  refreshRevision: number;
+  onSettled(): void;
   refresh(): void;
   href: string;
-  inspectionDetails: (id: string) => string;
 }) {
   const { recovery, checkpoint } = item;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -95,17 +96,13 @@ function RecoveryState({ item, lastKnown, refresh, href, inspectionDetails }: {
         {recovery.sourceContinuityRisk && <div><dt>Source-Continuity Risk</dt><dd>Recorded</dd></div>}
         {recovery.pauseReason && <div><dt>Pause reason</dt><dd>{words(recovery.pauseReason)}</dd></div>}
         {recovery.faultCode && <div><dt>Fault reason</dt><dd>{recovery.faultCode}</dd></div>}
-        {recovery.reconciliation && <>
-          <div><dt>Checkpoint reconciliation status</dt><dd>{words(recovery.reconciliation.status)}</dd></div>
-          {recovery.reconciliation.phase && <div><dt>Checkpoint reconciliation phase</dt><dd>{words(recovery.reconciliation.phase)}</dd></div>}
-          {recovery.reconciliation.outcome && <div><dt>Checkpoint reconciliation outcome</dt><dd>{words(recovery.reconciliation.outcome)}</dd></div>}
-          {recovery.reconciliation.failureCode && <div><dt>Checkpoint reconciliation fault</dt><dd>{recovery.reconciliation.failureCode}</dd></div>}
-        </>}
       </dl>
       <ArchiveRecoveryControls target={{ controls: recovery.controls, label: item.label || "Unlabelled disc", href }}
         lastKnown={lastKnown} focusFallback={heading} refresh={refresh} />
       <ActionAvailability actions={recovery.availableActions.filter(({ name }) =>
-        name === "reconcile" || !recovery.controls[name].applicable)} lastKnown={lastKnown} />
+        name !== "reconcile" && !recovery.controls[name].applicable)} lastKnown={lastKnown} />
+      <RecoverySourceActions key={recovery.id} archiveId={item.id} recoveryId={recovery.id}
+        label={item.label || "Unlabelled disc"} refreshRevision={refreshRevision} onSettled={onSettled} />
       <EvidenceDisclosure label="Recovery history">
         <DetailHistoryPage<RecoveryHistoryPage>
           url={`/api/disc-intake/history?${new URLSearchParams({ kind: "original-disc-archives", id: item.id })}`}
@@ -126,11 +123,6 @@ function RecoveryState({ item, lastKnown, refresh, href, inspectionDetails }: {
     <EvidenceDisclosure label="Source and checkpoint evidence">
       {!recovery && checkpoint && <p>Recorded checkpoint revision {checkpoint.revision}</p>}
       {item.checkpointAvailability === "unavailable" && <p>Recorded checkpoint identity is unavailable.</p>}
-      {recovery?.verification && <p>DVD Disc Verification {words(recovery.verification.status)} at revision {recovery.verification.checkpointRevision}
-        {recovery.verification.outcome && ` · ${words(recovery.verification.outcome)}`}
-        {recovery.verification.current ? " · Current source and checkpoint" : " · Previous evidence"}.{" "}
-        <Link href={inspectionDetails(recovery.verification.discInspectionId)}>Source Disc Inspection</Link>
-      </p>}
       <ArchiveSourceEvidence key={recovery?.id ?? item.id} archiveId={item.id} recoveryId={recovery?.id} summaryRevision={checkpoint?.revision} />
     </EvidenceDisclosure>
   </section>;
@@ -155,6 +147,11 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
   const heading = useRef<HTMLHeadingElement>(null);
   const reportHeading = useRef<HTMLHeadingElement>(null);
   const refresh = useRef<HTMLButtonElement>(null);
+  const [refreshRevision, setRefreshRevision] = useState(0);
+  function refreshRecovery() {
+    read.reload();
+    setRefreshRevision((revision) => revision + 1);
+  }
 
   useEffect(() => {
     (attemptId ? reportHeading : heading).current?.focus();
@@ -172,7 +169,7 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
         {origin === "notifications" && <p><Link href="/settings#notifications">Notification settings</Link></p>}
         <h1 ref={heading} tabIndex={-1}>{subject}</h1>
       </div>
-      <button ref={refresh} type="button" onClick={() => read.reload()}>Refresh</button>
+      <button ref={refresh} type="button" onClick={refreshRecovery}>Refresh</button>
     </header>
     <ReadStatus read={read} missing={`This ${subject} is unavailable.`} retry={() => read.reload()}
       focusTarget={refresh} unavailable={item ? "Current state is temporarily unavailable. Showing the last known state." : undefined} />
@@ -225,8 +222,8 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
           </div>
         </> : <p>The initial Archive Job is unavailable.</p>}
       </section>
-      <RecoveryState key={item.id} item={item} lastKnown={lastKnown} refresh={() => read.reload()}
-        inspectionDetails={inspectionDetails} href={archiveDetailHref(kind, id, routeOptions)} />
+      <RecoveryState key={item.id} item={item} lastKnown={lastKnown} refreshRevision={refreshRevision} onSettled={read.reload}
+        refresh={refreshRecovery} href={archiveDetailHref(kind, id, routeOptions)} />
     </>}
   </main>;
 }

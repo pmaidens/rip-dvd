@@ -68,8 +68,20 @@ export function inspectDvdRecoveryReconciliation(
     recovery,
     latest,
   );
+  const requirement = latest?.status === "failed" && latest.failureCode !== null
+    ? {
+        code: latest.failureCode,
+        message: "The last reconciliation left a checkpoint fault. Resolve the fault and reconcile again before using the checkpoint.",
+      }
+    : recovery.status === "faulted" && recovery.stopOperationId !== null && recovery.faultCode !== null
+    ? {
+        code: recovery.faultCode,
+        message: "Recovery Stop could not settle the archive. Reconcile the checkpoint to finish checking the saved source.",
+      }
+    : null;
   return {
     archiveRecovery: visibleArchiveRecovery(recovery),
+    requirement,
     checkpoint: access.catalog.findDvdArchiveEvidenceHeader(
       recovery.originalDiscArchiveId,
     ),

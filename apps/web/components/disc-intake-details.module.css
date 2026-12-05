@@ -21,7 +21,7 @@
 
 .header { justify-content: space-between; align-items: end; }
 .header h1 { margin: .35rem 0 0; font-size: clamp(1.75rem, 4vw, 2.55rem); }
-.details :is(h1, h2):focus, .collection:focus-visible { outline: 2px solid #e2bc71; outline-offset: .25rem; }
+.details :is(h1, h2, h3):focus, .collection:focus-visible { outline: 2px solid #e2bc71; outline-offset: .25rem; }
 .details button[aria-disabled="true"] { opacity: .55; cursor: default; }
 
 .facts {
@@ -58,6 +58,29 @@
 .disclosure summary { cursor: pointer; padding: .45rem 0; font-weight: 600; }
 .disclosure .disclosure { margin-inline-start: clamp(.25rem, 2vw, 1rem); }
 .evidenceItems { padding-inline-start: 1.25rem; }
+
+.sourceSection {
+  border-top: 1px solid #2c453a;
+  margin-block: 1.1rem;
+  padding-top: 1rem;
+}
+
+.sourceSection h3 { font-size: 1.1rem; margin: 0 0 .65rem; }
+
+.sourceDialog {
+  width: min(36rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: clamp(1rem, 4vw, 1.5rem);
+  border: 1px solid #416256;
+  border-radius: .85rem;
+  background: #101f1a;
+  color: #f1f6f2;
+  overflow-wrap: anywhere;
+}
+
+.sourceDialog::backdrop { background: rgb(0 0 0 / 70%); }
+.sourceDialog .controls { margin-block-end: 0; }
+.acknowledgement { display: flex; align-items: baseline; gap: .6rem; margin-block-start: .75rem; }
 
 .panel pre {
   padding: .85rem;

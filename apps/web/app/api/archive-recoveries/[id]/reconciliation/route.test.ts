@@ -242,6 +242,15 @@ it("keeps wait pending for reconciliation after a faulted Stop", async () => {
       faultCode: "STORAGE_UNSUPPORTED",
     });
 
+    const inspection = await fixture.run([
+      "archive-recovery", "inspect-reconciliation", recoveryId,
+    ]);
+    expect(inspection.result).toMatchObject({
+      requirement: { code: "STORAGE_UNSUPPORTED", message: expect.stringContaining("Recovery Stop") },
+    });
+    const webInspection = await createDvdRecoveryReconciliationInspectionRoute(recoveryId, () => access);
+    expect(await webInspection.json()).toEqual(inspection.result);
+
     const submitted = await fixture.run([
       "archive-recovery",
       "reconcile",
@@ -684,6 +693,58 @@ it("blocks stable reads after uncertain quiescence until reconciliation succeeds
     access.close();
   }
 });
+
+it.each(["rolled_back", "rolled_forward"] as const)(
+  "replays the original %s evidence after a later reconciliation faults",
+  async (outcome) => {
+    const fixture = createOperatorWorkflowFixture();
+    fixtures.push(fixture);
+    const seeded = await seedRecovery(fixture);
+    const id = seeded.recoveryId;
+    const key = "00000000-0000-4000-8000-000000000578";
+    const originalCommand = ["archive-recovery", "reconcile", id, "--key", key];
+    const submitted = await fixture.run(originalCommand);
+    expect(submitted).toMatchObject({ exitCode: 0, result: { reconciliation: { status: "queued" } } });
+    const access = fixture.openAccess();
+    try {
+      const claim = access.dvdRecoveryReconciliations.claimNext("synthetic-original-worker")!;
+      const checkpoint = { revision: 1, manifestId: "synthetic-manifest-1", manifestDigest: "a".repeat(64) };
+      const next = outcome === "rolled_back" ? checkpoint :
+        { revision: 2, manifestId: "synthetic-manifest-2", manifestDigest: "b".repeat(64) };
+      const evidence = {
+        authoritativeCheckpoint: next,
+        databaseProjectionBefore: checkpoint,
+        databaseProjectionAfter: next,
+        journal: "removed" as const,
+        uncommittedManifest: "absent" as const,
+      };
+      access.dvdRecoveryReconciliations.complete(claim, { outcome, evidence });
+
+      const later = await fixture.run([
+        "archive-recovery", "reconcile", id, "--key", "00000000-0000-4000-8000-000000000579",
+      ]);
+      expect(later.exitCode).toBe(0);
+      const laterClaim = access.dvdRecoveryReconciliations.claimNext("synthetic-later-worker")!;
+      access.dvdRecoveryReconciliations.fail(laterClaim, "WRITER_NOT_QUIESCENT");
+
+      const replay = await fixture.run(originalCommand);
+      const webReplay = await createDvdRecoveryReconciliationRoute(request(id, key), id, () => access, () => "http://localhost:3000");
+      expect(webReplay.status).toBe(201);
+      expect(await webReplay.json()).toEqual(replay.result);
+      expect(replay.result).toMatchObject({ reconciliation: { id: claim.id, status: "completed", outcome, evidence } });
+
+      const inspection = await fixture.run(["archive-recovery", "inspect-reconciliation", id]);
+      const webInspection = await createDvdRecoveryReconciliationInspectionRoute(id, () => access);
+      expect(await webInspection.json()).toEqual(inspection.result);
+      expect(inspection.result).toMatchObject({
+        requirement: { code: "WRITER_NOT_QUIESCENT" },
+        reconciliation: { id: laterClaim.id, status: "failed", failureCode: "WRITER_NOT_QUIESCENT" },
+      });
+    } finally {
+      access.close();
+    }
+  },
+);
 
 it("exposes durable intermediate progress equally through web and CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
