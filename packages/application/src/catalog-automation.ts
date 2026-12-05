@@ -149,7 +149,7 @@ function median(values: readonly number[]): number {
     : ordered[middle] ?? 0;
 }
 
-function likelyDiscKind(titles: readonly DvdTitle[]): CatalogDiscHints["likelyKind"] {
+export function likelyDiscKind(titles: readonly DvdTitle[]): CatalogDiscHints["likelyKind"] {
   const longEpisodeTitles = titles.filter(({ durationSeconds }) =>
     durationSeconds >= 70 * 60 && durationSeconds <= 90 * 60
   );
@@ -203,7 +203,9 @@ function likelyDiscKind(titles: readonly DvdTitle[]): CatalogDiscHints["likelyKi
   return "unknown";
 }
 
-export function catalogDiscLabelHints(discLabel: string): Omit<CatalogDiscHints, "likelyKind"> {
+export function catalogDiscLabelHints(
+  discLabel: string, { legacySpecials = true } = {},
+): Omit<CatalogDiscHints, "likelyKind"> {
   const formattedLabel = formatVolumeLabel(discLabel);
   const combined = consumeMarker(formattedLabel, COMBINED_SEASON_DISC_MARKER);
   const season = consumeMarker(combined.remainder, SEASON_MARKER);
@@ -211,13 +213,13 @@ export function catalogDiscLabelHints(discLabel: string): Omit<CatalogDiscHints,
   const withoutEdition = disc.remainder.replace(/(?:^|\s)(?:special|collector'?s?)\s+edition(?=\s|$)/gi, " ");
   const seasonNumber = markerNumber(combined.match, "season") ??
     markerNumber(season.match, "season") ??
-    (/\bspecials?\b/i.test(withoutEdition) ? 0 : null);
+    (legacySpecials && /\bspecials?\b/i.test(formattedLabel) ? 0 : null);
   const discNumber = markerNumber(combined.match, "disc") ??
     markerNumber(disc.match, "disc");
   const discCount = markerNumber(combined.match, "count") ??
     markerNumber(disc.match, "count");
-  const titleAndYear = withoutEdition
-    .replace(/(?:^|\s)specials?(?=\s|$)/gi, " ")
+  const titleWithoutMarkers = legacySpecials ? withoutEdition.replace(/(?:^|\s)specials?(?=\s|$)/gi, " ") : withoutEdition;
+  const titleAndYear = titleWithoutMarkers
     .replace(/\s+/g, " ")
     .trim();
   const trailingYear = /(?:^|\s)(?:((?:19|20)\d{2})|\(((?:19|20)\d{2})\)|\[((?:19|20)\d{2})\])$/i

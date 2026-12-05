@@ -1,4 +1,4 @@
-import type { DiscIdentificationIdentity, DiscIdentificationSubject, DiscRecordId } from "./types.js";
+import type { DiscIdentificationIdentity, DiscIdentificationSubject, DiscRecordId, MediaItemId } from "./types.js";
 
 export type DiscIdentificationLookupReason =
   | "queued" | "searching" | "retry_scheduled" | "rate_limited" | "matched"
@@ -66,7 +66,7 @@ export type DiscIdentificationLookupResult =
       state: "selected";
       identity: DiscIdentificationIdentity;
       evidence: DiscIdentificationMatchEvidence;
-      catalogUpdatedAt: Date | null;
+      catalogEvidence: DiscIdentificationCatalogEvidence | null;
     }
   | { state: "no_match" | "unavailable"; reason: DiscIdentificationLookupReason }
   | { state: "retry"; reason: "provider_unavailable" | "rate_limited"; delayMs: number };
@@ -74,4 +74,9 @@ export type DiscIdentificationLookupResult =
 export interface DiscIdentificationLookupAccess {
   claim(): DiscIdentificationLookupClaim | null;
   finish(claim: DiscIdentificationLookupClaim, result: DiscIdentificationLookupResult): void;
+}
+
+export interface DiscIdentificationCatalogEvidence {
+  updatedAt: Date;
+  seasonId: MediaItemId | null;
 }

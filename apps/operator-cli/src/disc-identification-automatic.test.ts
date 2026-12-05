@@ -311,3 +311,87 @@ it("keeps provider cooldown when a 429 arrives after an explicit operator choice
     expect(await w.show(first.id)).toMatchObject({ result: { lookup: { reason: "operator_decision" }, identity: null } });
   } finally { w.close(); }
 });
+
+it("treats Special as a title word and accepts a unique exact match when optional details fail", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("SPECIAL_DELIVERY");
+    const tmdb = provider(async () => [movie(41, "Special Delivery")], async () => {
+      throw new Error("Synthetic details outage");
+    });
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { title: "Special Delivery" }, provenance: { evidence: {
+        observed: { seasonNumber: null }, candidate: { titleMatch: "exact", runtimeFit: "unknown" },
+      } },
+    } });
+    expect(tmdb.searchIdentification.mock.calls.map(([query]) => query)).toEqual(["Special Delivery"]);
+  } finally { w.close(); }
+});
+
+it("rechecks Season support for a Catalog show found through a provider alias", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("TERN_SIGNAL_S02D01");
+    const show = w.access.catalog.createMediaItem({
+      kind: "tv_show", title: "Signal from the Terns", tmdbIdentity: { mediaType: "tv_show", tmdbId: 7 },
+    });
+    const addSeason = () => w.access.catalog.createMediaItem({
+      kind: "season", title: "Second Season", parentId: show.id, seasonNumber: 2,
+    });
+    const original = addSeason();
+    let completeDetails!: (result: null) => void;
+    let detailsStarted!: () => void;
+    const started = new Promise<void>((resolve) => { detailsStarted = resolve; });
+    const details = new Promise<null>((resolve) => { completeDetails = resolve; });
+    const tmdb = provider(async () => [
+      { id: 7, kind: "tv_show", title: "Tern Signal", year: null },
+    ], () => {
+      detailsStarted();
+      return details;
+    });
+    const work = runDiscIdentificationLookup(w.access, tmdb);
+    await started;
+    w.access.catalog.deleteMediaItem(original.id);
+    completeDetails(null);
+    await work;
+    expect(await w.show(id)).toMatchObject({ result: { identity: null, lookup: { state: "pending", reason: "catalog_changed" } } });
+    addSeason();
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { title: "Signal from the Terns", seasonNumber: 2, subject: { id: show.id } },
+    } });
+  } finally { w.close(); }
+});
+
+it("prefers a runtime-compatible partial title over an exact title with a conflicting runtime", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY_LIGHTHOUSE_BEACON_SIGNAL");
+    const tmdb = provider(async () => [
+      movie(7, "Paper Observatory Lighthouse Beacon Signal"), movie(8, "Paper Observatory Lighthouse Beacon"),
+    ], async ({ id }) => ({ aliases: [], runtimeMinutes: id === 7 ? 240 : 100, seasonNumbers: null }));
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { subject: { id: 8 } }, provenance: { evidence: {
+        candidate: { titleMatch: "partial", runtimeFit: "corroborated" },
+      } },
+    } });
+  } finally { w.close(); }
+});
+
+it("applies comparable provider popularity before comparing recency with an unlinked Catalog title", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY");
+    w.access.catalog.createMediaItem({ kind: "movie", title: "Paper Observatory", year: 1990 });
+    const tmdb = provider(async () => [
+      movie(7, "Paper Observatory", { year: 2000, popularity: 500 }),
+      movie(8, "Paper Observatory", { year: 2020, popularity: 1 }),
+    ]);
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { subject: { id: 7 } }, provenance: { evidence: { decisive: "recency" } },
+    } });
+  } finally { w.close(); }
+});

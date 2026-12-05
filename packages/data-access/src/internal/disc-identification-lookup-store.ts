@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
 import type { DiscIdentificationLookupAccess, DiscIdentificationLookupResult } from "../disc-identification-lookup.js";
-import type { DiscInspectionId, DiscRecordId } from "../types.js";
+import type { DiscInspectionId, DiscRecordId, MediaItemId } from "../types.js";
 import {
   discIdentificationLookups as lookups, discInspectionScans, discRecords, mediaItems, mediaItemTmdbIdentities,
 } from "./schema.js";
@@ -44,6 +44,14 @@ export function settleLookupForOperator(transaction: Transaction, id: DiscRecord
     .where(and(eq(lookups.discRecordId, id), eq(lookups.isCurrent, true), unfinished())).run();
 }
 
+export function findDiscIdentificationCatalogSeason(
+  reader: Pick<NodeSQLiteDatabase, "select">, showId: MediaItemId, seasonNumber: number,
+) {
+  return reader.select({ id: mediaItems.id }).from(mediaItems).where(and(
+    eq(mediaItems.parentId, showId), eq(mediaItems.kind, "season"), eq(mediaItems.seasonNumber, seasonNumber),
+  )).get()?.id ?? null;
+}
+
 function catalogSubjectStillCurrent(transaction: Transaction, result: Extract<DiscIdentificationLookupResult, { state: "selected" }>) {
   const { subject } = result.identity;
   if (subject?.source !== "catalog") return true;
@@ -52,9 +60,12 @@ function catalogSubjectStillCurrent(transaction: Transaction, result: Extract<Di
     tmdbId: mediaItemTmdbIdentities.tmdbId,
   }).from(mediaItems).leftJoin(mediaItemTmdbIdentities, eq(mediaItems.id, mediaItemTmdbIdentities.mediaItemId))
     .where(eq(mediaItems.id, subject.id)).get();
-  return row?.kind === subject.kind && row.title.trim() === result.identity.title &&
-    row.updatedAt.getTime() === result.catalogUpdatedAt?.getTime() &&
-    (result.evidence.candidate.providerId === null || result.evidence.candidate.providerId === row.tmdbId);
+  const { catalogEvidence, identity } = result;
+  if (row?.kind !== subject.kind || row.title.trim() !== identity.title ||
+      row.updatedAt.getTime() !== catalogEvidence?.updatedAt.getTime() ||
+      (result.evidence.candidate.providerId !== null && result.evidence.candidate.providerId !== row.tmdbId)) return false;
+  return !catalogEvidence.seasonId || (identity.seasonNumber !== null &&
+    findDiscIdentificationCatalogSeason(transaction, subject.id, identity.seasonNumber) === catalogEvidence.seasonId);
 }
 
 export function createDiscIdentificationLookupAccess(database: NodeSQLiteDatabase, now: () => Date): DiscIdentificationLookupAccess {

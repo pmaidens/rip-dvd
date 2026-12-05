@@ -2816,6 +2816,7 @@ export interface DiscIdentificationDecision {
 export interface DiscIdentificationAccess {
   find(id: DiscRecordId): DiscIdentificationDecision | null;
   findLookup(id: DiscRecordId): DiscIdentificationLookup | null;
+  findCatalogSeason(showId: MediaItemId, seasonNumber: number): MediaItemId | null;
   findObservation(id: DiscRecordId, inspectionId?: DiscInspectionId): {
     volumeLabel: string | null;
     detectedVolumeLabel: string | null;
@@ -3245,7 +3246,7 @@ export type SnapshotCatalogAccess = Pick<
 export interface ConsistentReadAccess {
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
   readonly discCatalog: DiscCatalogReadAccess;
-  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findLookup" | "findObservation" | "findArchiveAttempt">;
+  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findLookup" | "findCatalogSeason" | "findObservation" | "findArchiveAttempt">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
   readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list">;
   readonly dvdTitleDamageAssessments: Pick<

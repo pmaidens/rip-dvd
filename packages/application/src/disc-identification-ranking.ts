@@ -1,21 +1,22 @@
 import {
   normalizeMediaItemSearchTitle as normalize,
+  type DiscIdentificationCatalogEvidence,
   type DiscIdentificationEvidenceFit as Fit,
   type DiscIdentificationIdentity,
   type DiscIdentificationMatchEvidence as Evidence,
   type DiscIdentificationSubject,
 } from "@rip-dvd/data-access";
 
-import { catalogDiscHints } from "./catalog-automation.js";
+import { catalogDiscLabelHints, likelyDiscKind } from "./catalog-automation.js";
 import type { DvdTitle } from "@rip-dvd/data-access/dvd-scan";
 
 export type MatchInput = ReturnType<typeof matchInput>;
 
 export function matchInput(observedLabel: string, query: string, titles: readonly DvdTitle[]) {
-  const hints = catalogDiscHints(observedLabel, titles);
+  const { year, seasonNumber, discNumber, discCount } = catalogDiscLabelHints(observedLabel, { legacySpecials: false });
   const normalizedTitle = normalize(query);
   const meaningfulWords = [...titleWords(normalizedTitle)];
-  const { year, seasonNumber, discNumber, discCount, likelyKind: layout } = hints;
+  const layout = likelyDiscKind(titles);
   const titleDurationsSeconds = titles.map((title) => title.durationSeconds);
   const longest = titleDurationsSeconds.reduce((length, duration) => Math.max(length, duration), 0);
   const featureRuntimeSeconds = layout === "tv_show" || longest === 0 ? null : longest;
@@ -28,7 +29,7 @@ export function matchInput(observedLabel: string, query: string, titles: readonl
 export interface MatchCandidate {
   subject: DiscIdentificationSubject;
   title: string;
-  catalogUpdatedAt: Date | null;
+  catalogEvidence: DiscIdentificationCatalogEvidence | null;
   aliases: string[];
   query: string;
   providerId: number | null;
@@ -36,13 +37,13 @@ export interface MatchCandidate {
   year: number | null;
   originalDate: string | null;
   runtimeMinutes: number | null;
-  seasonNumbers: readonly number[] | null;
+  providerSeasonNumbers: readonly number[] | null;
   popularity: number | null;
 }
 
 const insignificant = new Set(["a", "an", "the", "of", "and", "in", "to", "for"]);
 
-function titleWords(title: string) {
+export function titleWords(title: string) {
   return new Set(title.split(" ").filter((word) => word && !insignificant.has(word)));
 }
 
@@ -107,10 +108,12 @@ function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
   const { observed } = input;
   const tv = candidate.subject.kind === "tv_show";
   if (!tv && observed.seasonNumber !== null) return null;
-  const seasonNumber = tv && observed.seasonNumber !== null && candidate.seasonNumbers?.includes(observed.seasonNumber)
-    ? observed.seasonNumber : null;
-  const markers = observed.seasonNumber === null || candidate.seasonNumbers === null ? "unknown" as const
-    : seasonNumber !== null ? "corroborated" as const : "contradictory" as const;
+  const providerSupportsSeason = observed.seasonNumber !== null &&
+    candidate.providerSeasonNumbers?.includes(observed.seasonNumber) === true;
+  const seasonNumber = providerSupportsSeason || candidate.catalogEvidence?.seasonId ? observed.seasonNumber : null;
+  const markers = seasonNumber !== null ? "corroborated" as const
+    : observed.seasonNumber !== null && candidate.providerSeasonNumbers !== null ? "contradictory" as const
+    : "unknown" as const;
   const yearFit = compareFit(observed.year, candidate.year);
   const runtimeFit = tv || candidate.runtimeMinutes === null || observed.featureRuntimeSeconds === null ? "unknown" as const
     : Math.abs(observed.featureRuntimeSeconds / 60 - candidate.runtimeMinutes) <= Math.max(10, candidate.runtimeMinutes * 0.15)
@@ -124,7 +127,10 @@ function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
     sharedWords: match.sharedWords, wordSimilarity: match.wordSimilarity, spellingSimilarity: match.spellingSimilarity,
     markers, yearFit, runtimeFit, layoutFit,
   };
-  return { candidate, evidence };
+  const catalogEvidence = candidate.catalogEvidence && {
+    ...candidate.catalogEvidence, seasonId: providerSupportsSeason ? null : candidate.catalogEvidence.seasonId,
+  };
+  return { candidate, evidence, catalogEvidence };
 }
 
 const fits = { corroborated: 2, unknown: 1, contradictory: 0 } as const;
@@ -136,9 +142,7 @@ type Ranked = NonNullable<ReturnType<typeof scoreCandidate>>;
 type Decisive = Evidence["decisive"];
 
 function fitsDisc(candidate: Ranked) {
-  const evidence = candidate.evidence;
-  return evidence.markers !== "contradictory" && evidence.yearFit !== "contradictory" &&
-    evidence.layoutFit !== "contradictory";
+  return tieBreakers.every(([, key]) => candidate.evidence[key] !== "contradictory");
 }
 
 function recencyLeaders(candidates: Ranked[]) {
@@ -160,11 +164,16 @@ export function rankDiscIdentification(input: MatchInput, candidates: MatchCandi
   // an exact-title shortcut, but the candidate can still lose or win on evidence.
   const exact = plausible.filter(({ evidence }) => evidence.titleMatch === "exact");
   const partial = plausible.filter(({ evidence }) => evidence.titleMatch === "partial");
+  const compatibleExact = exact.filter(fitsDisc);
   const compatiblePartial = partial.filter(fitsDisc);
-  let leaders = exact.some(fitsDisc) ? exact : compatiblePartial.length ? compatiblePartial : exact.length ? exact : partial;
+  let leaders = compatibleExact.length ? compatibleExact : compatiblePartial.length ? compatiblePartial : exact.length ? exact : partial;
   if (!leaders.length) return { winner: null, reason: "no_plausible_match" as const };
   const titleBand = leaders[0]!.evidence.titleMatch;
   let decisive: Decisive = titleBand === "exact" ? "exact_title" : "partial_title";
+  const sameTitleBand = titleBand === "exact" ? exact : partial;
+  if (sameTitleBand.length > leaders.length) {
+    decisive = tieBreakers.find(([, key]) => sameTitleBand.some(({ evidence }) => evidence[key] === "contradictory"))?.[0] ?? decisive;
+  }
 
   for (const [reason, key] of tieBreakers) {
     const best = Math.max(...leaders.map(({ evidence }) => fits[evidence[key]]));
@@ -175,25 +184,30 @@ export function rankDiscIdentification(input: MatchInput, candidates: MatchCandi
   if (leaders.length === 1) {
     const winner = leaders[0]!;
     const evidence = winner.evidence;
-    return { winner, decisive,
-      clearExact: titleBand === "exact" && fitsDisc(winner) && evidence.runtimeFit !== "contradictory" };
+    return { winner, decisive, clearExact: titleBand === "exact" && fitsDisc(winner), uniqueExact: exact.length === 1 };
   }
 
-  if (leaders.every(({ evidence }) => evidence.providerOrder !== null && evidence.popularity !== null &&
-      evidence.subject.kind === leaders[0]!.evidence.subject.kind)) {
-    const [first, second] = [...leaders].sort((a, b) => b.evidence.popularity! - a.evidence.popularity!);
-    if (first!.evidence.popularity! >= second!.evidence.popularity! * 2 &&
-        first!.evidence.popularity! - second!.evidence.popularity! >= 10) {
-      return { winner: first!, decisive: "popularity" as const, clearExact: false };
+  const beforePopularity = leaders;
+  for (const kind of ["movie", "tv_show"] as const) {
+    const comparable = leaders.filter(({ evidence }) => evidence.subject.kind === kind &&
+      evidence.providerId !== null && evidence.popularity !== null)
+      .sort((a, b) => b.evidence.popularity! - a.evidence.popularity!);
+    const [first, second] = comparable;
+    if (first && second && first.evidence.popularity! >= second.evidence.popularity! * 2 &&
+        first.evidence.popularity! - second.evidence.popularity! >= 10) {
+      leaders = leaders.filter((candidate) => candidate === first || !comparable.includes(candidate));
     }
   }
+  if (leaders.length === 1 && beforePopularity.length > leaders.length) {
+    return { winner: leaders[0]!, decisive: "popularity" as const, clearExact: false, uniqueExact: false };
+  }
   leaders = recencyLeaders(leaders);
-  if (leaders.length === 1) return { winner: leaders[0]!, decisive: "recency" as const, clearExact: false };
+  if (leaders.length === 1) return { winner: leaders[0]!, decisive: "recency" as const, clearExact: false, uniqueExact: false };
   if (leaders.some(({ evidence }) => evidence.providerOrder === null)) {
     return { winner: null, reason: "ambiguous_catalog_match" as const };
   }
   const winner = leaders.reduce((first, next) => next.evidence.providerOrder! < first.evidence.providerOrder! ? next : first);
-  return { winner, decisive: "provider_order" as const, clearExact: false };
+  return { winner, decisive: "provider_order" as const, clearExact: false, uniqueExact: false };
 }
 
 export function matchIdentity({ candidate, evidence }: Ranked): DiscIdentificationIdentity {

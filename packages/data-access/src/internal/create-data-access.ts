@@ -2,7 +2,7 @@ import { StaleArchivingReviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
 import { createDiscCatalogAccess } from "./disc-catalog-store.js";
-import { createDiscIdentificationLookupAccess, queueDiscIdentification, readDiscIdentificationLookup, settleLookupForOperator } from "./disc-identification-lookup-store.js";
+import { createDiscIdentificationLookupAccess, findDiscIdentificationCatalogSeason, queueDiscIdentification, readDiscIdentificationLookup, settleLookupForOperator } from "./disc-identification-lookup-store.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
 import { createArtworkCache } from "./artwork-cache.js";
@@ -12357,6 +12357,7 @@ export function createDataAccessInternal(
     discIdentification: {
       find: findDiscIdentification,
       findLookup: (id) => readDiscIdentificationLookup(database, id),
+      findCatalogSeason: (id, seasonNumber) => findDiscIdentificationCatalogSeason(database, id, seasonNumber),
       signCandidate: signDiscIdentificationCandidate,
       signPreview(discRecordId, queryId, { mediaType, tmdbId }) {
         return signDiscIdentificationInput(["artwork_preview", discRecordId, queryId, mediaType, tmdbId], database);
@@ -15883,6 +15884,7 @@ export function createDataAccessInternal(
         discIdentification: {
           find: findDiscIdentification,
           findLookup: access.discIdentification.findLookup,
+          findCatalogSeason: access.discIdentification.findCatalogSeason,
           findObservation: access.discIdentification.findObservation,
           findArchiveAttempt: access.discIdentification.findArchiveAttempt,
         },

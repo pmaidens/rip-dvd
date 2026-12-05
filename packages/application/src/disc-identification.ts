@@ -61,7 +61,7 @@ function titleQueryProblem(query: string, normalized: string) {
 
 export function suggestedTitleQuery(label: string | null) {
   if (!label) return "";
-  const { query } = catalogDiscLabelHints(label);
+  const { query } = catalogDiscLabelHints(label, { legacySpecials: false });
   const normalized = normalizeMediaItemSearchTitle(query);
   if (titleQueryProblem(query, normalized)) return "";
   const words = normalized.replace(genericLabelPhrase, "generic");
