@@ -395,10 +395,16 @@ test("selects a result during poster loading, reaches Credits and ignores supers
     let startImage!: () => void;
     const heldImage = new Promise<void>((resolve) => { releaseImage = resolve; });
     const imageStarted = new Promise<void>((resolve) => { startImage = resolve; });
-    let imageRequests = 0;
+    let firstImageUrl: string | undefined;
+    let failedImageRequests = 0;
     await page.route("**/api/artwork/media/*", async (route) => {
-      imageRequests += 1;
-      if (imageRequests > 1) return route.abort();
+      const url = route.request().url();
+      if (firstImageUrl) {
+        if (url === firstImageUrl) return route.continue();
+        failedImageRequests += 1;
+        return route.abort();
+      }
+      firstImageUrl = url;
       startImage();
       await heldImage;
       await route.continue();
@@ -437,9 +443,11 @@ test("selects a result during poster loading, reaches Credits and ignores supers
     const heldPreview = new Promise<void>((resolve) => { releasePreview = resolve; });
     const previewStarted = new Promise<void>((resolve) => { startPreview = resolve; });
     const previewFinished = new Promise<void>((resolve) => { finishPreview = resolve; });
+    let holdOlderPreview = true;
     await page.route("**/api/disc-identification/*", async (route) => {
       const url = new URL(route.request().url());
-      if (!url.searchParams.get("preview")?.startsWith("movie.206.")) return route.continue();
+      if (!holdOlderPreview || !url.searchParams.get("preview")?.startsWith("movie.206.")) return route.continue();
+      holdOlderPreview = false;
       const host = url.host;
       url.hostname = "127.0.0.1";
       const response = await route.fetch({ url: url.href, headers: { ...await route.request().allHeaders(), host } });
@@ -460,11 +468,19 @@ test("selects a result during poster loading, reaches Credits and ignores supers
     await match.scrollIntoViewIfNeeded();
     releasePreview();
     await previewFinished;
-    await expect.poll(() => imageRequests).toBe(2);
     await expect(older).toHaveCount(0);
+    await expect(match).toBeChecked();
+    expect(failedImageRequests).toBe(0);
+
+    // Request a different version because Chromium can reuse the decoded first poster.
+    await query.fill("Paper Observatory");
+    await search.click();
+    await older.scrollIntoViewIfNeeded();
+    await expect.poll(() => failedImageRequests).toBe(1);
     await expect(poster).toHaveAttribute("data-poster", "placeholder");
     await expect(poster.locator("img")).toHaveCount(0);
-    await expect(match).toBeChecked();
+    await older.check();
+    await expect(older).toBeChecked();
     await capture(page, `identification-poster-${info.project.name}-fallback`);
   } finally {
     access.close();
