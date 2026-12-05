@@ -5,6 +5,15 @@ const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 // Loopback origins are secure contexts even over HTTP. Use a reserved test
 // hostname so Chromium exercises the same API restrictions as an HTTP host.
 const baseURL = "http://rip-dvd.test:3100";
+const identificationBaseURL = "http://rip-dvd.test:3103";
+const fixtureEnvironment = {
+  HOSTNAME: "127.0.0.1",
+  RIP_DVD_DATABASE_PATH: resolve(browserDataRoot, "rip-dvd.sqlite"),
+  RIP_DVD_MEDIA_LIBRARY_PATH: resolve(browserDataRoot, "media"),
+  RIP_DVD_ORIGINALS_LIBRARY_PATH: resolve(browserDataRoot, "originals"),
+  TMDB_API_KEY: "",
+  TMDB_API_TOKEN: "",
+};
 const secureNotificationTests = ["notifications.e2e.ts", "notification-updates.e2e.ts"];
 
 export default defineConfig({
@@ -15,6 +24,7 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   reporter: "line",
+  metadata: { identificationBaseURL },
   outputDir: "test-results/playwright",
   use: {
     baseURL,
@@ -33,11 +43,8 @@ export default defineConfig({
     reuseExistingServer: false,
     timeout: 120_000,
     env: {
-      HOSTNAME: "127.0.0.1",
+      ...fixtureEnvironment,
       PORT: "3100",
-      RIP_DVD_DATABASE_PATH: resolve(browserDataRoot, "rip-dvd.sqlite"),
-      RIP_DVD_MEDIA_LIBRARY_PATH: resolve(browserDataRoot, "media"),
-      RIP_DVD_ORIGINALS_LIBRARY_PATH: resolve(browserDataRoot, "originals"),
       RIP_DVD_WEB_TRUSTED_ORIGIN: baseURL,
     },
   }, {
@@ -46,11 +53,20 @@ export default defineConfig({
     reuseExistingServer: false,
     timeout: 120_000,
     env: {
-      HOSTNAME: "127.0.0.1", PORT: "3101",
-      RIP_DVD_DATABASE_PATH: resolve(browserDataRoot, "rip-dvd.sqlite"),
-      RIP_DVD_MEDIA_LIBRARY_PATH: resolve(browserDataRoot, "media"),
-      RIP_DVD_ORIGINALS_LIBRARY_PATH: resolve(browserDataRoot, "originals"),
+      ...fixtureEnvironment,
+      PORT: "3101",
       RIP_DVD_WEB_TRUSTED_ORIGIN: "http://localhost:3101",
+    },
+  }, {
+    command: "node test/browser/start-catalog-review-server.mjs",
+    url: "http://127.0.0.1:3103/api/health",
+    reuseExistingServer: false,
+    timeout: 120_000,
+    env: {
+      ...fixtureEnvironment,
+      PORT: "3103",
+      RIP_DVD_WEB_TRUSTED_ORIGIN: identificationBaseURL,
+      RIP_DVD_TEST_IDENTIFICATION_PROVIDER: "true",
     },
   }],
   projects: [

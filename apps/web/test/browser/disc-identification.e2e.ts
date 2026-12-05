@@ -258,7 +258,8 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
       discRecordId: original.inspection.discRecordId!, mutationKey: `synthetic-search-previous-${info.project.name}`,
       expectedDecisionRevision: 0, identity: { kind: "movie", title: "The Cloud Compass", seasonNumber: null },
     });
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    const { identificationBaseURL } = info.config.metadata;
+    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
     await page.getByRole("button", { name: "Edit identification" }).click();
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
     const query = dialog.getByLabel("Title search");
