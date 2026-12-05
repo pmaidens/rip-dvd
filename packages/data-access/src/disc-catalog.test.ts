@@ -384,7 +384,9 @@ it("stages proved Movie chapters without turning unsupported TV chapters or lega
   }
 });
 
-it("retains conflicting TV mappings across archive generations for review, with one restartable migration unit", () => {
+it.each(["new selection", "newly applicable Media Item"] as const)(
+  "requires migration review across archive generations when the legacy catalog gains a %s",
+  (conflict) => {
   const directory = mkdtempSync(join(tmpdir(), "synthetic-legacy-catalog-"));
   const databasePath = join(directory, "catalog.sqlite");
   const access = createDataAccess({ databasePath });
@@ -399,20 +401,27 @@ it("retains conflicting TV mappings across archive generations for review, with 
     const firstSource = access.catalog.createDiscSelection({
       originalDiscArchiveId: first.archiveId, mediaItemId: episodes[0]!.id, sourceIdentity: { kind: "dvd_title", titleNumber: 1 },
     });
+    const secondSource = { id: "synthetic-second-generation-selection" };
+    const detachedExtra = access.catalog.createMediaItem({ kind: "bonus_feature", title: "Behind the Camera" });
+    function addRetainedSelection(target: MediaItemId) {
+      // This database predates explicit Re-archive Acceptance.
+      const fixture = new DatabaseSync(databasePath);
+      try {
+        fixture.prepare(`insert into disc_selections
+          (id, original_disc_archive_id, media_item_id, source_key, kind, title_number, created_at, updated_at)
+          select ?, ?, ?, source_key, kind, title_number, created_at, updated_at from disc_selections where id = ?
+        `).run(secondSource.id, second.archiveId, target, firstSource.id);
+      } finally {
+        fixture.close();
+      }
+    }
+    if (conflict === "newly applicable Media Item") addRetainedSelection(detachedExtra.id);
     const initialPlan = access.legacyCatalogMigration.plan()[0]!;
     access.legacyCatalogMigration.apply(initialPlan);
     expect(access.discCatalog.read(first.discRecordId).unresolvedLayoutTitleIds).toHaveLength(1);
-    // This retained database predates explicit Re-archive Acceptance.
-    const secondSource = { id: "synthetic-second-generation-selection" };
-    const fixture = new DatabaseSync(databasePath);
-    try {
-      fixture.prepare(`insert into disc_selections
-        (id, original_disc_archive_id, media_item_id, source_key, kind, title_number, created_at, updated_at)
-        select ?, ?, ?, source_key, kind, title_number, created_at, updated_at from disc_selections where id = ?
-      `).run(secondSource.id, second.archiveId, episodes[1]!.id, firstSource.id);
-    } finally {
-      fixture.close();
-    }
+    if (conflict === "new selection") addRetainedSelection(episodes[1]!.id);
+    else access.catalog.updateMediaItem(detachedExtra.id, { parentId: show.id });
+
     expect(access.legacyCatalogMigration.apply(initialPlan)).toEqual(initialPlan);
     expect(access.discCatalog.read(first.discRecordId)).toMatchObject({
       reviewRequired: true,

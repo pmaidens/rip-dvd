@@ -12270,9 +12270,13 @@ export function createDataAccessInternal(
       : query.limit(resultLimit).all();
   }
 
+  const legacyCatalogMigration = createLegacyCatalogMigrationAccess(
+    database, encodeEligibleDiscSelectionCondition, inspectDvdTitleDamageDecision,
+  );
   const discCatalog = createDiscCatalogAccess(database, {
     findIdentification: findDiscIdentification,
     insertItem: insertValidatedMediaItem,
+    checkStagedSources: legacyCatalogMigration.stagedSourcesCurrent,
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
   });
 
@@ -12344,7 +12348,7 @@ export function createDataAccessInternal(
     notifications: createNotificationAccess(database, now),
     artworkCache: createArtworkCache(database, normalizedDatabasePath),
     discCatalog,
-    legacyCatalogMigration: createLegacyCatalogMigrationAccess(database, encodeEligibleDiscSelectionCondition, inspectDvdTitleDamageDecision),
+    legacyCatalogMigration,
     discIdentification: {
       find: findDiscIdentification,
       signCandidate: signDiscIdentificationCandidate,

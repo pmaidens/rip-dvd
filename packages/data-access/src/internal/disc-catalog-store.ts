@@ -5,13 +5,12 @@ import { ACTIVE_ENCODE_WORK_STATUSES } from "../archive-recovery-work.js";
 import { canonicalJson } from "../canonical-json.js";
 import type {
   DiscCatalogAccess, DiscCatalogChanges, DiscCatalogCompletionPreview, DiscCatalogExpected, DiscCatalogLayout, DiscCatalogReadAccess,
-  DiscCatalogRevision, DiscCatalogState, EpisodeSourceCoverage, PreviewDiscCatalogInput, TitleDisposition,
+  DiscCatalogRevision, DiscCatalogState, EpisodeSourceCoverage, LegacyCatalogMigrationUnit, PreviewDiscCatalogInput, TitleDisposition,
 } from "../disc-catalog.js";
 import { decodeDvdTitleMap, type DvdTitle } from "../dvd-scan.js";
 import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError } from "../errors.js";
 import type { DiscIdentificationDecision, DiscRecordId, MediaItem, MediaItemId, TmdbIdentity } from "../types.js";
 import { applyDispositions, dispositionTitleId, reviewAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
-import { legacyCatalogSourceRevision } from "./disc-catalog-legacy-evidence.js";
 import { adoptSeasonRoster, catalogDigest, readSeasonRoster, saveRosterSnapshot, type InsertCatalogItem } from "./disc-catalog-roster.js";
 import { validateTvMediaItem } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
@@ -19,7 +18,7 @@ import {
   archiveJobs, detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
   discCatalogRevisions, discCatalogs, discInspections, discInspectionScans, discRecords, discSelections, encodeJobs, mediaItems,
   dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
-  legacyCatalogAssociation, legacyCatalogAssociationEpoch, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
+  legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
   originalDiscArchives, tmdbRosterSnapshots,
 } from "./schema.js";
 import { requireNonEmpty } from "./validation.js";
@@ -245,19 +244,10 @@ function validImportedTarget(reader: Reader, mapping: Extract<TitleDisposition, 
     (item.parentId === revision.subjectId || (season != null && item.parentId === season.id));
 }
 
-function stagedSourcesCurrent(reader: Reader, revisionId: string): boolean {
-  const receipt = reader.select({ outcome: legacyCatalogMigrationReceipts.outcome }).from(legacyCatalogMigrationReceipts)
-    .where(eq(legacyCatalogMigrationReceipts.stagedDraftRevision, revisionId)).get()?.outcome;
-  if (!receipt) return true;
-  const epoch = reader.select({ revision: legacyCatalogAssociationEpoch.revision }).from(legacyCatalogAssociationEpoch)
-    .where(eq(legacyCatalogAssociationEpoch.id, 1)).get()?.revision;
-  return epoch === receipt.associationEpoch &&
-    legacyCatalogSourceRevision(reader, receipt.archiveIds) === receipt.sourceRevision;
-}
-
 function reviewContext(
   reader: Reader, active: DiscCatalogRevision, layout: DiscCatalogLayout | null,
   resolvedSubjectId: MediaItemId | null, identification: DiscIdentificationDecision,
+  checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean,
 ) {
   const layoutIds = new Set(layout?.titles.map((title) => title.layoutTitleId));
   const currentSeason = identification.identity?.seasonNumber ?? null;
@@ -267,7 +257,9 @@ function reviewContext(
     .where(and(eq(mediaItems.parentId, active.subjectId), eq(mediaItems.kind, "season"),
       eq(mediaItems.seasonNumber, correctedSeason))).all();
   const seasonId = seasons.length === 1 ? seasons[0]!.id : null;
-  const currentStagedSources = stagedSourcesCurrent(reader, active.id);
+  const staged = reader.select({ outcome: legacyCatalogMigrationReceipts.outcome }).from(legacyCatalogMigrationReceipts)
+    .where(eq(legacyCatalogMigrationReceipts.stagedDraftRevision, active.id)).get()?.outcome;
+  const currentStagedSources = !staged || checkStagedSources(reader, staged);
   const fits = (item: TitleDisposition) =>
     resolvedSubjectId === active.subjectId && layoutIds.has(dispositionTitleId(item)) &&
     (item.action !== "map" || (
@@ -286,6 +278,7 @@ function reviewContext(
 export function createDiscCatalogAccess(database: Database, dependencies: {
   findIdentification: (id: DiscRecordId, reader: Reader) => DiscIdentificationDecision | null;
   insertItem: InsertCatalogItem;
+  checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean;
   ensureTmdbIdentity: (transaction: Transaction, item: MediaItem, identity: TmdbIdentity, timestamp: Date) => void;
 }): DiscCatalogAccess & { snapshot: DiscCatalogReadAccess } {
   function read(id: DiscRecordId, reader: Reader): DiscCatalogState {
@@ -303,7 +296,8 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
     const completed = readRevision(reader, id, head?.completedRevisionId ?? null);
     const active = draft ?? completed;
     const { carry, review } = active
-      ? reviewContext(reader, active, layout, resolvedSubjectId ?? (identification.identity ? null : active.subjectId), identification)
+      ? reviewContext(reader, active, layout, resolvedSubjectId ?? (identification.identity ? null : active.subjectId),
+        identification, dependencies.checkStagedSources)
       : { carry: [], review: [] };
     const migrationIssues = reader.select({ outcome: legacyCatalogSelectionLinks.outcome })
       .from(legacyCatalogSelectionLinks)
@@ -458,7 +452,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         }) : null;
         const seasonId = season?.seasonId ?? null;
         const { carry, review } = state.draft
-          ? reviewContext(transaction, state.draft, layout, subject.id, state.identification)
+          ? reviewContext(transaction, state.draft, layout, subject.id, state.identification, dependencies.checkStagedSources)
           : { carry: [], review: [] };
         const dispositions = applyDispositions({
           kind: changes.kind, layout, previous: carry, edits, seasonId, reviewedMovieOverlaps: changes.reviewedMovieOverlaps,

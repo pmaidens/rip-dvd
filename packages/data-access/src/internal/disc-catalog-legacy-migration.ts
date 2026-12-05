@@ -68,7 +68,9 @@ function legacyTarget(reader: Reader, item: MediaItem, selection: Selection) {
 export function createLegacyCatalogMigrationAccess(
   database: Database, legacyQueueCondition: () => SQL | undefined,
   inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
-): LegacyCatalogMigrationAccess {
+): LegacyCatalogMigrationAccess & {
+  stagedSourcesCurrent(reader: Reader, receipt: LegacyCatalogMigrationUnit): boolean;
+} {
   function buildPlan(reader: Reader, associationEpoch: number, archiveScope?: readonly OriginalDiscArchiveId[]) {
     const evidence = reader.select().from(originalDiscArchives)
       .where(archiveScope ? inArray(originalDiscArchives.id, [...archiveScope]) : undefined)
@@ -179,11 +181,12 @@ export function createLegacyCatalogMigrationAccess(
       const kept = possible.filter(({ value }) => keptIds.has(value.mappingId));
       const dispositions = kept.map(({ value }) => value);
       const unresolvedTitleIds = unresolvedTitles(layout, dispositions);
-      const sourceRevision = legacyCatalogSourceRevision(reader, archiveIds);
+      const sourceRevision = catalogDigest([
+        legacyCatalogSourceRevision(reader, archiveIds), layout, rows, outcomes, selections,
+      ]);
       const entry: LegacyCatalogMigrationUnit = {
         key,
-        revision: catalogDigest([key, associationEpoch, sourceRevision, layout, rows, outcomes, selections,
-          operatorCatalog, record?.identificationSubjectRevision ?? 0]),
+        revision: catalogDigest([key, associationEpoch, sourceRevision, operatorCatalog, record?.identificationSubjectRevision ?? 0]),
         associationEpoch, sourceRevision,
         archiveIds,
         discRecordId,
@@ -207,6 +210,12 @@ export function createLegacyCatalogMigrationAccess(
     "legacy migration association epoch", "1",
   ).revision;
   return {
+    stagedSourcesCurrent(reader, receipt) {
+      const epoch = readAssociationEpoch(reader);
+      if (epoch !== receipt.associationEpoch) return false;
+      const current = buildPlan(reader, epoch, receipt.archiveIds).find(({ entry }) => entry.key === receipt.key);
+      return current?.entry.sourceRevision === receipt.sourceRevision;
+    },
     plan: () => database.transaction((transaction) => buildPlan(transaction, readAssociationEpoch(transaction)).map(({ entry }) => entry)),
     apply(reviewed) {
       const { key, revision: expectedRevision, archiveIds, associationEpoch } = reviewed;
