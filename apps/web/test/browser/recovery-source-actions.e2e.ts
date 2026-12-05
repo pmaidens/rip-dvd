@@ -55,6 +55,7 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   const evidence = () => ({
     ...verificationInputs,
     id: `synthetic-verification-${revision}`,
+    attemptOrdinal: revision,
     status,
     current: currentness === "current",
     currentness,
@@ -141,6 +142,7 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   await expect(verification).toContainText("completed · mismatch");
   await verification.getByText("Verification evidence", { exact: true }).click();
   await expect(verification).toContainText("LBA 12");
+  await expect(open).toBeEnabled();
   await open.focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Record Operator Disc Confirmation" });
@@ -188,15 +190,16 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   if (info.project.name === "desktop") await page.setViewportSize({ width: 820, height: 900 });
   const digest = "c".repeat(64);
   const checkpoint = { revision: 2, manifestDigest: digest };
-  const original = { id: "synthetic-reconciliation-original", archiveRecoveryId: recoveryId, status: "completed", phase: "completed", outcome: "rolled_forward", updatedAt: "2026-01-01T00:00:01.000Z", evidence: {
+  const original = { id: "synthetic-reconciliation-original", archiveRecoveryId: recoveryId, attemptOrdinal: 1, status: "completed", phase: "completed", outcome: "rolled_forward", updatedAt: "2026-01-01T00:00:01.000Z", evidence: {
     authoritativeCheckpoint: checkpoint, databaseProjectionBefore: { revision: 1 }, databaseProjectionAfter: checkpoint,
     journal: "removed", uncommittedManifest: "absent",
   } };
-  const latest = { ...original, id: "synthetic-later-reconciliation", status: "running", phase: "rolling_back", outcome: null, updatedAt: "2026-01-01T00:00:02.000Z", evidence: null };
-  let record: object | null = null;
+  const latest = { ...original, id: "synthetic-later-reconciliation", attemptOrdinal: 2, status: "running", phase: "rolling_back", outcome: null, updatedAt: "2026-01-01T00:00:02.000Z", evidence: null };
+  let record: ((typeof original | typeof latest) & { failureCode?: string }) | null = null;
   let submitted: string | null = null;
   let rateLimited = false;
   let readUnavailable = false;
+  let originalRecovered = false;
   await page.route(`${apiUrl}/reconciliation`, async (route) => {
     if (route.request().method() === "POST") {
       if (submitted === null) {
@@ -206,6 +209,15 @@ test("replays a lost reconciliation request after reload and shows its recorded 
         await route.abort("failed");
         return;
       }
+      if (originalRecovered) {
+        expect(route.request().postData()).not.toBe(submitted);
+        readUnavailable = true;
+        await route.fulfill({ status: 201, json: { reconciliation: {
+          ...latest, id: "synthetic-new-reconciliation", attemptOrdinal: 3, status: "queued", phase: "queued",
+          updatedAt: "2026-01-01T00:00:03.000Z",
+        } } });
+        return;
+      }
       expect(route.request().postData()).toBe(submitted);
       if (!rateLimited) {
         rateLimited = true;
@@ -213,6 +225,7 @@ test("replays a lost reconciliation request after reload and shows its recorded 
         return;
       }
       readUnavailable = true;
+      originalRecovered = true;
       await route.fulfill({ status: 201, json: { reconciliation: original } });
       return;
     }
@@ -223,7 +236,7 @@ test("replays a lost reconciliation request after reload and shows its recorded 
     await route.fulfill({ json: {
       reconciliation: record,
       requirement: { code: "CONSISTENCY_FAULT", message: "Recovery Stop could not settle the archive." },
-      action: { available: record === null, expectedInputs: { archiveRecoveryId: recoveryId }, blockingReasons: [] },
+      action: { available: record === null || record.status === "failed", expectedInputs: { archiveRecoveryId: recoveryId }, blockingReasons: [] },
     } });
   });
 
@@ -257,4 +270,8 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   record = { ...latest, status: "failed", failureCode: "WRITER_NOT_QUIESCENT" };
   await expect(reconciliation).toContainText("Checkpoint fault remains · WRITER_NOT_QUIESCENT");
   await expect(reconciliation).toContainText("Checkpoint rolled forward");
+  await reconcile.click();
+  await expect(reconciliation).toContainText("Queued");
+  await expect(reconciliation).not.toContainText("Checkpoint fault remains");
+  await expect(reconciliation).not.toContainText("Result of the original request");
 });

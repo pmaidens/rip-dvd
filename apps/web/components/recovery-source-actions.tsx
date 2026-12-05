@@ -242,15 +242,19 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const confirmationPreview = current(confirmation);
   const confirmAction = confirmationPreview?.action;
   const reconcileAction = current(reconciliation)?.action;
-  const verifyInputs = verifyAction?.available && verifyAction.expectedInputs;
   const confirmInputs = confirmAction?.available && confirmAction.expectedInputs?.originalDiscArchiveId === archiveId
     ? confirmAction.expectedInputs : null;
-  const reconcileInputs = reconcileAction?.available && reconcileAction.expectedInputs;
   const evidenceChange = review && confirmationPreview ? changedConfirmationEvidence(review.inputs, confirmationPreview) : null;
   const reviewChange = reviewChanged ?? evidenceChange;
   const result = mutation.result;
   const receipt = result?.state === "recorded" ? result.receipt : null;
-  const lastVerification = verification.value?.verification;
+  const observedVerification = verification.value?.verification;
+  const verificationReceipt = receipt && "verification" in receipt ? receipt.verification : null;
+  const newVerification = verificationReceipt && (!observedVerification ||
+    verificationReceipt.attemptOrdinal > observedVerification.attemptOrdinal)
+    ? { ...verificationReceipt, currentness: "unavailable" as const } : null;
+  const lastVerification = newVerification ?? observedVerification;
+  const verifyInputs = !newVerification && verifyAction?.available && verifyAction.expectedInputs;
   const lastConfirmation = confirmation.value?.confirmation;
   const confirmedVerification = confirmation.value?.verification;
   const confirmationUnchecked = lastConfirmation?.expiredAt === null && confirmedVerification?.id === lastConfirmation.verificationId
@@ -258,10 +262,13 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const observedReconciliation = reconciliation.value?.reconciliation;
   const reconciliationReceipt = receipt && "reconciliation" in receipt ? receipt.reconciliation : null;
   const replayedReconciliation = observedReconciliation && reconciliationReceipt &&
-    observedReconciliation.id !== reconciliationReceipt.id ? reconciliationReceipt : null;
-  const lastReconciliation = reconciliationReceipt && (!observedReconciliation ||
-    (!replayedReconciliation && reconciliationReceipt.updatedAt >= observedReconciliation.updatedAt))
-    ? reconciliationReceipt : observedReconciliation;
+    observedReconciliation.attemptOrdinal > reconciliationReceipt.attemptOrdinal ? reconciliationReceipt : null;
+  const receiptIsLatest = reconciliationReceipt && !replayedReconciliation && (!observedReconciliation ||
+    reconciliationReceipt.attemptOrdinal > observedReconciliation.attemptOrdinal ||
+    reconciliationReceipt.updatedAt >= observedReconciliation.updatedAt);
+  const lastReconciliation = receiptIsLatest ? reconciliationReceipt : observedReconciliation;
+  const reconciliationPending = lastReconciliation?.status === "queued" || lastReconciliation?.status === "running";
+  const reconcileInputs = !reconciliationPending && reconcileAction?.available && reconcileAction.expectedInputs;
 
   useLayoutEffect(() => {
     if (evidenceChange) setReviewChanged((recorded) => recorded ?? evidenceChange);
@@ -271,7 +278,7 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
     <section className={styles.sourceSection} aria-labelledby="disc-verification-heading">
       <h3 id="disc-verification-heading" ref={verificationHeading} tabIndex={-1}>DVD Disc Verification</h3>
       <SpecialistReadStatus read={verification} heading={verificationHeading} label="DVD Disc Verification" />
-      {lastVerification ? <VerificationResult verification={lastVerification} lastKnown={!current(verification)} /> : verification.value && <p>No DVD Disc Verification recorded.</p>}
+      {lastVerification ? <VerificationResult verification={lastVerification} lastKnown={!!newVerification || !current(verification)} /> : verification.value && <p>No DVD Disc Verification recorded.</p>}
       {verifyAction?.expectedInputs && <p>Verification target for checkpoint revision {verifyAction.expectedInputs.checkpointRevision}.{" "}
         <Link href={inspectionHref(verifyAction.expectedInputs.discInspectionId)}>Intended Disc Inspection {verifyAction.expectedInputs.discInspectionId}</Link>
       </p>}
