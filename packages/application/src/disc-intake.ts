@@ -19,6 +19,7 @@ import {
 } from "@rip-dvd/worker-runtime";
 
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
+import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
 import {
   archivingMetric, inspectionCondition, intakeConditions, intakePresentation,
@@ -55,16 +56,22 @@ function describeJob(job: ArchiveJob, observedAt: Date) {
   };
 }
 
-function describeInspection(inspection: DiscInspection) {
+function describeInspection(access: ConsistentReadAccess, inspection: DiscInspection) {
   const hashing = inspection.status === "running" && inspection.phase === "hashing_content";
   return {
     id: inspection.id,
     status: inspection.status,
     phase: inspection.phase,
     retryRequested: inspection.manualRetryRequestedAt !== null,
+    reportAttemptId: inspection.status === "failed" ? currentReportId(access, inspection) : null,
     rateBytesPerSecond: hashing ? inspection.bytesPerSecond : null,
     etaSeconds: hashing ? inspection.etaSeconds : null,
   };
+}
+
+function currentReportId(access: ConsistentReadAccess, inspection: DiscInspection) {
+  const { currentAttemptId, hasCurrentReport } = describeCurrentDiscInspectionAttempt(access, inspection);
+  return hasCurrentReport ? currentAttemptId : null;
 }
 
 function readArchive(
@@ -302,7 +309,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
       state: "inserted" as const,
       observedAt: inspection.updatedAt.toISOString(),
       label: disc?.volumeLabel ?? inspection.volumeLabel,
-      inspection: describeInspection(inspection),
+      inspection: describeInspection(access, inspection),
       detectedDisc: disc ? { id: disc.id } : null,
       archiveRequest: request ? {
         id: request.id, status: request.status, rearchiveSourceArchiveId: request.rearchiveSourceArchiveId,
@@ -361,7 +368,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
     if (disconnected) addMembership("drive", drive.id, [intakeConditions.disconnected]);
     const override = !enabled ? intakeConditions.disabled : disconnected ? intakeConditions.disconnected : null;
     return () => ({
-      insertion: { state: "unknown" as const, inspection: !override && inspection ? describeInspection(inspection) : null },
+      insertion: { state: "unknown" as const, inspection: !override && inspection ? describeInspection(access, inspection) : null },
       presentation: intakePresentation([current ?? intakeConditions.unknown], null, override),
     });
   }

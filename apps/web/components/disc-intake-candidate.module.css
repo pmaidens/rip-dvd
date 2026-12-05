@@ -202,3 +202,17 @@
   .neighbor { transition: none; }
   .disc[data-ring="indeterminate"]::before { animation: none; }
 }
+
+.inspectionLinks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .5rem 1rem;
+  margin-top: .8rem;
+}
+
+.inspectionLinks a {
+  padding: .45rem .6rem;
+  color: #f4d184;
+  text-underline-offset: .22em;
+}

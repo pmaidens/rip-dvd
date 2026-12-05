@@ -2623,6 +2623,14 @@ export interface DiscInspectionAccess {
     limit?: number;
   }): DiscInspection[];
   listAttempts(id: DiscInspectionId): DiscInspectionAttempt[];
+  findAttempt(id: DiscInspectionId, attempt: DiscInspectionAttemptId | number): DiscInspectionAttempt | undefined;
+  pageAttempts(id: DiscInspectionId, options: {
+    after: number;
+    through: number;
+    order: "newest" | "oldest";
+    limit: number;
+  }): DiscInspectionAttempt[];
+  findScan(id: DiscInspectionId): { scanData: unknown } | undefined;
 }
 
 export interface ArchiveRequestAccess {
@@ -3123,7 +3131,7 @@ export interface ConsistentReadAccess {
   readonly dvdDiscVerifications: Pick<DvdDiscVerificationAccess, "findLatestForRecovery">;
   readonly catalog: SnapshotCatalogAccess;
   readonly encodingProfiles: Pick<EncodingProfileAccess, "list">;
-  readonly discInspections: Pick<DiscInspectionAccess, "list" | "listAttempts">;
+  readonly discInspections: Pick<DiscInspectionAccess, "list" | "listAttempts" | "findAttempt" | "pageAttempts" | "findScan">;
   readonly archiveRequests: Pick<
     ArchiveRequestAccess,
     | "find"

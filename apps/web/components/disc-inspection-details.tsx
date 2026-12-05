@@ -1,0 +1,304 @@
+"use client";
+
+import type {
+  DiscInspectionHistoryItem,
+  DiscInspectionHistoryPage,
+  DiscInspectionReport,
+  DiscInspectionSummary,
+} from "@rip-dvd/application";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+import { candidateHref, inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
+import { formatDuration } from "../lib/display-value";
+import { useDiscInspectionRead, type InspectionRead } from "../lib/use-disc-inspection-read";
+import styles from "./disc-inspection-details.module.css";
+
+type HistoryCollection = DiscInspectionHistoryPage["collection"];
+
+const labels = {
+  attempts: "Attempt history",
+  titles: "Titles",
+  chapters: "Chapters",
+  audio: "Audio streams",
+  subtitles: "Subtitle streams",
+};
+
+function historyUrl(id: string, collection: HistoryCollection, title?: number, cursor?: string) {
+  const params = new URLSearchParams({ kind: "disc-inspections", id, collection });
+  if (title !== undefined) params.set("title", String(title));
+  if (cursor !== undefined) params.set("cursor", cursor);
+  return `/api/disc-intake/history?${params}`;
+}
+
+function words(code: string) {
+  return code.replaceAll("_", " ");
+}
+
+function ReadStatus({ read, missing, stale, unavailable, retry, startOver }: {
+  read: InspectionRead<unknown>;
+  missing: string;
+  stale?: string;
+  unavailable?: string;
+  retry: () => void;
+  startOver?: () => void;
+}) {
+  if (read.error === "missing") return <p role="status">{missing}</p>;
+  if (read.error === "stale") return <p role="status">
+    {stale ?? "The evidence changed."} <button type="button" onClick={startOver}>First page</button>
+  </p>;
+  if (read.error === "temporary") return <p role="status">
+    {unavailable ?? "This section is temporarily unavailable."} <button type="button" onClick={retry}>Try again</button>
+  </p>;
+  return read.pending && !read.value ? <p role="status">Loading…</p> : null;
+}
+
+function HistoryPage<C extends HistoryCollection>({ id, collection, title, currentAttemptId, children }: {
+  id: string;
+  collection: C;
+  title?: number;
+  currentAttemptId?: string;
+  children: (items: DiscInspectionHistoryItem<C>[]) => ReactNode;
+}) {
+  const [cursor, setCursor] = useState<string>();
+  const read = useDiscInspectionRead<DiscInspectionHistoryPage<C>>(historyUrl(id, collection, title, cursor));
+  const page = read.value;
+
+  function firstPage() {
+    if (cursor === undefined) read.reload();
+    else setCursor(undefined);
+  }
+
+  return (
+    <div className={styles.collection}>
+      <ReadStatus read={read} missing="The requested record or title is unavailable."
+        stale="This page no longer matches the recorded evidence." retry={read.reload} startOver={firstPage} />
+      {collection === "attempts" && page && (
+        <div className={styles.controls}>
+          <button type="button" onClick={firstPage}>Refresh history</button>
+          {currentAttemptId && page.headAttemptId !== currentAttemptId &&
+            <p role="status">A newer attempt is available. Refresh history to see it.</p>}
+        </div>
+      )}
+      {page?.reason && <p>{page.reason}</p>}
+      {page?.availability === "available" && (page.items.length > 0 ? children(page.items) :
+        <p>No {labels[collection].toLowerCase()} recorded.</p>)}
+      {(page?.previousCursor || page?.nextCursor || cursor) && (
+        <div className={styles.controls} role="group" aria-label={`Page ${labels[collection].toLowerCase()}`}>
+          <button type="button" aria-disabled={!page?.previousCursor} onClick={() => {
+            if (page?.previousCursor) setCursor(page.previousCursor);
+          }}>Previous page</button>
+          <button type="button" aria-disabled={!page?.nextCursor} onClick={() => {
+            if (page?.nextCursor) setCursor(page.nextCursor);
+          }}>Next page</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EvidenceDisclosure({ label, children }: { label: string; children: ReactNode }) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <details className={styles.disclosure} onToggle={(event) => {
+      if (event.currentTarget.open) setOpened(true);
+    }}>
+      <summary>{label}</summary>
+      {opened && children}
+    </details>
+  );
+}
+
+function TitleEvidence({ id, title }: { id: string; title: DiscInspectionHistoryItem<"titles"> }) {
+  return (
+    <EvidenceDisclosure label={`Title ${title.number}`}>
+      <p>{formatDuration(title.durationSeconds)} · {title.chapterCount} chapters</p>
+      {(["chapters", "audio", "subtitles"] as const).map((collection) => (
+        <EvidenceDisclosure key={collection} label={labels[collection]}>
+          <HistoryPage id={id} collection={collection} title={title.number}>
+            {(items) => (
+              <ul className={styles.evidenceItems}>
+                {items.map((entry) => "number" in entry ? (
+                  <li key={entry.number}>Chapter {entry.number}</li>
+                ) : (
+                  <li key={entry.id}>
+                    {[`Stream ${entry.id}`, entry.language ?? entry.languageCode,
+                      "format" in entry ? entry.format : null,
+                      "channels" in entry ? `${entry.channels} channels` : null,
+                      "content" in entry ? entry.content : null,
+                    ].filter(Boolean).join(" · ")}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </HistoryPage>
+        </EvidenceDisclosure>
+      ))}
+    </EvidenceDisclosure>
+  );
+}
+
+function TechnicalEvidence({ id }: { id: string }) {
+  return (
+    <EvidenceDisclosure label="Technical evidence">
+      <HistoryPage id={id} collection="titles">
+        {(titles) => (
+          <ul className={styles.items}>
+            {titles.map((title) => (
+              <li key={title.number}><TitleEvidence id={id} title={title} /></li>
+            ))}
+          </ul>
+        )}
+      </HistoryPage>
+    </EvidenceDisclosure>
+  );
+}
+
+function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
+  id: string;
+  attemptId: string;
+  currentAttemptId?: string;
+  closeHref: string;
+}) {
+  const params = new URLSearchParams({ kind: "disc-inspections", id, attemptId });
+  const read = useDiscInspectionRead<DiscInspectionReport>(`/api/disc-intake/report?${params}`);
+  const [copyStatus, setCopyStatus] = useState("");
+  const reportText = useRef<HTMLPreElement>(null);
+  const report = read.value;
+  const text = report?.text;
+
+  async function copyReport() {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus("Report copied.");
+    } catch {
+      const element = reportText.current;
+      if (!element) return;
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      setCopyStatus("Clipboard access is unavailable. Select and copy the report text.");
+    }
+  }
+
+  return (
+    <>
+      <Link href={closeHref} scroll={false}>Close report</Link>
+      <ReadStatus read={read} missing="This attempt is unavailable for the Disc Inspection." retry={read.reload} />
+      {report && (
+        <>
+          <p>
+            Attempt {report.attempt.attemptNumber}
+            {currentAttemptId ? currentAttemptId === report.attempt.id ? " · Current attempt" : " · Previous attempt" : ""}
+          </p>
+          {report.reason && <p>{report.reason}</p>}
+          {text && (
+            <>
+              <div className={styles.controls}>
+                <button type="button" onClick={() => void copyReport()}>Copy report</button>
+                <span role="status">{copyStatus}</span>
+              </div>
+              <pre ref={reportText} tabIndex={0} aria-label="Selectable report text">{text}</pre>
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function InspectionState({ item }: { item: DiscInspectionSummary }) {
+  return (
+    <>
+      {item.volumeLabel && <p className={styles.discLabel}>{item.volumeLabel}</p>}
+      <dl className={styles.facts}>
+        <div><dt>Status</dt><dd role="status">{item.retryRequested ? "Retry requested" : words(item.status)}</dd></div>
+        <div><dt>Phase</dt><dd>{words(item.phase)}</dd></div>
+        <div><dt>Optical Drive</dt><dd>{item.driveName ?? "Optical Drive"}</dd></div>
+        <div><dt>Drive association</dt><dd>{item.isCurrent ? "Current insertion" : "Previous insertion"}</dd></div>
+        {item.bytesHashed !== null && item.status === "running" && (
+          <div><dt>Read</dt><dd>{item.bytesHashed.toLocaleString()} bytes</dd></div>
+        )}
+      </dl>
+    </>
+  );
+}
+
+export function DiscInspectionDetails({ id }: { id: string }) {
+  const params = useSearchParams();
+  const attemptId = params.get("attempt");
+  const summaryQuery = new URLSearchParams({ kind: "disc-inspections", id, view: "summary" });
+  const read = useDiscInspectionRead<{ item: DiscInspectionSummary }>(`/api/operations?${summaryQuery}`, 3000);
+  const item = read.value?.item;
+  const driveId = params.get("drive") || item?.opticalDriveId;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const reportHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    (attemptId ? reportHeading : heading).current?.focus();
+  }, [id, attemptId]);
+
+  return (
+    <main className={styles.details}>
+      <header className={styles.header}>
+        <div>
+          <Link href={candidateHref(driveId, inspectionReturnFocus(id, attemptId ?? undefined))}>Back to Disc intake</Link>
+          <h1 ref={heading} tabIndex={-1}>Disc Inspection</h1>
+        </div>
+        <button type="button" onClick={read.reload}>Refresh</button>
+      </header>
+
+      <ReadStatus read={read} missing="This Disc Inspection is unavailable." retry={read.reload}
+        unavailable={item ? "Current state is temporarily unavailable. Showing the last known state." : undefined} />
+      {item && <InspectionState item={item} />}
+
+      {attemptId && (
+        <section className={styles.panel} aria-labelledby="inspection-report-heading">
+          <h2 id="inspection-report-heading" ref={reportHeading} tabIndex={-1}>Attempt report</h2>
+          <DisplayedReport key={attemptId} id={id} attemptId={attemptId}
+            currentAttemptId={item?.currentAttemptId} closeHref={inspectionHref(id, driveId)} />
+        </section>
+      )}
+
+      {read.error !== "missing" && (
+        <>
+          <section className={styles.panel} aria-labelledby="inspection-history-heading">
+            <h2 id="inspection-history-heading">Attempt history</h2>
+            <HistoryPage id={id} collection="attempts" currentAttemptId={item?.currentAttemptId}>
+              {(attempts) => (
+                <ol className={styles.items}>
+                  {attempts.map((attempt) => {
+                    const current = item && attempt.id === item.currentAttemptId;
+                    const currentRunning = current && item.status === "running" && item.phase !== "retry_wait";
+                    return (
+                      <li className={styles.attempt} key={attempt.id}>
+                        <div>
+                          <strong>Attempt {attempt.attemptNumber}</strong>
+                          {current && <span className={styles.current}>Current attempt</span>}
+                        </div>
+                        <p className={styles.outcome}>{words(currentRunning ? item.status : attempt.outcome)}
+                          {" · "}{words(currentRunning ? item.phase : attempt.phase)}</p>
+                        <time dateTime={attempt.startedAt}>{new Date(attempt.startedAt).toLocaleString()}</time>
+                        {attempt.hasReport && <Link href={inspectionHref(id, driveId, attempt.id)} scroll={false}
+                          aria-current={attemptId === attempt.id ? "true" : undefined}>
+                          View report for attempt {attempt.attemptNumber}
+                        </Link>}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </HistoryPage>
+          </section>
+          <section className={styles.panel} aria-label="Technical evidence">
+            <TechnicalEvidence id={id} />
+          </section>
+        </>
+      )}
+    </main>
+  );
+}

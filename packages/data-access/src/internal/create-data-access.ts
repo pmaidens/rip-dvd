@@ -1,3 +1,4 @@
+import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
 import { matchesEncodeOutputFilesystemIdentity } from "../encode-output-filesystem-identity.js";
 import type { EncodeJobClaimOptions } from "../encode-claim-snapshot.js";
@@ -89,6 +90,7 @@ import {
   correctedEncodePublicationAuthorities,
   detectedDiscs,
   discInspectionAttempts,
+  discInspectionScans,
   discInspections,
   discSelectionSupersessions,
   discSelections,
@@ -15652,6 +15654,9 @@ export function createDataAccessInternal(
         discInspections: {
           list: (options) => access.discInspections.list(options),
           listAttempts: (id) => access.discInspections.listAttempts(id),
+          findAttempt: (id, attempt) => access.discInspections.findAttempt(id, attempt),
+          pageAttempts: (id, options) => access.discInspections.pageAttempts(id, options),
+          findScan: (id) => access.discInspections.findScan(id),
         },
         archiveRequests: {
           find: (id) => access.archiveRequests.find(id),
@@ -21314,7 +21319,7 @@ export function createDataAccessInternal(
               transaction
                 .insert(discInspectionAttempts)
                 .values({
-                  id: newId<DiscInspectionAttemptId>(),
+                  id: discInspectionAttemptId(current.id, current.attemptCount),
                   discInspectionId: current.id,
                   attemptNumber: current.attemptCount,
                   outcome: "aborted",
@@ -21445,7 +21450,7 @@ export function createDataAccessInternal(
                 transaction
                   .insert(discInspectionAttempts)
                   .values({
-                    id: newId<DiscInspectionAttemptId>(),
+                    id: discInspectionAttemptId(current.id, current.attemptCount),
                     discInspectionId: current.id,
                     attemptNumber: current.attemptCount,
                     outcome: "interrupted",
@@ -21589,7 +21594,7 @@ export function createDataAccessInternal(
               transaction
                 .insert(discInspectionAttempts)
                 .values({
-                  id: newId<DiscInspectionAttemptId>(),
+                  id: discInspectionAttemptId(current.id, current.attemptCount),
                   discInspectionId: current.id,
                   attemptNumber: current.attemptCount,
                   outcome: "interrupted",
@@ -21933,7 +21938,7 @@ export function createDataAccessInternal(
             transaction
               .insert(discInspectionAttempts)
               .values({
-                id: newId<DiscInspectionAttemptId>(),
+                id: discInspectionAttemptId(current.id, current.attemptCount),
                 discInspectionId: current.id,
                 attemptNumber: current.attemptCount,
                 outcome,
@@ -22186,6 +22191,11 @@ export function createDataAccessInternal(
               transaction.update(detectedDiscs)
                 .set({ status: "scanned", updatedAt: timestamp })
                 .where(eq(detectedDiscs.id, disc.id)).run();
+            }
+            if (disc.discKind === "dvd") {
+              transaction.insert(discInspectionScans)
+                .values({ discInspectionId: current.id, scanData: disc.scanData })
+                .run();
             }
             recordAttempt("completed", null);
             inspectionProgress.delete(current.id);
@@ -22452,7 +22462,7 @@ export function createDataAccessInternal(
           transaction
             .insert(discInspectionAttempts)
             .values({
-              id: newId<DiscInspectionAttemptId>(),
+              id: discInspectionAttemptId(current.id, current.attemptCount),
               discInspectionId: current.id,
               attemptNumber: current.attemptCount,
               outcome: "aborted",
@@ -22516,6 +22526,33 @@ export function createDataAccessInternal(
         return query
           .limit(requirePositiveSafeInteger(options.limit, "limit"))
           .all();
+      },
+
+      findAttempt(id, attempt) {
+        return database.select().from(discInspectionAttempts)
+          .where(and(
+            eq(discInspectionAttempts.discInspectionId, id),
+            typeof attempt === "number"
+              ? eq(discInspectionAttempts.attemptNumber, attempt)
+              : eq(discInspectionAttempts.id, attempt),
+          )).get();
+      },
+
+      pageAttempts(id, { after, through, order, limit }) {
+        const orderBy = order === "newest" ? desc : asc;
+        return database.select().from(discInspectionAttempts)
+          .where(and(
+            eq(discInspectionAttempts.discInspectionId, id),
+            gt(discInspectionAttempts.attemptNumber, after),
+            lte(discInspectionAttempts.attemptNumber, through),
+          ))
+          .orderBy(orderBy(discInspectionAttempts.attemptNumber))
+          .limit(requirePositiveSafeInteger(limit, "limit")).all();
+      },
+
+      findScan(id) {
+        return database.select({ scanData: discInspectionScans.scanData })
+          .from(discInspectionScans).where(eq(discInspectionScans.discInspectionId, id)).get();
       },
 
       listAttempts(id) {

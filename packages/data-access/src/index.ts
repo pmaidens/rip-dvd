@@ -227,3 +227,5 @@ export type { EncodeSourceDecision, EncodeJobEnqueueInput } from "./types.js";
 export type * from "./encode-claim-snapshot.js";
 
 export type * from "./browser-rendition.js";
+
+export { discInspectionAttemptId } from "./disc-inspection-attempt.js";

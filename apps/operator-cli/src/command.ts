@@ -5,6 +5,9 @@ import { readStructuredObject, StructuredInputError } from "./structured-input.j
 import {
   CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
+  DiscInspectionEvidenceError,
+  readDiscInspectionHistory,
+  readDiscInspectionReport,
   DvdDiscVerificationUnavailableError,
   DvdRecoveryResumeUnavailableError,
   InvalidCatalogTitleDamageInputError,
@@ -174,9 +177,12 @@ const commandDefinitions = [
   },
   {
     name: "disc-intake",
-    description: "Observe all registered Optical Drives and current Disc intake work.",
-    usage: "rip-dvd disc-intake overview",
-    inputs: { arguments: ["overview"], options: [] },
+    description: "Observe all registered Optical Drives or read bounded Disc Inspection evidence and attempt reports.",
+    usage: "rip-dvd disc-intake overview | history disc-inspections <id> [--collection attempts|titles|chapters|audio|subtitles] [--title <number>] [--limit 1..100] [--cursor <cursor>] | report disc-inspections <id> <attempt-id>",
+    inputs: {
+      arguments: ["overview|history|report", "kind and inspection ID for history and report", "attempt ID for report"],
+      options: ["--collection", "--title (required for chapters, audio and subtitles)", "--limit (default 20)", "--cursor"],
+    },
     example: "rip-dvd disc-intake overview",
   },
   {
@@ -450,12 +456,13 @@ const commandDefinitions = [
   {
     name: "inspect",
     description: "List operational records or inspect one record and its evidence.",
-    usage: "rip-dvd inspect <kind> [id] [--limit 1..100] [--offset 0..]",
+    usage: "rip-dvd inspect <kind> [id] [--limit 1..100] [--offset 0..] [--view summary]",
     inputs: {
       arguments: [`kind: ${OPERATION_KINDS.join(", ")}`, "id (optional)"],
       options: [
         "--limit 1..100 (lists and Encode Job output history; default 50)",
         "--offset 0.. (Encode Job output history only)",
+        "--view summary (one Disc Inspection only)",
       ],
     },
     example: "rip-dvd inspect disc-inspections synthetic-id",
@@ -1706,6 +1713,33 @@ function withAccess<T>(openAccess: CommandIO["openAccess"], read: (access: DataA
   }
 }
 
+async function runDiscIntake(args: readonly string[], io: CommandIO) {
+  const [action, kind, id, ...tail] = args;
+  try {
+    if (action === "overview" && args.length === 1) {
+      return await withAccessAsync(io.openAccess, (access) =>
+        createApplicationOperations(access).readDiscIntakeOverview());
+    }
+    if (action === "history") {
+      const options = parseNamedOptions(
+        tail, ["--collection", "--title", "--limit", "--cursor"], "Invalid Disc Inspection history options.",
+      );
+      return withAccess(io.openAccess, (access) => readDiscInspectionHistory(access, {
+        kind, id, collection: options.get("--collection"), title: options.get("--title"),
+        limit: options.get("--limit"), cursor: options.get("--cursor"),
+      }));
+    }
+    if (action === "report" && tail.length === 1) {
+      return withAccess(io.openAccess, (access) => readDiscInspectionReport(access, { kind, id, attemptId: tail[0] }));
+    }
+    throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-intake overview, history or report.", 2);
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof DiscInspectionEvidenceError) throw new CommandFailure(error.code, error.message, 2);
+    throw new CommandFailure("DISC_INTAKE_UNAVAILABLE", "Disc intake read is temporarily unavailable.", 1);
+  }
+}
+
 function runArchivingSettings(args: readonly string[], io: CommandIO) {
   const [action, ...flags] = args;
   try {
@@ -1793,7 +1827,7 @@ function numericOption(rest: readonly string[], flag: string): number | undefine
 
 async function inspectCommand(rest: readonly string[], io: CommandIO) {
   const optionIndexes = new Set<number>();
-  for (const flag of ["--limit", "--offset"] as const) {
+  for (const flag of ["--limit", "--offset", "--view"] as const) {
     const index = rest.indexOf(flag);
     if (index !== -1) {
       optionIndexes.add(index);
@@ -1807,6 +1841,8 @@ async function inspectCommand(rest: readonly string[], io: CommandIO) {
   }
   const limit = numericOption(rest, "--limit");
   const offset = numericOption(rest, "--offset");
+  const viewIndex = rest.indexOf("--view");
+  const view = viewIndex === -1 ? undefined : rest[viewIndex + 1];
   if (positional.length > 2 ||
     positional.some((argument) => argument.startsWith("--")) ||
     optionIndexes.size !== rest.length - positional.length ||
@@ -1816,6 +1852,7 @@ async function inspectCommand(rest: readonly string[], io: CommandIO) {
     (offset !== undefined && (kind !== "encode-jobs" ||
       positional.length !== 2 || !Number.isSafeInteger(offset))) ||
     (kind === "activity" && positional.length === 2) ||
+    (viewIndex !== -1 && (view !== "summary" || kind !== "disc-inspections" || id === undefined)) ||
     (positional.length === 2 && (id === undefined || id.length === 0 ||
       id.length > 256 || id.startsWith("--")))) {
     throw new CommandFailure("INVALID_ARGUMENTS", "Invalid inspect arguments.", 2);
@@ -1826,6 +1863,7 @@ async function inspectCommand(rest: readonly string[], io: CommandIO) {
         ...(positional.length === 2 ? { id } : {}),
         limit,
         offset,
+        view: view === "summary" ? view : undefined,
         originalsLibraryPath:
           io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath,
       }));
@@ -2362,11 +2400,7 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
         emit(io.stdout, help(name));
         return 0;
       }
-      if (rest.length !== 1 || rest[0] !== "overview") {
-        throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-intake overview.", 2);
-      }
-      emit(io.stdout, await withAccessAsync(io.openAccess, (access) =>
-        createApplicationOperations(access).readDiscIntakeOverview()));
+      emit(io.stdout, await runDiscIntake(rest, io));
       return 0;
     }
     if (name === "archiving-settings") {

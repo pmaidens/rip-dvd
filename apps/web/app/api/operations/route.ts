@@ -19,6 +19,7 @@ export async function createOperationsResponse(
   const params = new URL(request.url).searchParams;
   const kind = params.get("kind");
   const id = params.get("id") ?? undefined;
+  const view = params.get("view") ?? undefined;
   const limitText = params.get("limit");
   const limit = limitText === null ? undefined : Number(limitText);
   const offsetText = params.get("offset");
@@ -29,7 +30,8 @@ export async function createOperationsResponse(
     (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0 ||
       kind !== "encode-jobs" || id === undefined)) ||
     (id !== undefined && limit !== undefined && kind !== "encode-jobs") ||
-    (id !== undefined && kind === "activity")) {
+    (id !== undefined && kind === "activity") ||
+    (view !== undefined && (view !== "summary" || kind !== "disc-inspections" || id === undefined))) {
     return Response.json({ error: { code: "INVALID_ARGUMENTS" } }, {
       status: 400, headers: { "Cache-Control": "no-store" },
     });
@@ -37,6 +39,7 @@ export async function createOperationsResponse(
   try {
     const result = await inspectOperationsWithArtifacts(access, kind, {
       id,
+      view,
       limit,
       offset,
       originalsLibraryPath,

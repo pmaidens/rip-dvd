@@ -391,6 +391,17 @@ export const discInspections = sqliteTable(
   ],
 );
 
+export const discInspectionScans = sqliteTable("disc_inspection_scans", {
+  discInspectionId: text("disc_inspection_id")
+    .$type<DiscInspectionId>()
+    .notNull()
+    .primaryKey()
+    .references(() => discInspections.id, { onDelete: "cascade" }),
+  scanData: text("scan_data", { mode: "json" }).$type<unknown>(),
+}, (table) => [
+  check("disc_inspection_scans_id_not_null", sql`${table.discInspectionId} is not null`),
+]);
+
 export const discInspectionAttempts = sqliteTable(
   "disc_inspection_attempts",
   {

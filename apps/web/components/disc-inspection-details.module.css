@@ -1,0 +1,70 @@
+.details {
+  width: min(54rem, 100%);
+  margin-inline: auto;
+  padding: clamp(1rem, 4vw, 3rem);
+  overflow-wrap: anywhere;
+}
+
+.details a {
+  color: #f4d184;
+  text-underline-offset: .22em;
+}
+
+.header,
+.controls,
+.attempt > div {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem 1rem;
+  flex-wrap: wrap;
+}
+
+.header { justify-content: space-between; align-items: end; }
+.header h1 { margin: .35rem 0 0; font-size: clamp(1.75rem, 4vw, 2.55rem); }
+.details :is(h1, h2):focus { outline: 2px solid #e2bc71; outline-offset: .25rem; }
+.details button[aria-disabled="true"] { opacity: .55; cursor: default; }
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .75rem 1.25rem;
+  margin: 1.1rem 0;
+  padding: .85rem 0;
+  border-block: 1px solid #2c453a;
+}
+
+.facts dt, .attempt time { color: #bacdc5; font-size: .875rem; }
+.facts dd { margin: 0; }
+.facts dd:first-letter, .outcome:first-letter { text-transform: uppercase; }
+.discLabel { font-size: 1.2rem; font-weight: 600; }
+
+.panel {
+  margin-block: 1rem;
+  border: 1px solid #2c453a;
+  border-radius: .85rem;
+  background: #0b1815;
+  padding: clamp(.85rem, 3vw, 1.5rem);
+  min-width: 0;
+}
+
+.panel h2 { margin: 0 0 .8rem; font-size: 1.25rem; }
+.controls { margin-block: .6rem; }
+.controls p { margin: 0; }
+.items { list-style: none; margin: .7rem 0; padding: 0; }
+.attempt { border-top: 1px solid #2c453a; padding: .7rem 0; }
+.attempt p { margin: .2rem 0; }
+.attempt a { display: block; width: fit-content; margin-top: .4rem; }
+.current { color: #aee5c1; font-size: .875rem; }
+.disclosure summary { cursor: pointer; padding: .45rem 0; font-weight: 600; }
+.disclosure .disclosure { margin-inline-start: clamp(.25rem, 2vw, 1rem); }
+.evidenceItems { padding-inline-start: 1.25rem; }
+
+.panel pre {
+  padding: .85rem;
+  border-radius: .5rem;
+  background: #13231d;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}

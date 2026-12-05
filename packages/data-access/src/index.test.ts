@@ -1351,6 +1351,7 @@ describe("data-access facade", () => {
         "browser_renditions",
         "catalog_review_evidence_choices",
         "disc_inspection_attempts",
+        "disc_inspection_scans",
         "disc_inspections",
         "damage_previews",
         "disc_selection_supersessions",
@@ -1385,7 +1386,7 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(59);
+    expect(identifierTables).toHaveLength(60);
     expect(
       identifierTables.every(({ name, sql }) =>
         name === "dvd_recovery_storage_preflights"
@@ -10008,10 +10009,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 24",
+          "select name from __drizzle_migrations order by id desc limit 25",
         )
         .all(),
       ).toEqual([
+        { name: "20261205151522_disc-inspection-scans" },
         { name: "20261205145819_archive-job-copy-extent" },
         { name: "20261205055113_optical-drive-order" },
         { name: "20261205044845_optical-drive-empty-observation" },

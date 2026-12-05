@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
+import { inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import styles from "./disc-intake-candidate.module.css";
@@ -133,17 +134,29 @@ export function DiscIntakeCandidate() {
   const [selection, setSelection] = useState<{ explicit: string | null; remembered: string | null } | null>(null);
   const watcher = useRef<ReturnType<typeof watchDiscIntake> | null>(null);
   const main = useRef<HTMLElement>(null);
+  const intakeHeading = useRef<HTMLHeadingElement>(null);
+  const selectedHeading = useRef<HTMLHeadingElement>(null);
   const driveStrip = useRef<HTMLDivElement>(null);
   const focusToRestore = useRef<string | null>(null);
   const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
 
   useEffect(() => {
     const readLocation = () => {
-      setSelection({ explicit: new URLSearchParams(window.location.search).get("drive"), remembered: rememberedDrive() });
-      focusToRestore.current = window.history.state?.[focusKey] ?? null;
+      const url = new URL(window.location.href);
+      const returnFocus = url.searchParams.get("focus");
+      setSelection({ explicit: url.searchParams.get("drive"), remembered: rememberedDrive() });
+      focusToRestore.current = returnFocus ?? window.history.state?.[focusKey] ?? null;
+      if (returnFocus) {
+        url.searchParams.delete("focus");
+        window.history.replaceState({ ...window.history.state, [focusKey]: returnFocus }, "", url);
+      }
     };
     readLocation();
+    const restoreCachedLocation = (event: PageTransitionEvent) => {
+      if (event.persisted) readLocation();
+    };
     window.addEventListener("popstate", readLocation);
+    window.addEventListener("pageshow", restoreCachedLocation);
     watcher.current = watchDiscIntake({
       onOverview(snapshot) {
         const focused = document.activeElement;
@@ -158,6 +171,7 @@ export function DiscIntakeCandidate() {
     return () => {
       watcher.current?.dispose();
       window.removeEventListener("popstate", readLocation);
+      window.removeEventListener("pageshow", restoreCachedLocation);
     };
   }, []);
 
@@ -190,11 +204,17 @@ export function DiscIntakeCandidate() {
   useEffect(() => {
     if (!overview || !selection || !focusToRestore.current) return;
     const key = focusToRestore.current;
+    const recordReturn = key.startsWith("inspection:");
+    if (recordReturn && lastKnown) return;
     focusToRestore.current = null;
     const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
       .find((element) => element.dataset.intakeFocus === key);
-    if (!document.activeElement || document.activeElement === document.body) control?.focus({ preventScroll: true });
-  }, [overview, selection]);
+    if (recordReturn) {
+      (control ?? selectedHeading.current ?? intakeHeading.current)?.focus();
+    } else if (!document.activeElement || document.activeElement === document.body) {
+      control?.focus({ preventScroll: true });
+    }
+  }, [overview, selection, lastKnown]);
 
   const driveOrderRevision = overview?.driveOrderRevision;
   useEffect(() => {
@@ -248,6 +268,11 @@ export function DiscIntakeCandidate() {
     }
   }
 
+  const inspection = selected?.insertion.state === "empty" ? null : selected?.insertion.inspection;
+  function rememberFocus(key: string) {
+    window.history.replaceState({ ...window.history.state, [focusKey]: key }, "");
+  }
+
   const previous = multiple && selected ? adjacent(selected.id, -1) : null;
   const next = multiple && selected ? adjacent(selected.id, 1) : null;
   const unavailableTarget = overview && selection?.explicit != null && !selected;
@@ -260,7 +285,7 @@ export function DiscIntakeCandidate() {
     }}>
       <header className={styles.header}>
         <div>
-          <h1>Disc intake candidate</h1>
+          <h1 ref={intakeHeading} tabIndex={-1}>Disc intake candidate</h1>
           <Link href="/discs">Open Disc intake actions</Link>
         </div>
         <div className={styles.tools}>
@@ -310,7 +335,7 @@ export function DiscIntakeCandidate() {
         <section className={styles.carousel} aria-roledescription="carousel" aria-label="Optical Drives"
           data-last-known={lastKnown} tabIndex={0} data-intake-focus="carousel" onKeyDown={handleArrow}>
           <div className={styles.selectedDrive}>
-            <h2>{selected.name}</h2>
+            <h2 ref={selectedHeading} tabIndex={-1}>{selected.name}</h2>
             {selected.hardwareName && <p>{selected.hardwareName}</p>}
           </div>
           <div className={styles.scene}>
@@ -330,6 +355,18 @@ export function DiscIntakeCandidate() {
               aria-label="Next Optical Drive" onClick={() => selectDrive(next.id)}>›</button>}
           </div>
           <DriveObservation drive={selected} lastKnown={lastKnown} />
+          {inspection && (
+            <div className={styles.inspectionLinks}>
+              <Link href={inspectionHref(inspection.id, selected.id)}
+                onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id))}
+                data-intake-focus={inspectionReturnFocus(inspection.id)}>View details</Link>
+              {inspection.reportAttemptId && (
+                <Link href={inspectionHref(inspection.id, selected.id, inspection.reportAttemptId)}
+                  onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id, inspection.reportAttemptId ?? undefined))}
+                  data-intake-focus={inspectionReturnFocus(inspection.id, inspection.reportAttemptId)}>Investigate problem</Link>
+              )}
+            </div>
+          )}
         </section>
       )}
     </main>

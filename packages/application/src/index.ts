@@ -1,3 +1,13 @@
+export {
+  DiscInspectionEvidenceError,
+  readDiscInspectionHistory,
+  readDiscInspectionReport,
+  type DiscInspectionHistoryItem,
+  type DiscInspectionHistoryPage,
+  type DiscInspectionReport,
+} from "./disc-inspection-evidence.js";
+export { DISC_INSPECTION_FAILURE_PRESENTATIONS, DISC_INSPECTION_PHASE_LABELS } from "./disc-inspection-presentation.js";
+export type { DiscInspectionSummary } from "./operations.js";
 export { describeArchiveJobTiming, type ArchiveJobTiming } from "./archive-job-timing.js";
 export type { DiscIntakeDrive, DiscIntakeOverview } from "./disc-intake.js";
 export type { OpticalDriveOrderReview } from "./optical-drive-order.js";

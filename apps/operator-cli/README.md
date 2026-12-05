@@ -223,6 +223,27 @@ beside each prior mapping and its editable proposed fresh source. Its state is
 `ready`, `incomplete`, `incompatible`, or `stale`. Reading or previewing it
 does not create a Disc Selection.
 
+## Disc Inspection investigation
+
+Use the ID from `rip-dvd disc-intake overview` or `rip-dvd inspect disc-inspections`.
+The same ID opens `/discs/inspections/<inspection-id>` in the web app.
+
+```sh
+rip-dvd inspect disc-inspections <inspection-id> --view summary
+rip-dvd disc-intake history disc-inspections <inspection-id>
+rip-dvd disc-intake history disc-inspections <inspection-id> --collection titles
+rip-dvd disc-intake history disc-inspections <inspection-id> --collection chapters --title 1
+rip-dvd disc-intake report disc-inspections <inspection-id> <attempt-id>
+```
+
+The chapter, audio and subtitle collections require the owning DVD title number.
+Use `--collection audio` or `--collection subtitles` to page streams. History
+uses pages of 20 by default and accepts `--limit` up to 100. Pass the returned
+`nextCursor` or `previousCursor` as `--cursor` with the same inspection,
+collection and title. Omit the cursor to refresh the head or recover from
+`STALE_CURSOR`. Use the attempt ID from history to read its original report
+after a retry. Historical records can have unavailable scan or report evidence.
+
 ## Review a Re-archive Mapping Proposal
 
 Use the proposal revisions returned by `catalog-review show`. Pass exactly one
