@@ -51,9 +51,11 @@ test("keeps the original draft and save through Archiving, removal and replaceme
   test.setTimeout(55_000);
   const access = await openAccess();
   try {
-    const driveName = "Synthetic identification drive";
+    const variant = `${info.project.name}-${info.retry}`;
+    const driveName = `Synthetic identification drive ${variant}`;
+    const durationOffset = info.retry * 100;
     const drive = access.catalog.upsertOpticalDrive({
-      devicePath: `/dev/synthetic-identification-${info.project.name}`,
+      devicePath: `/dev/synthetic-identification-${variant}`,
       displayName: driveName, isEnabled: true, isPresent: true,
     });
     access.catalog.upsertOpticalDrive({
@@ -61,7 +63,8 @@ test("keeps the original draft and save through Archiving, removal and replaceme
       isEnabled: true, isPresent: true,
     });
     const originalLabel = "Synthetic harbour disc";
-    const original = await inspectDvd(access, drive.id, originalLabel, info.project.name === "desktop" ? 2700 : 2710);
+    const original = await inspectDvd(access, drive.id, originalLabel,
+      (info.project.name === "desktop" ? 2700 : 2710) + durationOffset);
     access.archiveRequests.create({ detectedDiscId: original.disc.id });
     const claim = access.archiveJobs.startForInspection(original.inspection.id, "synthetic-identification-worker")!;
     access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 } });
@@ -72,7 +75,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     const close = dialog.getByRole("button", { name: "Close", exact: true });
     const save = dialog.getByRole("button", { name: "Save", exact: true });
     const title = dialog.getByLabel("Title");
-    const selectedDriveHeading = page.locator("main h2");
+    const selectedDriveHeading = page.getByRole("heading", { name: driveName, exact: true });
 
     await action.press("ArrowRight");
     await expect(action).toBeFocused();
@@ -126,7 +129,8 @@ test("keeps the original draft and save through Archiving, removal and replaceme
 
     access.archiveJobs.fail(claim, "Synthetic copy failure");
     const replacementLabel = "Synthetic replacement disc";
-    const replacement = await inspectDvd(access, drive.id, replacementLabel, info.project.name === "desktop" ? 1150 : 1160);
+    const replacement = await inspectDvd(access, drive.id, replacementLabel,
+      (info.project.name === "desktop" ? 1150 : 1160) + durationOffset);
     await expect(dialog.getByText("Archive failed", { exact: true })).toBeVisible();
     await expect(dialog.getByText(/Another disc is in the drive/)).toBeVisible();
     await expect(dialog.getByText(originalLabel, { exact: true })).toBeVisible();
@@ -176,7 +180,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
         body: JSON.stringify({ action: "save", mutationKey: key, expectedDecisionRevision: 0, kind: "movie", title: "The Paper Observatory" }),
       });
       return response.status;
-    }, { id: replacement.inspection.discRecordId, key: `synthetic-newer-${info.project.name}` });
+    }, { id: replacement.inspection.discRecordId, key: `synthetic-newer-${variant}` });
     expect(newer).toBe(200);
     await save.click();
     await expect(dialog.getByRole("alert")).toContainText("Close and reopen");
