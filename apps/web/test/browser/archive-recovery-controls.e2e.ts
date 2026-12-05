@@ -21,6 +21,62 @@ async function fetchInstalledRoute(route: Route) {
   return route.fetch({ url: url.href, headers: { ...await route.request().allHeaders(), host } });
 }
 
+test("guards the same Recovery on the carousel until a specialist request can be replayed", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const access = createDataAccess({ databasePath: resolve(browserData, "rip-dvd.sqlite") });
+  const recoveryId = "browser-damage-recovery-desktop-recovery" as ArchiveRecoveryId;
+  const recovery = access.catalog.findArchiveRecoveryById(recoveryId)!;
+  const archive = access.catalog.listOriginalDiscArchives({ ids: [recovery.originalDiscArchiveId] })[0]!;
+  const disc = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] })[0]!;
+  access.close();
+
+  const reconcileUrl = `**/api/archive-recoveries/${recoveryId}/reconciliation`;
+  const release = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  await page.route(reconcileUrl, async (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: {
+        reconciliation: null,
+        requirement: null,
+        action: { available: true, expectedInputs: { archiveRecoveryId: recoveryId }, blockingReasons: [] },
+      } });
+    }
+    requests.push(route.request().postData()!);
+    if (requests.length === 1) {
+      await release.promise;
+      return route.abort("connectionreset");
+    }
+    return route.fulfill({ status: 201, json: { reconciliation: {
+      id: "synthetic-reconciliation-navigation", archiveRecoveryId: recoveryId,
+      attemptOrdinal: 1, status: "queued", phase: "queued", updatedAt: "2026-01-01T00:00:00.000Z",
+    } } });
+  });
+
+  try {
+    await page.goto(`/discs/archives/${archive.id}?drive=${disc.opticalDriveId}`);
+    const submitted = page.waitForRequest((request) =>
+      request.method() === "POST" && request.url().endsWith(`/${recoveryId}/reconciliation`));
+    await page.getByRole("button", { name: "Reconcile checkpoint" }).click();
+    await submitted;
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    const stop = page.getByRole("button", { name: "Stop and keep archive" });
+    await expect(stop).toHaveAccessibleDescription("A source request is awaiting confirmation.");
+    await expect(stop).toBeDisabled();
+    release.resolve();
+
+    await page.getByRole("link", { name: "Open archive to recover source request" }).click();
+    await page.getByRole("button", { name: "Replay original request" }).click();
+    await expect(page.getByText("Checkpoint reconciliation accepted.", { exact: false })).toBeVisible();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toBe(requests[0]);
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(stop).toBeEnabled();
+  } finally {
+    release.resolve();
+  }
+});
+
 for (const variant of ["desktop", "tablet", "mobile"] as const) {
   test(`reviews, settles and replays Recovery actions on ${variant}`, async ({ page }, info) => {
     test.skip(info.project.name !== (variant === "mobile" ? "narrow-mobile" : "desktop"));

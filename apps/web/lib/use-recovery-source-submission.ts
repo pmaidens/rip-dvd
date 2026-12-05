@@ -1,5 +1,5 @@
 import type { createApplicationOperations } from "@rip-dvd/application";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { createMutationKey } from "./mutation-key";
 
@@ -15,6 +15,12 @@ type Result =
   | { state: "rejected"; operation: Operation; messages: string[] }
   | { state: "recorded"; operation: Operation; receipt: Receipt };
 
+const pendingSourceEvent = "rip-dvd:recovery-source-pending";
+
+function submissionStorageKey(recoveryId: string) {
+  return `rip-dvd:recovery-source-submission:${recoveryId}`;
+}
+
 function savedSubmission(storageKey: string): Submission | null {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
@@ -29,17 +35,33 @@ function savedSubmission(storageKey: string): Submission | null {
 }
 
 function rememberSubmission(storageKey: string, submission: Submission) {
-  try { sessionStorage.setItem(storageKey, JSON.stringify(submission)); } catch { /* Storage is optional. */ }
+  try {
+    sessionStorage.setItem(storageKey, JSON.stringify(submission));
+    window.dispatchEvent(new Event(pendingSourceEvent));
+  } catch { /* Storage is optional. */ }
 }
 
 function forgetSubmission(storageKey: string, submission: Submission) {
   try {
-    if (sessionStorage.getItem(storageKey) === JSON.stringify(submission)) sessionStorage.removeItem(storageKey);
+    if (sessionStorage.getItem(storageKey) !== JSON.stringify(submission)) return;
+    sessionStorage.removeItem(storageKey);
+    window.dispatchEvent(new Event(pendingSourceEvent));
   } catch { /* Storage is optional. */ }
 }
 
+function watchPendingSourceRequests(listener: () => void) {
+  window.addEventListener(pendingSourceEvent, listener);
+  return () => window.removeEventListener(pendingSourceEvent, listener);
+}
+
+export function usePendingRecoverySourceRequest(recoveryId: string | undefined) {
+  return useSyncExternalStore(watchPendingSourceRequests,
+    () => recoveryId !== undefined && savedSubmission(submissionStorageKey(recoveryId)) !== null,
+    () => false);
+}
+
 export function useRecoverySourceSubmission(recoveryId: string, reload: () => void) {
-  const storageKey = `rip-dvd:recovery-source-submission:${recoveryId}`;
+  const storageKey = submissionStorageKey(recoveryId);
   const sending = useRef(false);
   const [ready, setReady] = useState(false);
   const [result, setResult] = useState<Result | null>(null);

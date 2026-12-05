@@ -261,6 +261,7 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   await expect(stop).toBeEnabled();
   await reconcile.click();
   await expect(page.getByText("Outcome not yet confirmed", { exact: false })).toBeVisible();
+  await expect(stop).toHaveAccessibleDescription("A source request is awaiting confirmation.");
   await expect(stop).toBeDisabled();
   await expect(reconciliation).toContainText("Queued");
   await page.reload();
@@ -301,5 +302,6 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   const dialog = page.getByRole("dialog", { name: "Stop and keep archive" });
   await dialog.getByRole("button", { name: "Confirm Stop" }).click();
   await expect(page.getByRole("button", { name: "Retry original request" })).toBeVisible();
+  await expect(page.getByText("Another Recovery request is awaiting confirmation.", { exact: true })).toBeVisible();
   await expect(reconcile).toBeDisabled();
 });
