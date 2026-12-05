@@ -9901,11 +9901,13 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
         id: "preceding-archive-job",
         status: "completed",
         progressPhase: "finalizing",
+        copyExtent: null,
       }),
       expect.objectContaining({
         id: "active-archive-job",
         status: "running",
         progressPhase: "preparing",
+        copyExtent: null,
       }),
     ]));
     migrated.close();
@@ -10006,10 +10008,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 23",
+          "select name from __drizzle_migrations order by id desc limit 24",
         )
         .all(),
       ).toEqual([
+        { name: "20261205145819_archive-job-copy-extent" },
         { name: "20261205055113_optical-drive-order" },
         { name: "20261205044845_optical-drive-empty-observation" },
         { name: "20261127002011_automatic-dvd-archiving" },

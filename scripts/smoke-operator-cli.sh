@@ -97,7 +97,8 @@ printf '%s\n' "$help_output" | assert_json_fields \
 
 disc_intake="$(invoke disc-intake overview)"
 printf '%s\n' "$disc_intake" | assert_json_fields 'schemaVersion=1' 'drives.length=1' \
-  'drives.0.connection.state=connected' 'drives.0.insertion.state=unknown'
+  'drives.0.connection.state=connected' 'drives.0.insertion.state=unknown' \
+  'drives.0.presentation.ring=unfilled' 'counts.active=0' 'counts.saved=0' 'counts.needAttention=1'
 
 drive_order="$(invoke optical-drive-order get)"
 printf '%s\n' "$drive_order" | assert_json_fields 'schemaVersion=1' 'revision=0' 'driveIds.length=1'

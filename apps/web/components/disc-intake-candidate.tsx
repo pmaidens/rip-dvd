@@ -25,46 +25,13 @@ function rememberDrive(id: string) {
   catch { /* URL selection also works when browser storage is unavailable. */ }
 }
 
-function driveStatus(drive: DiscIntakeDrive): { label: string; tone: "neutral" | "active" | "saved" | "fault" } {
-  const { insertion } = drive;
-  if (!drive.configuration.enabled) return { label: "Disabled", tone: "neutral" };
-  if (drive.connection.state === "disconnected") return { label: "Drive disconnected", tone: "fault" };
-  if (insertion.state === "empty") return { label: "No disc inserted", tone: "neutral" };
-
-  const { inspection } = insertion;
-  if (inspection?.retryRequested) return { label: "Retry inspection requested", tone: "active" };
-  if (inspection?.status === "failed") return { label: "Disc Inspection failed", tone: "fault" };
-  if (inspection?.status === "running") {
-    const label = inspection.phase === "retry_wait" ? "Inspection retry waiting" :
-      insertion.state === "unknown" ? "Checking for a disc" :
-      inspection.phase === "settling" ? "Settling disc" : "Inspecting disc";
-    return { label, tone: "active" };
-  }
-  if (insertion.state === "unknown") return { label: "Insertion not yet observed", tone: "neutral" };
-
-  const { archiveJob, archiveRequest, originalDiscArchive } = insertion;
-  if (archiveRequest?.status === "cancellation_requested") return { label: "Cancelling archive", tone: "active" };
-  if (archiveJob?.status === "running") {
-    const label = archiveJob.phase === "preparing" ? "Preparing archive" :
-      archiveJob.phase === "verifying" ? "Validating archive" :
-      archiveJob.phase === "finalizing" ? "Saving archive" : "Archiving";
-    return { label, tone: "active" };
-  }
-  if (archiveRequest?.status === "needs_attention") return { label: "Archive needs attention", tone: "fault" };
-  if (archiveRequest?.status === "pending") return { label: "Archive requested", tone: "active" };
-  if (archiveRequest?.status === "running") return { label: "Archive Request running", tone: "active" };
-  if (archiveRequest?.status === "cancelled") return { label: "Archive cancelled", tone: "neutral" };
-  if (originalDiscArchive) return { label: "Archive saved", tone: insertion.archiveRecovery ? "neutral" : "saved" };
-  return { label: "Disc inspected", tone: "neutral" };
-}
-
 function DiscFace({ drive }: { drive: DiscIntakeDrive }) {
   const { insertion } = drive;
-  const progress = insertion.state === "inserted" ? insertion.archiveJob?.progress?.percent : undefined;
+  const { metric, ring, status } = drive.presentation;
   return (
-    <span className={styles.disc} aria-hidden="true" data-tone={driveStatus(drive).tone}
+    <span className={styles.disc} aria-hidden="true" data-tone={status.tone} data-ring={ring}
       data-inserted={insertion.state === "inserted"}
-      style={{ "--progress": `${progress ?? 0}%` } as CSSProperties}>
+      style={{ "--progress": `${metric?.percent ?? 0}%` } as CSSProperties}>
       <span className={styles.discSurface}>
         {insertion.state === "inserted" && insertion.label && <span className={styles.discTitle}>{insertion.label}</span>}
         <span className={styles.discHub} />
@@ -82,31 +49,70 @@ const unavailableLabels = {
 
 function DriveObservation({ drive, lastKnown }: { drive: DiscIntakeDrive; lastKnown: boolean }) {
   const { insertion } = drive;
-  const status = driveStatus(drive);
+  const { status, metric, ring, attention } = drive.presentation;
+  const secondaryAttention = new Map(attention.filter(({ code }) => code !== status.code)
+    .map(({ code, label }) => [code, label]));
+  const attentionDetails = secondaryAttention.size > 0 ? (
+    <ul className={styles.attentionDetails}>
+      {[...secondaryAttention].map(([code, label]) => <li key={code}>{label}</li>)}
+    </ul>
+  ) : null;
   const job = insertion.state === "inserted" ? insertion.archiveJob : null;
   const archive = insertion.state === "inserted" ? insertion.originalDiscArchive : null;
   const initialJob = archive?.initialJob ?? null;
   const timingJob = job && (job.status !== "completed" || !archive) ? job : initialJob;
   const rate = insertion.state === "inserted" ? insertion.inspection.rateBytesPerSecond : null;
+  const metricText = metric?.percent == null ? null : metric.kind === "archiving"
+    ? `${metric.percent}% of copy processed` : `Source recovered ${metric.percent === 100 ? "100" : metric.percent.toFixed(1)}%`;
   const eta = insertion.state === "inserted" ? job?.progress?.etaSeconds ?? insertion.inspection.etaSeconds : null;
   return (
     <div className={styles.observation}>
       <p className={styles.primaryStatus} data-tone={status.tone}>
-        <span className={styles.statusText} role="status">
+        <span className={styles.statusText} id="disc-intake-selected-status" role="status">
           <span className={styles.dot} aria-hidden="true" />
           {lastKnown && <span className="visually-hidden">Last known. </span>}
           {status.label}
         </span>
-        {job?.progress && <span className={styles.percent}>{job.progress.percent}% of copy processed</span>}
+        {metricText && <span className={styles.percent}>{metricText}</span>}
       </p>
       {insertion.state === "inserted" && <h3>{insertion.label ?? "Unlabeled disc"}</h3>}
       <dl className={styles.driveFacts}>
         <div><dt>Configuration</dt><dd>{drive.configuration.enabled ? "Enabled" : "Disabled"}</dd></div>
         <div><dt>Connection</dt><dd>{drive.connection.state === "connected" ? "Connected" : "Disconnected"}</dd></div>
-        <div><dt>Insertion</dt><dd>{insertion.state === "inserted" ? "Disc inserted" : insertion.state === "empty" ? "Empty" : "Unknown"}</dd></div>
+        <div><dt>Insertion</dt><dd>{insertion.state === "inserted" ? "Disc inserted" : insertion.state === "empty" ? "No disc inserted" : "Unknown"}</dd></div>
       </dl>
-      {archive && status.label !== "Archive saved" && <p className={styles.savedArchive}>Original Disc Archive saved</p>}
-      {insertion.state === "inserted" && insertion.unavailable.map((kind) => (
+      {ring !== "unfilled" && (
+        <span className="visually-hidden" role="progressbar"
+          aria-label={lastKnown ? "Last known " + (metric?.label ?? status.label) : metric?.label ?? status.label}
+          aria-describedby="disc-intake-selected-status"
+          aria-valuenow={metric?.percent ?? undefined} aria-valuetext={metricText ?? undefined} />
+      )}
+      {metric?.percent === null && <p className={styles.savedArchive}>
+        {metric.kind === "source_recovered" ? "Read completeness unavailable" : "Copy progress unavailable"}
+      </p>}
+      {archive && status.code !== "archive_saved" && status.code !== "recovery_queued" &&
+        <p className={styles.savedArchive}>Original Disc Archive saved</p>}
+      {insertion.state === "inserted" && archive && (
+        <details className={styles.archiveDetails}>
+          <summary>Saved archive details</summary>
+          <dl className={styles.driveFacts}>
+            <div><dt>Archive Integrity</dt><dd>{archive.integrity.replaceAll("_", " ")}</dd></div>
+            <div><dt>Source-Continuity Risk</dt><dd>{archive.sourceContinuityRisk === null ? "Unavailable" :
+              archive.sourceContinuityRisk ? "Recorded" : "No recorded risk"}</dd></div>
+            <div><dt>Encoding eligibility</dt><dd>{archive.encodingEligibility.state === "selection_specific" ?
+              "Check the Disc Selection" : archive.encodingEligibility.state}</dd></div>
+            {insertion.archiveRecovery && <div><dt>Archive Recovery</dt><dd>{insertion.archiveRecovery.status.replaceAll("_", " ")}</dd></div>}
+            {insertion.archiveRecovery?.faultCode && <div><dt>Recovery fault</dt>
+              <dd>{insertion.archiveRecovery.faultCode.toLowerCase().replaceAll("_", " ")}</dd></div>}
+            {metric?.kind === "source_recovered" && metric.percent !== null &&
+              <div><dt>Source sectors unresolved</dt><dd>{metric.unresolvedSectorCount} of {metric.acceptedExtentSectorCount}</dd></div>}
+            {insertion.archiveRecovery?.passAttempted && <div><dt>Pass attempted</dt><dd>{insertion.archiveRecovery.passAttempted.percent}%</dd></div>}
+          </dl>
+          {attentionDetails}
+        </details>
+      )}
+      {!archive && attentionDetails}
+      {insertion.state === "inserted" && insertion.unavailable.filter((kind) => unavailableLabels[kind] !== status.label).map((kind) => (
         <p className={styles.savedArchive} key={kind}>{unavailableLabels[kind]}</p>
       ))}
       {(timingJob || (!lastKnown && (rate !== null || eta !== null))) && (
@@ -122,6 +128,7 @@ function DriveObservation({ drive, lastKnown }: { drive: DiscIntakeDrive; lastKn
 
 export function DiscIntakeCandidate() {
   const [overview, setOverview] = useState<DiscIntakeOverview | null>(null);
+  const [counts, setCounts] = useState<DiscIntakeOverview["counts"]>(null);
   const [observationStatus, setObservationStatus] = useState<ObservationStatus>("connecting");
   const [selection, setSelection] = useState<{ explicit: string | null; remembered: string | null } | null>(null);
   const watcher = useRef<ReturnType<typeof watchDiscIntake> | null>(null);
@@ -138,12 +145,13 @@ export function DiscIntakeCandidate() {
     readLocation();
     window.addEventListener("popstate", readLocation);
     watcher.current = watchDiscIntake({
-      onOverview: (snapshot) => {
+      onOverview(snapshot) {
         const focused = document.activeElement;
         if (focused instanceof HTMLElement && driveStrip.current?.contains(focused)) {
           focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
         }
         setOverview(snapshot);
+        if (snapshot.counts) setCounts(snapshot.counts);
       },
       onStatus: setObservationStatus,
     });
@@ -267,11 +275,18 @@ export function DiscIntakeCandidate() {
         </div>
       </header>
 
+      {overview && <p className={styles.counts} role="status" aria-label="Disc intake totals" aria-atomic="true">
+        {counts ? <>
+          {(lastKnown || overview.counts === null) && <strong>Last known. </strong>}
+          {counts.active} active · {counts.saved} saved · {counts.needAttention} need attention
+        </> : "Totals unavailable"}
+      </p>}
+
       {drives.length > 0 && (
         <div ref={driveStrip} className={styles.driveStrip} role="group" aria-label="Choose an Optical Drive"
           aria-describedby="disc-intake-observation-status" onKeyDown={handleArrow}>
           {drives.map((drive) => {
-            const status = driveStatus(drive);
+            const { status } = drive.presentation;
             return (
               <button id={`intake-drive-${drive.id}`} data-drive-id={drive.id} data-intake-focus={`drive-${drive.id}`}
                 className={styles.driveChip} key={drive.id} type="button" onClick={() => selectDrive(drive.id)}

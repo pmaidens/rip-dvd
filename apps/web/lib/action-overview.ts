@@ -4,7 +4,7 @@ import type {
   FilesystemVerificationStatus,
 } from "@rip-dvd/data-access";
 
-import { assessArchiveProgress } from "./archive-progress-health";
+import { assessArchiveProgress } from "@rip-dvd/application/archive-progress-health";
 
 const PREVIEW_LIMIT = 3;
 

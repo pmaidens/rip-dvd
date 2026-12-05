@@ -1,8 +1,13 @@
-import { expect, it } from "vitest";
+import { renameSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-support";
+import type { DiscIntakeOverview } from "@rip-dvd/application";
 
 import { useDataAccessFixture } from "../../../test/data-access-fixture";
 import { createDiscIntakeRoute } from "./route";
 import { createDiscIntakeEventRoute } from "./events/route";
+import { saveTimingArchive } from "../../../../operator-cli/src/archive-job-timing.test-support.js";
 
 const fixture = useDataAccessFixture();
 
@@ -15,7 +20,18 @@ async function readEvent(reader: ReadableStreamDefaultReader<Uint8Array>) {
   const event = new TextDecoder().decode(value);
   expect(event).toContain("event: disc-intake\n");
   const data = event.split("\n").find((line) => line.startsWith("data: "));
-  return JSON.parse(data!.slice(6));
+  return JSON.parse(data!.slice(6)) as DiscIntakeOverview;
+}
+
+async function readChangedEvent(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  changed: (event: DiscIntakeOverview) => boolean,
+) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const event = await readEvent(reader);
+    if (changed(event)) return event;
+  }
+  throw new Error("The stream did not deliver the changed observation");
 }
 
 it("refresh, updates and reconnection carry the same complete persisted drive membership", async () => {
@@ -26,7 +42,7 @@ it("refresh, updates and reconnection carry the same complete persisted drive me
   const drive = writer.catalog.upsertOpticalDrive({
     devicePath: "/dev/synthetic-http-live", isEnabled: true, isPresent: true,
   });
-  const refresh = createDiscIntakeRoute(() => readerAccess);
+  const refresh = await createDiscIntakeRoute(() => readerAccess);
   expect(refresh.headers.get("Cache-Control")).toBe("no-store");
   const initial = await refresh.json();
   expect(initial).toMatchObject({ schemaVersion: 1, observedAt: expect.any(String) });
@@ -34,15 +50,16 @@ it("refresh, updates and reconnection carry the same complete persisted drive me
     .toEqual([...historical, drive].map(({ id }) => id).sort());
 
   const first = new AbortController();
-  const response = createDiscIntakeEventRoute(eventRequest(first.signal), () => readerAccess, 5);
+  const response = await createDiscIntakeEventRoute(eventRequest(first.signal), () => readerAccess, 5);
   const stream = response.body!.getReader();
   try {
     expect(response.headers.get("Content-Type")).toContain("text/event-stream");
     expect((await readEvent(stream)).drives).toEqual(initial.drives);
     writer.discInspections.clearCurrent({ opticalDriveId: drive.id });
-    const empty = await readEvent(stream);
-    expect(empty.drives).toEqual((await createDiscIntakeRoute(() => readerAccess).json()).drives);
-    expect(empty.drives.find(({ id }: { id: string }) => id === drive.id).insertion.state).toBe("empty");
+    const empty = await readChangedEvent(stream, (event) =>
+      event.drives.find(({ id }) => id === drive.id)?.insertion.state === "empty");
+    expect(empty.drives).toEqual((await (await createDiscIntakeRoute(() => readerAccess)).json()).drives);
+    expect(empty.drives.find(({ id }) => id === drive.id)?.insertion.state).toBe("empty");
   } finally {
     first.abort();
     await stream.cancel();
@@ -50,7 +67,7 @@ it("refresh, updates and reconnection carry the same complete persisted drive me
 
   writer.catalog.upsertOpticalDrive({ devicePath: drive.devicePath, isPresent: false });
   const second = new AbortController();
-  const reconnected = createDiscIntakeEventRoute(eventRequest(second.signal), () => readerAccess).body!.getReader();
+  const reconnected = (await createDiscIntakeEventRoute(eventRequest(second.signal), () => readerAccess)).body!.getReader();
   try {
     const latest = await readEvent(reconnected);
     expect(latest.drives).toHaveLength(131);
@@ -63,9 +80,212 @@ it("refresh, updates and reconnection carry the same complete persisted drive me
   }
 });
 
-it("fails an unavailable observation rather than sending an empty overview", () => {
+it("fails an unavailable observation rather than sending an empty overview", async () => {
   const unavailable = () => { throw new Error("Synthetic unavailable persistence"); };
   const signal = new AbortController().signal;
-  expect(createDiscIntakeRoute(unavailable).status).toBe(503);
-  expect(createDiscIntakeEventRoute(eventRequest(signal), unavailable).status).toBe(503);
+  expect((await createDiscIntakeRoute(unavailable)).status).toBe(503);
+  expect((await createDiscIntakeEventRoute(eventRequest(signal), unavailable)).status).toBe(503);
 });
+
+it("sends scoped metrics and full-set counts through both refresh and SSE", async () => {
+  const [writer, readerAccess] = fixture.createPair();
+  const drive = writer.catalog.upsertOpticalDrive({
+    devicePath: "/dev/synthetic-intake-progress", isPresent: true, isEnabled: true,
+  });
+  const disc = writer.catalog.registerDetectedDisc({ opticalDriveId: drive.id, discKind: "dvd", fingerprint: "synthetic-intake-progress" });
+  writer.catalog.updateDetectedDiscStatus(disc.id, "scanned");
+  const request = writer.archiveRequests.create({ detectedDiscId: disc.id });
+  const settled = beginSettledDiscInspectionForTest(writer, {
+    opticalDriveId: drive.id, mediaGeneration: "synthetic-metric-generation", mediaCapacityBytes: 4096,
+  });
+  writer.discInspections.record(settled.claim, {
+    type: "metadata", volumeLabel: null, titleCount: 0, chapterCount: 0, audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 4096,
+  });
+  const inspection = writer.discInspections.record(settled.claim, { type: "complete", detectedDiscId: disc.id });
+  settled.restoreSystemTime();
+  const job = writer.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
+  writer.archiveJobs.updateProgress(job, {
+    phase: "copying", progressPercent: 75, copyExtent: { processedBytes: 3000, requestedBytes: 4000 },
+  });
+
+  const controller = new AbortController();
+  const stream = (await createDiscIntakeEventRoute(eventRequest(controller.signal), () => readerAccess, 5)).body!.getReader();
+  try {
+    const refresh = async () => (await createDiscIntakeRoute(() => readerAccess)).json();
+    const initial = await refresh();
+    const event = await readEvent(stream);
+    expect(event.counts).toEqual(initial.counts);
+    expect(event.drives[0]?.presentation).toEqual(initial.drives[0].presentation);
+    expect(event).toMatchObject({
+      counts: { active: 1, saved: 0, needAttention: 0 },
+      drives: [{ presentation: { status: { code: "archiving" }, metric: { percent: 75 } },
+        insertion: { archiveRequest: { id: request.id }, archiveJob: { id: job.id } } }],
+    });
+
+    writer.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    writer.archiveRequests.cancel(request.id);
+    const absent = await readChangedEvent(stream, (event) => event.drives[0]?.insertion.state === "empty");
+    const refreshed = await refresh();
+    expect(absent.counts).toEqual(refreshed.counts);
+    expect(absent.drives[0]?.presentation).toEqual(refreshed.drives[0].presentation);
+    expect(absent).toMatchObject({ counts: { active: 1, saved: 0, needAttention: 0 }, drives: [{
+      insertion: { state: "empty" }, presentation: { status: { code: "drive_empty" }, metric: null },
+    }] });
+
+    writer.archiveJobs.abort(job, "Synthetic cancellation settled");
+    expect(await readChangedEvent(stream, (event) => event.counts?.active === 0))
+      .toMatchObject({ counts: { active: 0, saved: 0, needAttention: 0 } });
+  } finally {
+    controller.abort();
+    await stream.cancel();
+  }
+});
+
+it("shares checkpoint progress and counts a saved archive only once across two live drive associations", async () => {
+  const { fixture: recoveryFixture, access: writer, archive, evidenceDirectory } = await saveTimingArchive({ correctedExtentSectors: 2000 });
+  const readerAccess = recoveryFixture.openAccess();
+  const controller = new AbortController();
+  try {
+    const source = writer.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] })[0]!;
+    const otherDrive = writer.catalog.upsertOpticalDrive({ devicePath: "/dev/synthetic-second-association", isPresent: true, isEnabled: true });
+    const otherDisc = writer.catalog.registerDetectedDisc({
+      opticalDriveId: otherDrive.id, discKind: "dvd", fingerprint: source.fingerprint,
+    });
+    const other = beginSettledDiscInspectionForTest(writer, {
+      opticalDriveId: otherDrive.id, mediaGeneration: "synthetic-second-association", mediaCapacityBytes: 8192000,
+    });
+    writer.discInspections.record(other.claim, { type: "complete", detectedDiscId: otherDisc.id, publishScanned: true });
+    other.restoreSystemTime();
+    vi.useRealTimers();
+    for (let index = 0; index < 6; index++) {
+      const disc = writer.catalog.registerDetectedDisc({
+        opticalDriveId: source.opticalDriveId, discKind: "dvd", fingerprint: `synthetic-absent-request-${index}`,
+      });
+      writer.catalog.updateDetectedDiscStatus(disc.id, "scanned");
+      writer.archiveRequests.create({ detectedDiscId: disc.id });
+    }
+    const stream = (await createDiscIntakeEventRoute(eventRequest(controller.signal), () => readerAccess, 5)).body!.getReader();
+    try {
+      const refresh = async () => (await createDiscIntakeRoute(() => readerAccess)).json();
+      const event = await readEvent(stream);
+      const fresh = await refresh();
+      expect(event.counts).toEqual(fresh.counts);
+      expect(event.counts).toEqual({ active: 0, saved: 1, needAttention: 6 });
+      expect(await recoveryFixture.run(["disc-intake", "overview"])).toMatchObject({
+        exitCode: 0, result: { counts: event.counts, drives: fresh.drives.map((drive: { id: string; presentation: unknown }) => ({
+          id: drive.id, presentation: drive.presentation,
+        })) },
+      });
+      expect(event.drives).toHaveLength(2);
+      for (const drive of event.drives) {
+        expect(drive.presentation).toEqual(fresh.drives.find(({ id }: { id: string }) => id === drive.id).presentation);
+        expect(drive).toMatchObject({
+          insertion: { originalDiscArchive: { id: archive.id } },
+          presentation: { metric: { kind: "source_recovered", percent: 99.9, unresolvedSectorCount: 1, acceptedExtentSectorCount: 2000 } },
+        });
+      }
+      const pointer = join(evidenceDirectory, "checkpoint.json");
+      const movedPointer = join(evidenceDirectory, "synthetic-missing-pointer.json");
+      renameSync(pointer, movedPointer);
+      const fault = await readChangedEvent(stream, (event) => event.counts?.needAttention === 7);
+      expect(fault.counts).toEqual((await refresh()).counts);
+      expect(fault.counts).toEqual({ active: 0, saved: 1, needAttention: 7 });
+      for (const drive of fault.drives) {
+        expect(drive).toMatchObject({
+          insertion: { checkpoint: null },
+          presentation: { status: { code: "checkpoint_unavailable" }, metric: { percent: null } },
+        });
+      }
+      renameSync(movedPointer, pointer);
+      writer.discInspections.clearCurrent({ opticalDriveId: source.opticalDriveId });
+      writer.discInspections.clearCurrent({ opticalDriveId: otherDrive.id });
+      const absent = await readChangedEvent(stream, (event) => event.drives.every(({ insertion }) => insertion.state === "empty"));
+      expect(absent.counts).toEqual((await refresh()).counts);
+      expect(absent.counts).toEqual({ active: 0, saved: 1, needAttention: 6 });
+      expect(absent.drives.map((drive: { presentation: { metric: unknown } }) => drive.presentation.metric)).toEqual([null, null]);
+    } finally {
+      controller.abort();
+      await stream.cancel();
+    }
+  } finally {
+    vi.useRealTimers();
+    readerAccess.close();
+    writer.close();
+    recoveryFixture.dispose();
+  }
+});
+
+it("cancels both first and subsequent checkpoint reads when a stream is retired", async () => {
+  const { fixture: recoveryFixture, access } = await saveTimingArchive({ recoveryCompleted: true });
+  vi.useRealTimers();
+  try {
+    for (const disconnect of ["initial", "update"] as const) {
+      const request = new AbortController();
+      let readStarted!: () => void;
+      const started = new Promise<void>((resolve) => { readStarted = resolve; });
+      let abortObserved!: () => void;
+      const cancelled = new Promise<void>((resolve) => { abortObserved = resolve; });
+      let reads = 0;
+      const reader = {
+        ...access,
+        readDvdCheckpoint: (...args: Parameters<typeof access.readDvdCheckpoint>) => {
+          reads++;
+          if (disconnect === "update" && reads === 1) return access.readDvdCheckpoint(...args);
+          return new Promise<never>((_resolve, reject) => {
+            const signal = args[2]!.signal!;
+            signal.addEventListener("abort", () => {
+              abortObserved();
+              reject(signal.reason);
+            }, { once: true });
+            readStarted();
+          });
+        },
+      };
+      const response = createDiscIntakeEventRoute(eventRequest(request.signal), () => reader, 5);
+      if (disconnect === "update") {
+        const stream = (await response).body!.getReader();
+        await readEvent(stream);
+        await started;
+        await stream.cancel();
+      } else {
+        await started;
+        request.abort();
+        expect((await response).status).toBe(503);
+      }
+      await cancelled;
+    }
+  } finally {
+    access.close();
+    recoveryFixture.dispose();
+  }
+});
+
+it("publishes the observation even if checkpoint verification cannot finish", async () => {
+  const { fixture: recoveryFixture, access } = await saveTimingArchive({ recoveryCompleted: true });
+  vi.useRealTimers();
+  try {
+    let passive: boolean | undefined;
+    const reader = {
+      ...access,
+      readDvdCheckpoint: (...args: Parameters<typeof access.readDvdCheckpoint>) => {
+        passive = args[2]?.passive;
+        return new Promise<never>((_resolve, reject) => {
+          const signal = args[2]!.signal!;
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    };
+    const response = await createDiscIntakeRoute(() => reader);
+    expect(response.status).toBe(200);
+    expect(passive).toBe(true);
+    expect(await response.json()).toMatchObject({
+      counts: { active: 0, saved: 1, needAttention: 0 },
+      drives: [{ insertion: { checkpoint: null }, presentation: {
+        status: { code: "archive_saved" }, metric: { kind: "source_recovered", percent: null },
+      } }],
+    });
+  } finally {
+    access.close();
+    recoveryFixture.dispose();
+  }
+}, 15_000);

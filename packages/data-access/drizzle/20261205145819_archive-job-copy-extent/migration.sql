@@ -1,0 +1,1 @@
+ALTER TABLE `archive_jobs` ADD `copy_extent` text;

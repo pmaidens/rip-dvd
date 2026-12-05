@@ -30,7 +30,7 @@ import type {
   DashboardStatus,
   DashboardWorkerIncident,
 } from "../lib/dashboard";
-import { assessArchiveProgress } from "../lib/archive-progress-health";
+import { assessArchiveProgress } from "@rip-dvd/application/archive-progress-health";
 import {
   watchDashboardActivity,
   type DashboardStreamStatus,

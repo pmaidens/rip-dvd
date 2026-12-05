@@ -1,23 +1,56 @@
-import type {
-  ArchiveJob,
-  ConsistentReadAccess,
-  DiscInspection,
+import {
+  DomainInvariantError,
+  DVD_RECOVERY_EVIDENCE_ENCODING,
+  DvdCheckpointReadFault,
+  RecordNotFoundError,
+  dvdDiscVerificationCheckpointIsCurrent,
+  dvdDiscVerificationInsertionIsCurrent,
+  type ArchiveJob,
+  type ArchiveRequest,
+  type CatalogReviewOutcome,
+  type ConsistentReadAccess,
+  type DataAccess,
+  type DiscInspection,
+  type DvdArchiveEvidenceHeader,
+  type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
-import { DomainInvariantError } from "@rip-dvd/data-access";
+import {
+  ArchiveImageOwnershipError, defaultArchiveImageOwnership, type ArchiveImageOwnership,
+} from "@rip-dvd/worker-runtime";
+
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
+import {
+  archivingMetric, inspectionCondition, intakeConditions, intakePresentation,
+  passAttempted, recoveredMetric, recoveryConditions, requestConditions, verificationCondition,
+} from "./disc-intake-presentation.js";
+
+type Unavailable = "archive_request" | "original_disc_archive" | "archive_recovery" | "checkpoint";
+type Condition = ReturnType<typeof intakePresentation>["status"];
+type CheckpointResult = "verified" | "unconfirmed" | "fault";
+type CheckedCheckpoints = ReadonlyMap<OriginalDiscArchiveId, CheckpointResult>;
+// An unavailable measurement must not hold up the rest of the observation.
+const checkpointObservationTimeoutMs = 2_000;
+
+function readRelated<T>(unavailable: Unavailable[], kind: Unavailable, read: () => T) {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof DomainInvariantError)) throw error;
+    unavailable.push(kind);
+    return null;
+  }
+}
 
 function describeJob(job: ArchiveJob, observedAt: Date) {
+  const metric = job.status === "running" ? archivingMetric(job) : null;
   return {
     id: job.id,
     archiveRequestId: job.archiveRequestId,
     discInspectionId: job.discInspectionId,
     status: job.status,
     phase: job.progressPhase,
-    progress: job.status === "running" && job.progressPhase !== "preparing" ? {
-      percent: Math.min(99, Math.max(0, Math.floor(job.progressPercent))),
-      etaSeconds: job.progressEtaSeconds,
-    } : null,
+    progress: metric?.percent != null ? { percent: metric.percent, etaSeconds: job.progressEtaSeconds } : null,
     timing: describeArchiveJobTiming(job, observedAt),
   };
 }
@@ -34,103 +67,372 @@ function describeInspection(inspection: DiscInspection) {
   };
 }
 
-function readInsertedDisc(access: ConsistentReadAccess, inspection: DiscInspection, observedAt: Date) {
-  const disc = inspection.detectedDiscId === null ? undefined :
-    access.catalog.listDetectedDiscs(undefined, { ids: [inspection.detectedDiscId] })[0];
-  const unavailable: ("archive_request" | "original_disc_archive" | "archive_recovery" | "checkpoint")[] = [];
-  function readRelated<T>(kind: (typeof unavailable)[number], read: () => T): T | null {
-    try {
-      return read();
-    } catch (error) {
-      if (!(error instanceof DomainInvariantError)) throw error;
-      unavailable.push(kind);
-      return null;
-    }
-  }
+function readArchive(
+  access: ConsistentReadAccess,
+  id: OriginalDiscArchiveId,
+  observedAt: Date,
+  currentInspections: ReadonlyMap<string, DiscInspection>,
+) {
+  const unavailable: Unavailable[] = [];
+  const archive = access.catalog.listOriginalDiscArchives({ ids: [id] })[0];
+  if (!archive) return null;
+  const header = readRelated(unavailable, "checkpoint", () => access.catalog.findDvdArchiveEvidenceHeader(id));
+  const recovery = readRelated(unavailable, "archive_recovery", () => access.catalog.findArchiveRecovery(id));
+  const historicalJobs = !header && !unavailable.includes("checkpoint") ? access.archiveJobs.listForArchive(id) : [];
+  const hasRecoveryEvidence = header !== null || recovery !== null || historicalJobs.some(({ evidenceFormat }) => evidenceFormat !== null) ||
+    unavailable.includes("checkpoint") || unavailable.includes("archive_recovery");
+  const initialJob = header ? access.archiveJobs.find(header.sourceArchiveJobId) :
+    hasRecoveryEvidence ? null : historicalJobs.reverse().find(({ status }) => status === "completed") ?? null;
+  if (!header && hasRecoveryEvidence && !unavailable.includes("checkpoint")) unavailable.push("checkpoint");
+  if (!recovery && hasRecoveryEvidence && !unavailable.includes("archive_recovery")) unavailable.push("archive_recovery");
 
-  const request = disc === undefined ? null : readRelated("archive_request", () =>
-    access.archiveRequests.findRelevantForDetectedDisc(disc.id, { includeArchivedDiscContinuation: true }));
-  const latestJob = request ? access.archiveJobs.listLatestForRequests([request.id])[0] : undefined;
-  const fulfilledArchiveId = request?.status === "fulfilled" && latestJob?.status === "completed"
-    ? latestJob.originalDiscArchiveId : null;
-  const archiveId = fulfilledArchiveId ?? request?.rearchiveSourceArchiveId ?? (disc?.status === "archived"
-    ? readRelated("original_disc_archive", () => access.catalog.findOriginalDiscArchiveIdForDetectedDisc(disc.id)) : null);
-  if (archiveId === null && disc?.status === "archived" && !unavailable.includes("original_disc_archive")) {
-    unavailable.push("original_disc_archive");
+  const latestVerification = recovery ? access.dvdDiscVerifications.findLatestForRecovery(recovery.id) : null;
+  const boundVerification = header && latestVerification &&
+      latestVerification.archiveRecoveryAttemptId === recovery?.attemptId &&
+      dvdDiscVerificationCheckpointIsCurrent(latestVerification, {
+        revision: header.currentManifestRevision, digest: header.currentManifestDigest,
+      })
+    ? latestVerification : null;
+  const verification = boundVerification && dvdDiscVerificationInsertionIsCurrent(
+    boundVerification, currentInspections.get(boundVerification.discInspectionId),
+  )
+    ? boundVerification : null;
+  const reconciliation = recovery ? access.dvdRecoveryReconciliations.findLatestForRecovery(recovery.id) : null;
+  const sourceContinuityRisk = header && recovery
+    ? access.catalog.hasDvdSourceContinuityRisk(recovery, header.currentManifestRevision) : hasRecoveryEvidence ? null : false;
+  const checkpointBlocked = reconciliation !== null && reconciliation.status !== "completed";
+  const headerToVerify = checkpointBlocked ? null : header;
+  const faults: Condition[] = [];
+  if (unavailable.includes("checkpoint")) faults.push(intakeConditions.checkpointFault);
+  if (unavailable.includes("archive_recovery")) faults.push(intakeConditions.recoveryStateFault);
+  if (reconciliation?.status === "failed") faults.push(intakeConditions.reconciliationFault);
+  if (recovery?.status === "completed" && header && header.unrecoveredSourceRanges.length > 0) {
+    faults.push(intakeConditions.recoveryCheckpointConflict);
   }
-  const checkpoint = archiveId ? readRelated("checkpoint", () => access.catalog.findDvdArchiveEvidenceHeader(archiveId)) : null;
-  const recovery = archiveId ? readRelated("archive_recovery", () => access.catalog.findArchiveRecovery(archiveId)) : null;
+  const continuity = sourceContinuityRisk ? [recovery?.status === "completed"
+    ? intakeConditions.completedSourceWarning : intakeConditions.sourceWarning] : [];
 
-  // A request can follow the same disc to another insertion. Its old attempt's
-  // progress cannot. A saved archive has its own durable initial attempt.
-  const currentJob = latestJob?.discInspectionId === inspection.id && request?.status !== "pending"
-    ? latestJob : null;
-  let initialJob: ArchiveJob | null = null;
-  if (checkpoint) {
-    initialJob = access.archiveJobs.find(checkpoint.sourceArchiveJobId);
-  } else if (archiveId && !unavailable.includes("checkpoint")) {
-    const published = access.archiveJobs.listForArchive(archiveId).reverse().find(({ status }) => status === "completed");
-    if (recovery || published?.evidenceFormat != null) unavailable.push("checkpoint");
-    else initialJob = published ?? null;
+  const currentWork = recovery && recovery.work?.attemptId === recovery.attemptId ? recovery.work : null;
+  const confirmationAccepted = currentWork?.discConfirmationId != null && currentWork.verificationId === verification?.id;
+  const verificationExecuting = latestVerification?.status === "running" &&
+    latestVerification.archiveRecoveryAttemptId === recovery?.attemptId;
+  const verificationTerminal = verification?.status === "completed" || verification?.status === "failed";
+  const fencedByStop = recovery?.status === "stopped" && recovery.stopRequestedAt !== null &&
+    verificationTerminal && verification.createdAt <= recovery.stopRequestedAt;
+  const pendingVerificationStatus = confirmationAccepted || fencedByStop ? null : verificationCondition(verification);
+  const originalDiscArchive = {
+    id,
+    initialJob: initialJob ? describeJob(initialJob, observedAt) : null,
+    integrity: archive.integrity,
+    encodingEligibility: encodingEligibility(hasRecoveryEvidence, unavailable, archive.catalogReviewOutcome),
+  };
+  const archiveRecovery = recovery ? {
+    id: recovery.id, attemptId: recovery.attemptId, status: recovery.status,
+    pauseReason: recovery.pauseReason, faultCode: recovery.faultCode,
+    workStatus: currentWork?.status ?? null,
+    passAttempted: passAttempted(recovery),
+  } : null;
+
+  // These observations all use the captured database facts. Filesystem checks
+  // happen outside the transaction and can only corroborate that exact header.
+  function present(authority: CheckpointResult | undefined) {
+    const authoritative = authority === "verified" ? header : null;
+    const checkpointFault = authority === "fault";
+    const visibleVerification = verificationTerminal && !authoritative ? null : verification;
+    const currentVerification = confirmationAccepted || fencedByStop ? null : visibleVerification;
+    const conditions = [
+      ...checkpointFault ? [intakeConditions.checkpointFault] : [],
+      ...faults,
+      ...recovery ? recoveryConditions(recovery, currentVerification, header) : [],
+      ...continuity,
+      intakeConditions.saved,
+    ];
+    const verificationStatus = recovery?.status === "stopping"
+      ? visibleVerification?.status === "running" ? intakeConditions.recoveryStopping : null
+      : verificationCondition(currentVerification);
+    const observedVerification = visibleVerification && recovery ? {
+      id: visibleVerification.id, status: visibleVerification.status, outcome: visibleVerification.outcome,
+      discInspectionId: visibleVerification.discInspectionId, originalDiscArchiveId: id,
+      recoveryId: recovery.id, recoveryAttemptId: recovery.attemptId,
+    } : null;
+    return {
+      conditions, observedVerification,
+      sourceContinuityRisk: !hasRecoveryEvidence || authoritative || sourceContinuityRisk ? sourceContinuityRisk : null,
+      verificationStatus: checkpointFault && pendingVerificationStatus ? intakeConditions.checkpointFault
+        : reconciliation?.status === "failed" && pendingVerificationStatus ? intakeConditions.reconciliationFault
+        : verificationStatus,
+      metric: recoveredMetric(authoritative, hasRecoveryEvidence),
+      checkpoint: authoritative ? { id: authoritative.currentManifestId, revision: authoritative.currentManifestRevision } : null,
+      unavailable: checkpointFault ? [...unavailable, "checkpoint" as const] : unavailable,
+      outstanding: unavailable.length > 0 || checkpointBlocked || verificationExecuting || conditions.some(({ attention }) => attention) ||
+        (recovery !== null && recovery.status !== "completed" && recovery.status !== "stopped"),
+      forInspection(inspectionId: DiscInspection["id"]) {
+        const onThisDrive = visibleVerification?.discInspectionId === inspectionId;
+        const elsewhere = verificationStatus && !onThisDrive && verificationStatus !== intakeConditions.recoveryStopping;
+        return {
+          conditions: elsewhere ? conditions.map((entry) => entry.code === verificationStatus.code
+            ? { ...entry, label: entry.label + " on another drive" } : entry) : conditions,
+          verification: onThisDrive ? observedVerification : null,
+        };
+      },
+    };
   }
-
   return {
-    state: "inserted" as const,
-    observedAt: inspection.updatedAt.toISOString(),
-    label: disc?.volumeLabel ?? inspection.volumeLabel,
-    inspection: describeInspection(inspection),
-    detectedDisc: disc ? { id: disc.id } : null,
-    archiveRequest: request ? {
-      id: request.id, status: request.status, rearchiveSourceArchiveId: request.rearchiveSourceArchiveId,
-    } : null,
-    archiveJob: currentJob ? describeJob(currentJob, observedAt) : null,
-    originalDiscArchive: archiveId ? { id: archiveId, initialJob: initialJob ? describeJob(initialJob, observedAt) : null } : null,
-    archiveRecovery: recovery ? { id: recovery.id, attemptId: recovery.attemptId, status: recovery.status } : null,
-    checkpoint: checkpoint ? { id: checkpoint.currentManifestId, revision: checkpoint.currentManifestRevision } : null,
-    unavailable,
+    headerToVerify, verificationExecuting, originalDiscArchive, archiveRecovery, present,
+    verificationInsertionId: pendingVerificationStatus ? verification?.discInspectionId : undefined,
   };
 }
 
-function readInsertion(
-  access: ConsistentReadAccess,
-  drive: OpticalDriveOrderReview["drives"][number],
-  inspection: DiscInspection | undefined,
-  emptyObservedAt: Date | undefined,
-  observedAt: Date,
+function encodingEligibility(
+  hasRecoveryEvidence: boolean,
+  unavailable: Unavailable[],
+  catalogReviewOutcome: CatalogReviewOutcome,
 ) {
-  if (drive.connection.state === "connected" && drive.configuration.enabled) {
-    if (inspection) {
-      const awaitingCapacity = (inspection.phase === "settling" || inspection.phase === "retry_wait") &&
-        inspection.mediaCapacityBytes === null && inspection.settlingBaselineCapacityBytes === null;
-      if (!awaitingCapacity) return readInsertedDisc(access, inspection, observedAt);
-      // The worker may start settling before it can tell an empty drive from
-      // a new insertion. Keep the confirmed empty observation during that probe.
-      if (!emptyObservedAt || inspection.phase !== "settling" || inspection.status !== "running") {
-        return { state: "unknown" as const, inspection: describeInspection(inspection) };
+  if (hasRecoveryEvidence) {
+    return unavailable.length > 0
+      ? { state: "unavailable", reasons: ["CONSISTENCY_FAULT"] } as const
+      : { state: "blocked", reasons: [DVD_RECOVERY_EVIDENCE_ENCODING.code] } as const;
+  }
+  // Legacy admission checks an individual Disc Selection, including its source and Catalog Review.
+  return catalogReviewOutcome === "reviewed_with_selections"
+    ? { state: "selection_specific", reasons: [] } as const
+    : { state: "blocked", reasons: [catalogReviewOutcome === "archive_only" ? "CATALOG_REVIEW_ARCHIVE_ONLY" : "CATALOG_REVIEW_OPEN"] } as const;
+}
+
+function awaitingInsertion(inspection: DiscInspection) {
+  return (inspection.phase === "settling" || inspection.phase === "retry_wait") &&
+    inspection.mediaCapacityBytes === null && inspection.settlingBaselineCapacityBytes === null;
+}
+
+function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
+  const observedAt = new Date();
+  const { drives, revision } = readOpticalDriveOrder(access);
+  const inspections = access.discInspections.list({ currentOnly: true });
+  const byDrive = new Map(inspections.map((inspection) => [inspection.opticalDriveId, inspection]));
+  const availableDrives = new Set(drives.filter((drive) => drive.connection.state === "connected" && drive.configuration.enabled).map(({ id }) => id));
+  const byInsertion = new Map(inspections.filter((inspection) => availableDrives.has(inspection.opticalDriveId))
+    .map((inspection) => [inspection.id, inspection]));
+  const emptyObservations = access.catalog.listOpticalDriveEmptyObservations();
+  const savedArchives = new Map<OriginalDiscArchiveId, ReturnType<typeof readArchive>>();
+  type SavedArchive = NonNullable<ReturnType<typeof readArchive>>;
+  const verificationsByInsertion = new Map<DiscInspection["id"], SavedArchive[]>();
+  const associatedArchives = new Set<OriginalDiscArchiveId>();
+  const headersToVerify = new Map<OriginalDiscArchiveId, DvdArchiveEvidenceHeader>();
+  const requests = new Map<ArchiveRequest["id"], ReturnType<typeof readRequest>>();
+  const active = new Set<string>();
+  const saved = new Set<string>();
+  const needAttention = new Set<string>();
+  let countsAvailable = true;
+
+  function addMembership(
+    kind: "drive" | "inspection" | "request" | "archive", id: string, conditions: Condition[], alsoExecuting = false,
+  ) {
+    const identity = kind + ":" + id;
+    if (kind === "archive") saved.add(identity);
+    if (alsoExecuting || conditions.some((status) => status.active)) active.add(identity);
+    if (conditions.some((status) => status.attention)) needAttention.add(identity);
+  }
+
+  function savedArchive(id: OriginalDiscArchiveId) {
+    if (!savedArchives.has(id)) savedArchives.set(id, readArchive(access, id, observedAt, byInsertion));
+    return savedArchives.get(id) ?? null;
+  }
+
+  function recordCheckpoint(archive: SavedArchive) {
+    if (archive.headerToVerify) headersToVerify.set(archive.originalDiscArchive.id, archive.headerToVerify);
+  }
+
+  // Resolve verification targets before assigning presentations to drives.
+  for (const id of access.catalog.listDiscIntakeRecoveryCandidates()) {
+    const archive = savedArchive(id);
+    if (archive?.verificationInsertionId) {
+      const list = verificationsByInsertion.get(archive.verificationInsertionId) ?? [];
+      list.push(archive);
+      verificationsByInsertion.set(archive.verificationInsertionId, list);
+      recordCheckpoint(archive);
+    }
+  }
+
+  function readRequest(request: ArchiveRequest, represented: boolean) {
+    const latestJob = represented || request.status === "running"
+      ? access.archiveJobs.listLatestForRequests([request.id])[0] ?? null : null;
+    const waiting = request.status === "pending"
+      ? represented ? access.archiveRequests.waitingStatus(request.id) : { code: "matching_disc_required" as const }
+      : null;
+    return { latestJob, waiting, conditions: requestConditions(request, latestJob, waiting, observedAt) };
+  }
+
+  function readInsertedDisc(inspection: DiscInspection) {
+    const disc = inspection.detectedDiscId === null ? undefined :
+      access.catalog.listDetectedDiscs(undefined, { ids: [inspection.detectedDiscId] })[0];
+    const unavailable: Unavailable[] = [];
+    const request = disc === undefined ? null : readRelated(unavailable, "archive_request", () =>
+      access.archiveRequests.findRelevantForDetectedDisc(disc.id, { includeArchivedDiscContinuation: true }));
+    const observation = request ? requests.get(request.id) ?? readRequest(request, true) : null;
+    if (request && observation) {
+      requests.set(request.id, observation);
+      addMembership("request", request.id, observation.conditions);
+    }
+    const latestJob = observation?.latestJob;
+    const fulfilledArchiveId = request?.status === "fulfilled" && latestJob?.status === "completed"
+      ? latestJob.originalDiscArchiveId : null;
+    const archiveId = fulfilledArchiveId ?? request?.rearchiveSourceArchiveId ?? (disc?.status === "archived"
+      ? readRelated(unavailable, "original_disc_archive", () => access.catalog.findOriginalDiscArchiveIdForDetectedDisc(disc.id)) : null);
+    const archive = archiveId ? savedArchive(archiveId) : null;
+    const otherVerifications = (verificationsByInsertion.get(inspection.id) ?? [])
+      .filter((entry) => entry.originalDiscArchive.id !== archiveId);
+    if (!archive && (archiveId || disc?.status === "archived") && !unavailable.includes("original_disc_archive")) {
+      unavailable.push("original_disc_archive");
+    }
+
+    // A request can follow the matching source across drives. A copy measurement belongs to its exact attempt and insertion.
+    const currentJob = latestJob?.discInspectionId === inspection.id && request?.status !== "pending" ? latestJob : null;
+    const inspectionStatus = inspectionCondition(inspection, true);
+    const localRequestConditions = request?.status === "running" && currentJob === null && observation
+      ? requestConditions(request, null, observation.waiting, observedAt)
+      : observation?.conditions ?? [];
+    if (inspectionStatus) addMembership("inspection", inspection.id, [inspectionStatus]);
+    if (unavailable.length > 0) countsAvailable = false;
+    if (archive) {
+      associatedArchives.add(archive.originalDiscArchive.id);
+      recordCheckpoint(archive);
+    }
+
+    const insertion = {
+      state: "inserted" as const,
+      observedAt: inspection.updatedAt.toISOString(),
+      label: disc?.volumeLabel ?? inspection.volumeLabel,
+      inspection: describeInspection(inspection),
+      detectedDisc: disc ? { id: disc.id } : null,
+      archiveRequest: request ? {
+        id: request.id, status: request.status, rearchiveSourceArchiveId: request.rearchiveSourceArchiveId,
+        waiting: observation?.waiting ?? null,
+      } : null,
+      archiveJob: currentJob ? describeJob(currentJob, observedAt) : null,
+    };
+    const copyMetric = currentJob?.status === "running" ? archivingMetric(currentJob) : null;
+
+    return (checked: CheckedCheckpoints) => {
+      const archiveView = archive ? archive.present(checked.get(archive.originalDiscArchive.id)) : null;
+      const archiveOnDrive = archiveView?.forInspection(inspection.id);
+      const elsewhere = otherVerifications.map((entry) => entry.present(checked.get(entry.originalDiscArchive.id)));
+      const conditions = [
+        ...unavailable.length > 0 ? [intakeConditions.associationFault] : [],
+        ...inspectionStatus ? [inspectionStatus] : [],
+        ...localRequestConditions,
+        ...elsewhere.flatMap(({ verificationStatus }) => verificationStatus ? [verificationStatus] : []),
+        ...archiveOnDrive?.conditions ?? [],
+      ];
+      if (conditions.length === 0) conditions.push(intakeConditions.ready);
+      return {
+        insertion: {
+          ...insertion,
+          originalDiscArchive: archive && archiveView ? {
+            ...archive.originalDiscArchive, sourceContinuityRisk: archiveView.sourceContinuityRisk,
+          } : null,
+          archiveRecovery: archive?.archiveRecovery ? { ...archive.archiveRecovery, verification: archiveOnDrive?.verification ?? null } : null,
+          recoveryVerifications: elsewhere.flatMap(({ observedVerification }) => observedVerification ? [observedVerification] : []),
+          checkpoint: archiveView?.checkpoint ?? null,
+          unavailable: [...unavailable, ...archiveView?.unavailable ?? []],
+        },
+        presentation: intakePresentation(conditions, copyMetric ?? archiveView?.metric ?? null),
+      };
+    };
+  }
+
+  function readDrive(drive: OpticalDriveOrderReview["drives"][number]) {
+    const inspection = byDrive.get(drive.id);
+    const emptyObservedAt = emptyObservations.get(drive.id);
+    if (availableDrives.has(drive.id)) {
+      if (inspection && !awaitingInsertion(inspection)) return readInsertedDisc(inspection);
+      // A settling capacity probe can coexist with the last confirmed empty observation.
+      if (emptyObservedAt && (!inspection || (inspection.phase === "settling" && inspection.status === "running"))) {
+        return () => ({
+          insertion: { state: "empty" as const, observedAt: emptyObservedAt.toISOString() },
+          presentation: intakePresentation([intakeConditions.empty], null),
+        });
       }
     }
-    if (emptyObservedAt) return { state: "empty" as const, observedAt: emptyObservedAt.toISOString() };
-  }
-  return { state: "unknown" as const, inspection: null };
-}
 
-export function readDiscIntakeOverview(access: ConsistentReadAccess) {
-  const observedAt = new Date();
-  const { revision, drives } = readOpticalDriveOrder(access);
-  const inspections = new Map(access.discInspections.list({ currentOnly: true })
-    .map((inspection) => [inspection.opticalDriveId, inspection]));
-  const emptyObservations = access.catalog.listOpticalDriveEmptyObservations();
+    const enabled = drive.configuration.enabled;
+    const disconnected = enabled && drive.connection.state === "disconnected";
+    const current = inspection ? inspectionCondition(inspection, !awaitingInsertion(inspection)) : null;
+    if (current && inspection) addMembership("inspection", inspection.id, [current]);
+    if (disconnected) addMembership("drive", drive.id, [intakeConditions.disconnected]);
+    const override = !enabled ? intakeConditions.disabled : disconnected ? intakeConditions.disconnected : null;
+    return () => ({
+      insertion: { state: "unknown" as const, inspection: !override && inspection ? describeInspection(inspection) : null },
+      presentation: intakePresentation([current ?? intakeConditions.unknown], null, override),
+    });
+  }
+
+  const observations = drives.map((drive) => ({ ...drive, present: readDrive(drive) }));
+
+  // Outstanding absent work comes from the same transaction as the drive
+  // associations, with no recency window or dependence on a displayed page.
+  for (const request of access.archiveRequests.list(["pending", "running", "needs_attention", "cancellation_requested"])) {
+    if (!requests.has(request.id)) addMembership("request", request.id, readRequest(request, false).conditions);
+  }
 
   return {
-    schemaVersion: 1 as const,
-    observedAt: observedAt.toISOString(),
-    driveOrderRevision: revision,
-    drives: drives.map((drive) => ({
-      ...drive,
-      insertion: readInsertion(access, drive, inspections.get(drive.id), emptyObservations.get(drive.id), observedAt),
-    })),
+    headersToVerify,
+    present(checked: CheckedCheckpoints) {
+      for (const [id, archive] of savedArchives) {
+        if (!archive) continue;
+        const observation = archive.present(checked.get(id));
+        if (associatedArchives.has(id) || observation.outstanding) {
+          addMembership("archive", id, observation.conditions, archive.verificationExecuting);
+        }
+      }
+      return {
+        schemaVersion: 1 as const,
+        observedAt: observedAt.toISOString(),
+        driveOrderRevision: revision,
+        counts: countsAvailable ? { active: active.size, saved: saved.size, needAttention: needAttention.size } : null,
+        drives: observations.map(({ present, ...drive }) => ({ ...drive, ...present(checked) })),
+      };
+    },
   };
 }
 
-export type DiscIntakeOverview = ReturnType<typeof readDiscIntakeOverview>;
+async function verifyIntakeCheckpoint(
+  access: DataAccess,
+  header: DvdArchiveEvidenceHeader,
+  ownership: ArchiveImageOwnership,
+  signal?: AbortSignal,
+): Promise<CheckpointResult> {
+  const deadline = AbortSignal.timeout(checkpointObservationTimeoutMs);
+  const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const checkpoint = await access.readDvdCheckpoint(header.originalDiscArchiveId, ownership, { signal: readSignal, passive: true });
+    signal?.throwIfAborted();
+    if (deadline.aborted) return "unconfirmed";
+    return checkpoint?.id === header.currentManifestId && checkpoint.revision === header.currentManifestRevision &&
+      checkpoint.manifestDigest === header.currentManifestDigest ? "verified" : "unconfirmed";
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (deadline.aborted ||
+      (error instanceof DvdCheckpointReadFault && error.code === "DVD_EVIDENCE_CHANGED_DURING_READ") ||
+      (error instanceof ArchiveImageOwnershipError && error.code === "WRITER_NOT_QUIESCENT") ||
+      error instanceof RecordNotFoundError) return "unconfirmed";
+    if (error instanceof DomainInvariantError || error instanceof DvdCheckpointReadFault ||
+      error instanceof ArchiveImageOwnershipError) return "fault";
+    throw error;
+  }
+}
+
+export async function readDiscIntakeOverview(
+  access: DataAccess,
+  ownership = defaultArchiveImageOwnership,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const snapshot = access.readConsistentSnapshot(readDiscIntakeSnapshot);
+  const checked = await Promise.all([...snapshot.headersToVerify].map(async ([id, header]) =>
+    [id, await verifyIntakeCheckpoint(access, header, ownership, signal)] as const));
+  signal?.throwIfAborted();
+  return snapshot.present(new Map(checked));
+}
+
+export type DiscIntakeOverview = Awaited<ReturnType<typeof readDiscIntakeOverview>>;
 export type DiscIntakeDrive = DiscIntakeOverview["drives"][number];

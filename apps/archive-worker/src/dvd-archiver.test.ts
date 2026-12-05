@@ -2862,16 +2862,17 @@ describe("DVD archive publication", () => {
     ).toBe(false);
     expect(progress).toEqual([
       { phase: "preparing", progressPercent: 0 },
-      { phase: "copying", progressPercent: 0 },
-      { phase: "copying", progressPercent: 25, progressBytes: 512 },
-      { phase: "copying", progressPercent: 50, progressBytes: 1_024 },
+      { phase: "copying", progressPercent: 0, copyExtent: { processedBytes: 0, requestedBytes: 2_048 } },
+      { phase: "copying", progressPercent: 25, progressBytes: 512, copyExtent: { processedBytes: 512, requestedBytes: 2_048 } },
+      { phase: "copying", progressPercent: 50, progressBytes: 1_024, copyExtent: { processedBytes: 1_024, requestedBytes: 2_048 } },
       {
         phase: "copying",
         progressPercent: 75,
         progressBytes: 1_536,
+        copyExtent: { processedBytes: 1_536, requestedBytes: 2_048 },
         etaSeconds: 1,
       },
-      { phase: "copying", progressPercent: 99, progressBytes: 2_048 },
+      { phase: "copying", progressPercent: 99, progressBytes: 2_048, copyExtent: { processedBytes: 2_048, requestedBytes: 2_048 } },
       { phase: "verifying", progressPercent: 99 },
       { phase: "finalizing", progressPercent: 99 },
     ]);

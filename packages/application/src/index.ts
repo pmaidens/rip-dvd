@@ -360,7 +360,7 @@ export function createApplicationOperations(
     ...createNotificationOperations(access),
     health: () => access.checkHealth(),
     readiness: () => access.readConsistentSnapshot(readDeploymentReadiness),
-    readDiscIntakeOverview: () => access.readConsistentSnapshot(readDiscIntakeOverview),
+    readDiscIntakeOverview: (signal?: AbortSignal) => readDiscIntakeOverview(access, dependencies.archiveImageOwnership, signal),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),
     setOpticalDriveOrder: (input: unknown) => setOpticalDriveOrder(access, input),
     readArchivingSettings: () => ({

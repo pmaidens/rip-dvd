@@ -1,6 +1,6 @@
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
-import type { EncodeSourceDecision } from "../types.js";
+import type { ArchiveCopyExtent, EncodeSourceDecision } from "../types.js";
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
@@ -1130,6 +1130,7 @@ export const archiveJobs = sqliteTable(
       .default("preparing"),
     progressPercent: integer("progress_percent").notNull().default(0),
     progressBytes: integer("progress_bytes").notNull().default(0),
+    copyExtent: text("copy_extent", { mode: "json" }).$type<ArchiveCopyExtent>(),
     progressEtaSeconds: integer("progress_eta_seconds"),
     lastProgressAt: integer("last_progress_at", { mode: "timestamp_ms" })
       .notNull(),
