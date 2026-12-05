@@ -302,6 +302,13 @@ describe("Archive Job DVD initial-copy boundary", () => {
     expect(progress).toHaveBeenCalledWith({
       phase: "copying",
       progressPercent: 0,
+      copyExtent: { processedBytes: 0, requestedBytes: image.byteLength },
+    });
+    expect(progress).toHaveBeenLastCalledWith({
+      phase: "copying",
+      progressPercent: 99,
+      progressBytes: image.byteLength,
+      copyExtent: { processedBytes: image.byteLength, requestedBytes: image.byteLength },
     });
   });
 

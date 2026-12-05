@@ -451,7 +451,8 @@ export async function runDvdInitialCopyForArchiveJob({
     throw new Error("DVD initial-copy size is invalid");
   }
   signal.throwIfAborted();
-  onProgress({ phase: "copying", progressPercent: 0 });
+  onProgress({ phase: "copying", progressPercent: 0, copyExtent: { processedBytes: 0, requestedBytes: sizeBytes } });
+  let progressBytes = 0;
   let result: DvdInitialCopyResult;
   try {
     result = await runner.copyInitial({
@@ -464,10 +465,11 @@ export async function runDvdInitialCopyForArchiveJob({
       signal,
       onBytesCopied(bytes) {
         if (!Number.isSafeInteger(bytes) || bytes < 0) return;
-        const progressBytes = Math.min(bytes, sizeBytes);
+        progressBytes = Math.min(bytes, sizeBytes);
         onProgress({
           phase: "copying",
           progressBytes,
+          copyExtent: { processedBytes: progressBytes, requestedBytes: sizeBytes },
           progressPercent: Math.min(
             99,
             Math.floor((progressBytes * 100) / sizeBytes),
@@ -487,13 +489,20 @@ export async function runDvdInitialCopyForArchiveJob({
     sizeBytes,
     "DVD initial-copy result is invalid",
   );
+  const imageFilesystemIdentity = await readDvdInitialCopyImageIdentity(
+    outputPath,
+    sizeBytes,
+    "DVD initial copy did not produce the expected image",
+  );
+  if (progressBytes < sizeBytes) {
+    onProgress({
+      phase: "copying", progressPercent: 99, progressBytes: sizeBytes,
+      copyExtent: { processedBytes: sizeBytes, requestedBytes: sizeBytes },
+    });
+  }
   return {
     ...result,
-    imageFilesystemIdentity: await readDvdInitialCopyImageIdentity(
-      outputPath,
-      sizeBytes,
-      "DVD initial copy did not produce the expected image",
-    ),
+    imageFilesystemIdentity,
     imagePath: outputPath,
   };
 }

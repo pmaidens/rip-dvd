@@ -77,6 +77,7 @@ export function withSnapshotOverrides(
           opticalDriveOrder: snapshotAccess.opticalDriveOrder,
           browserRenditions: snapshotAccess.browserRenditions,
           damagePreviews: snapshotAccess.damagePreviews,
+          dvdDiscVerifications: snapshotAccess.dvdDiscVerifications,
           dvdTitleDamageAssessments: {
             ...snapshotAccess.dvdTitleDamageAssessments,
             ...overrides.dvdTitleDamageAssessments,

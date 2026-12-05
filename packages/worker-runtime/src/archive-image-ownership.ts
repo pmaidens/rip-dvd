@@ -88,6 +88,7 @@ export interface ArchiveImageOwnershipHandle {
 
 interface OwnershipRequest<Result> {
   previewRead?: { onContention(urgent: boolean, waiting: boolean): void };
+  passive?: boolean;
   urgent?: boolean;
   archiveId: string;
   additionalImagePaths?: readonly string[];
@@ -1422,16 +1423,20 @@ export function createArchiveImageOwnership({
     // Preview readers take an exclusive image interval so every ordinary
     // reader and writer participates in contention, including surviving children.
     if (request.previewRead) mode = "exclusive";
+    const passive = request.passive === true && mode === "shared";
     let admission: Awaited<ReturnType<typeof enterArchiveImageAdmission>> | null;
     try {
       admission = process.platform === "linux" ? await enterArchiveImageAdmission({
         directory: `${paths.lock}.admission`, preview: request.previewRead !== undefined,
-        urgent: request.urgent === true, signal: request.signal,
+        urgent: request.urgent === true, signal: request.signal, passive,
         ...(request.previewRead ? { onContention: request.previewRead.onContention } : {}),
       }) : null;
     } catch (cause) {
       if (request.signal.aborted) throw request.signal.reason;
       throw new ArchiveImageOwnershipError("CONSISTENCY_FAULT", { cause });
+    }
+    if (process.platform === "linux" && passive && admission === null) {
+      throw new ArchiveImageOwnershipError("WRITER_NOT_QUIESCENT");
     }
     let opened;
     try { opened = await prepareArchiveLock(

@@ -6,14 +6,17 @@ import { noStoreJsonResponse } from "../../../lib/server/trusted-mutation-route"
 
 export const dynamic = "force-dynamic";
 
-export function createDiscIntakeRoute(getAccess: () => DataAccess = getDataAccess): Response {
+export async function createDiscIntakeRoute(
+  getAccess: () => DataAccess = getDataAccess,
+  signal?: AbortSignal,
+): Promise<Response> {
   try {
-    return noStoreJsonResponse(createApplicationOperations(getAccess()).readDiscIntakeOverview());
+    return noStoreJsonResponse(await createApplicationOperations(getAccess()).readDiscIntakeOverview(signal));
   } catch {
     return noStoreJsonResponse({ error: "Disc intake observations are unavailable." }, 503);
   }
 }
 
-export function GET(): Response {
-  return createDiscIntakeRoute();
+export function GET(request: Request): Promise<Response> {
+  return createDiscIntakeRoute(getDataAccess, request.signal);
 }

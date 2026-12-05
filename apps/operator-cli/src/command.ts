@@ -2365,7 +2365,7 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
       if (rest.length !== 1 || rest[0] !== "overview") {
         throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-intake overview.", 2);
       }
-      emit(io.stdout, withAccess(io.openAccess, (access) =>
+      emit(io.stdout, await withAccessAsync(io.openAccess, (access) =>
         createApplicationOperations(access).readDiscIntakeOverview()));
       return 0;
     }

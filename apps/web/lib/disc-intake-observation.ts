@@ -8,7 +8,9 @@ export type ObservationStatus = "connecting" | "current" | "unavailable";
 function receivedOverview(value: unknown): value is DiscIntakeOverview {
   const snapshot = value as Partial<DiscIntakeOverview> | null;
   return snapshot?.schemaVersion === 1 && typeof snapshot.observedAt === "string" &&
-    Array.isArray(snapshot.drives);
+    (snapshot.counts === null || (typeof snapshot.counts?.active === "number" &&
+      typeof snapshot.counts.saved === "number" && typeof snapshot.counts.needAttention === "number")) &&
+    Array.isArray(snapshot.drives) && snapshot.drives.every((drive) => drive?.presentation?.status);
 }
 
 export function watchDiscIntake({ onOverview, onStatus }: {

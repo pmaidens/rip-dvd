@@ -13,6 +13,7 @@ function privateMetadata(metadata: Stats, directory = false) {
 // Removing a dead parent's ticket never releases a surviving helper's image lock.
 export async function enterArchiveImageAdmission(input: {
   directory: string; preview: boolean; urgent: boolean; signal: AbortSignal;
+  passive?: boolean;
   onContention?(urgent: boolean, waiting: boolean): void;
 }) {
   try { mkdirSync(input.directory, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
@@ -81,9 +82,11 @@ export async function enterArchiveImageAdmission(input: {
       const edited = editQueue((queue) => {
         if (!registered) {
           ticket.waiting = queue.some((entry) => entry.preview || entry.waiting);
+          if (input.passive && ticket.waiting) return;
           queue.push(ticket); registered = true;
         }
       });
+      if (input.passive && !registered) break;
       if (edited) {
         const index = localQueue.findIndex((entry) => entry.id === ticket.id);
         if (index < 0) throw new Error("Archive admission ticket disappeared.");
@@ -102,6 +105,8 @@ export async function enterArchiveImageAdmission(input: {
       }, 100);
       monitor.unref();
     }
-    return { release };
+    if (registered) return { release };
   } catch (error) { await release(); throw error; }
+  await release();
+  return null;
 }

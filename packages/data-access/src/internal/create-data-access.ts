@@ -50,6 +50,7 @@ import {
   lte,
   ne,
   notExists,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -1784,6 +1785,23 @@ export function createDataAccessInternal(
         )),
     ),
   );
+  const confirmedDvdRecoveryRead = (
+    recoveryId: ArchiveRecoveryId | AnySQLiteColumn,
+    archiveId: OriginalDiscArchiveId | AnySQLiteColumn,
+    checkpointRevision: number | AnySQLiteColumn,
+  ) => database.select({ id: dvdDiscConfirmations.id })
+    .from(dvdDiscConfirmations)
+    .where(and(
+      eq(dvdDiscConfirmations.archiveRecoveryId, recoveryId),
+      eq(dvdDiscConfirmations.originalDiscArchiveId, archiveId),
+      exists(database.select({ id: dvdArchiveRecoveryReads.id }).from(dvdArchiveRecoveryReads)
+        .where(and(
+          eq(dvdArchiveRecoveryReads.discConfirmationId, dvdDiscConfirmations.id),
+          eq(dvdArchiveRecoveryReads.originalDiscArchiveId, archiveId),
+          eq(dvdArchiveRecoveryReads.outcome, "recovered"),
+          lt(dvdArchiveRecoveryReads.fromManifestRevision, checkpointRevision),
+        ))),
+    ));
   const findArchiveRecoveryRecord = (
     querySource: Pick<typeof database, "select">,
     options: {
@@ -7822,6 +7840,7 @@ export function createDataAccessInternal(
       token: ArchiveJobClaimToken;
       lastProgressAt: Date;
       latestBytes: number;
+      latestCopyExtent: NonNullable<ArchiveJob["copyExtent"]> | null;
       latestEtaSeconds: number | null;
       latestPercent: number;
       latestPhase: ArchiveJob["progressPhase"];
@@ -7845,6 +7864,7 @@ export function createDataAccessInternal(
       progressPhase: progress.latestPhase,
       progressPercent: progress.latestPercent,
       progressBytes: progress.latestBytes,
+      copyExtent: progress.latestCopyExtent,
       progressEtaSeconds: progress.latestEtaSeconds,
       lastProgressAt: progress.lastProgressAt,
     };
@@ -9474,6 +9494,7 @@ export function createDataAccessInternal(
       prepared: Prepared,
       imagePath: string,
     ) => Result,
+    { signal = new AbortController().signal, passive }: import("../types.js").DvdCheckpointReadOptions = {},
   ): Promise<{
     checkpoint: Checkpoint;
     result: Result;
@@ -9503,6 +9524,7 @@ export function createDataAccessInternal(
             ),
       };
     });
+    signal.throwIfAborted();
     const admissionSnapshot = readSnapshot();
     if (dvdRecoveryEvidenceFormatForArchive(
       admissionSnapshot.header,
@@ -9525,7 +9547,8 @@ export function createDataAccessInternal(
       archiveId: id,
       imagePath: admissionSnapshot.archive.archivePath,
       originalsLibraryPath: normalizedOriginalsLibraryPath,
-      signal: new AbortController().signal,
+      signal,
+      ...(passive ? { passive } : {}),
       task: async (handle) => {
         handle.assertOwned();
         const snapshot = readSnapshot();
@@ -12042,13 +12065,14 @@ export function createDataAccessInternal(
       const read = await withDvdCheckpointRead(id, ownership, readCommittedDvdCheckpoint, task, (checkpoint, prepared) => commit ? commit(checkpoint, prepared) : prepared);
       return read?.result ?? null;
     },
-    async readDvdCheckpoint(id, ownership) {
+    async readDvdCheckpoint(id, ownership, options) {
       const read = await withDvdCheckpointRead(
         id,
         ownership,
         readCommittedDvdCheckpoint,
         async () => undefined,
         () => undefined,
+        options,
       );
       return read?.checkpoint ?? null;
     },
@@ -15549,6 +15573,9 @@ export function createDataAccessInternal(
           list: (options) => access.dvdRecoveryReconciliations.list(options),
           listActive: () => access.dvdRecoveryReconciliations.listActive(),
         },
+        dvdDiscVerifications: {
+          findLatestForRecovery: (id) => access.dvdDiscVerifications.findLatestForRecovery(id),
+        },
         catalog: {
           listOpticalDrives: (options) =>
             access.catalog.listOpticalDrives(options),
@@ -15576,6 +15603,8 @@ export function createDataAccessInternal(
             access.catalog.findArchiveRecovery(id),
           findArchiveRecoveryById: (id) =>
             access.catalog.findArchiveRecoveryById(id),
+          listDiscIntakeRecoveryCandidates: () => access.catalog.listDiscIntakeRecoveryCandidates(),
+          hasDvdSourceContinuityRisk: (recovery, revision) => access.catalog.hasDvdSourceContinuityRisk(recovery, revision),
           readDvdArchiveRecoveryRangeEvidence: (id, options) =>
             access.catalog.readDvdArchiveRecoveryRangeEvidence(id, options),
           listArchiveRecoveries: (options) =>
@@ -17557,6 +17586,56 @@ export function createDataAccessInternal(
         return findArchiveRecoveryRecord(database, {
           archiveRecoveryId: id,
         });
+      },
+
+      listDiscIntakeRecoveryCandidates() {
+        if (!hasDvdRecoveryEvidenceSchema) return [];
+        const latestReconciliation = database.select({ status: dvdRecoveryReconciliations.status })
+          .from(dvdRecoveryReconciliations)
+          .where(eq(dvdRecoveryReconciliations.archiveRecoveryId, archiveRecoveries.id))
+          .orderBy(desc(dvdRecoveryReconciliations.attemptOrdinal)).limit(1);
+        const verification = database.select({ id: dvdDiscVerifications.id }).from(dvdDiscVerifications)
+          .where(and(
+            eq(dvdDiscVerifications.archiveRecoveryId, archiveRecoveries.id),
+            eq(dvdDiscVerifications.archiveRecoveryAttemptId, archiveRecoveries.attemptId),
+            eq(dvdDiscVerifications.checkpointRevision, dvdArchiveEvidenceHeaders.currentManifestRevision),
+            eq(dvdDiscVerifications.checkpointDigest, dvdArchiveEvidenceHeaders.currentManifestDigest),
+            or(ne(dvdDiscVerifications.status, "completed"), ne(dvdDiscVerifications.outcome, "match")),
+          ));
+
+        // An absent healthy, settled archive is history. Screen it using the
+        // current pointers, durable work and indexed provenance before asking
+        // the application to validate evidence or load work records.
+        return database.select({ id: originalDiscArchives.id })
+          .from(originalDiscArchives)
+          .leftJoin(archiveRecoveries, eq(archiveRecoveries.originalDiscArchiveId, originalDiscArchives.id))
+          .leftJoin(dvdArchiveEvidenceHeaders, eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, originalDiscArchives.id))
+          .leftJoin(dvdArchiveEvidenceManifests, eq(dvdArchiveEvidenceManifests.id, dvdArchiveEvidenceHeaders.currentManifestId))
+          .where(and(
+            or(isNotNull(archiveRecoveries.id), isNotNull(dvdArchiveEvidenceHeaders.originalDiscArchiveId),
+              dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id)),
+            or(
+              isNull(archiveRecoveries.id),
+              isNull(dvdArchiveEvidenceManifests.id),
+              ne(dvdArchiveEvidenceManifests.originalDiscArchiveId, originalDiscArchives.id),
+              ne(dvdArchiveEvidenceManifests.manifestDigest, dvdArchiveEvidenceHeaders.currentManifestDigest),
+              ne(dvdArchiveEvidenceManifests.revision, dvdArchiveEvidenceHeaders.currentManifestRevision),
+              ne(dvdArchiveEvidenceManifests.acceptedEndLbaExclusive, dvdArchiveEvidenceHeaders.acceptedEndLbaExclusive),
+              notInArray(archiveRecoveries.status, ["stopped", "completed"]),
+              sql`case when json_valid(${dvdArchiveEvidenceManifests.unrecoveredSourceRanges})
+                then json_type(${dvdArchiveEvidenceManifests.unrecoveredSourceRanges}) <> 'array'
+                  or json_array_length(${dvdArchiveEvidenceManifests.unrecoveredSourceRanges}) > 0
+                else 1 end`,
+              sql`(${latestReconciliation}) in ('queued', 'running', 'failed')`,
+              exists(verification),
+              exists(confirmedDvdRecoveryRead(archiveRecoveries.id, originalDiscArchives.id, dvdArchiveEvidenceHeaders.currentManifestRevision)),
+            ),
+          )).all().map(({ id }) => id);
+      },
+
+      hasDvdSourceContinuityRisk(recovery, checkpointRevision) {
+        return confirmedDvdRecoveryRead(recovery.id, recovery.originalDiscArchiveId, checkpointRevision)
+          .limit(1).get() !== undefined;
       },
 
       readDvdArchiveRecoveryRangeEvidence(id, options) {
@@ -23453,6 +23532,21 @@ export function createDataAccessInternal(
         }
         const progressEtaSeconds = progress.etaSeconds ?? null;
         const previous = archiveProgress.get(claim.id);
+        const previousCopyExtent = previous?.latestCopyExtent ?? claim.copyExtent ?? null;
+        let copyExtent = previousCopyExtent;
+        if (progress.copyExtent !== undefined) {
+          const { requestedBytes, processedBytes } = progress.copyExtent;
+          requirePositiveSafeInteger(requestedBytes, "Archive Job requested copy extent");
+          if (!Number.isSafeInteger(processedBytes) || processedBytes < 0 || processedBytes > requestedBytes) {
+            throw new DomainInvariantError("Archive Job processed copy extent is invalid");
+          }
+          copyExtent = {
+            requestedBytes,
+            processedBytes: previousCopyExtent?.requestedBytes === requestedBytes
+              ? Math.max(previousCopyExtent.processedBytes, processedBytes)
+              : processedBytes,
+          };
+        }
         const previousBytes = previous?.latestBytes ?? claim.progressBytes;
         const progressBytes = Math.max(
           previousBytes,
@@ -23471,6 +23565,7 @@ export function createDataAccessInternal(
           previous === undefined ||
           previous.token !== claim.claimToken ||
           previous.persistedPhase !== progress.phase ||
+          previousCopyExtent?.requestedBytes !== copyExtent?.requestedBytes ||
           timestamp.getTime() - previous.persistedAt >= 1_000 ||
           Math.abs(
             progress.progressPercent - (previous?.persistedPercent ?? 0),
@@ -23480,6 +23575,7 @@ export function createDataAccessInternal(
             ...previous,
             lastProgressAt,
             latestBytes: progressBytes,
+            latestCopyExtent: copyExtent,
             latestEtaSeconds: progressEtaSeconds,
             latestPercent: progress.progressPercent,
             latestPhase: progress.phase,
@@ -23488,6 +23584,7 @@ export function createDataAccessInternal(
             ...claim,
             lastProgressAt,
             progressBytes,
+            copyExtent,
             progressEtaSeconds,
             progressPhase: progress.phase,
             progressPercent: progress.progressPercent,
@@ -23498,6 +23595,7 @@ export function createDataAccessInternal(
           .set({
             lastProgressAt,
             progressBytes,
+            copyExtent,
             progressEtaSeconds,
             progressPhase: progress.phase,
             progressPercent: progress.progressPercent,
@@ -23525,6 +23623,7 @@ export function createDataAccessInternal(
           token: claim.claimToken,
           lastProgressAt,
           latestBytes: progressBytes,
+          latestCopyExtent: copyExtent,
           latestEtaSeconds: progressEtaSeconds,
           latestPercent: progress.progressPercent,
           latestPhase: progress.phase,

@@ -1545,6 +1545,7 @@ export interface ArchiveJob {
   progressPhase: ArchiveProgressPhase;
   progressPercent: number;
   progressBytes: number;
+  copyExtent?: ArchiveCopyExtent | null;
   progressEtaSeconds: number | null;
   lastProgressAt: Date;
   claimedBy: string | null;
@@ -1999,7 +2000,13 @@ export interface ArchiveJobProgress {
   phase: ArchiveRunningProgressPhase;
   progressPercent: number;
   progressBytes?: number;
+  copyExtent?: ArchiveCopyExtent;
   etaSeconds?: number | null;
+}
+
+export interface ArchiveCopyExtent {
+  processedBytes: number;
+  requestedBytes: number;
 }
 
 export type RunningEncodeJob = EncodeJob & {
@@ -2251,6 +2258,8 @@ export interface CatalogAccess {
   ): void;
   findArchiveRecovery(id: OriginalDiscArchiveId): ArchiveRecovery | null;
   findArchiveRecoveryById(id: ArchiveRecoveryId): ArchiveRecovery | null;
+  listDiscIntakeRecoveryCandidates(): OriginalDiscArchiveId[];
+  hasDvdSourceContinuityRisk(recovery: Pick<ArchiveRecovery, "id" | "originalDiscArchiveId">, checkpointRevision: number): boolean;
   readDvdArchiveRecoveryRangeEvidence(
     id: ArchiveRecoveryId,
     options: { rangeOffset: number; rangeLimit: number },
@@ -3067,6 +3076,8 @@ export type SnapshotCatalogAccess = Pick<
   | "inspectDvdTitleDamageDecision"
   | "findArchiveRecovery"
   | "findArchiveRecoveryById"
+  | "listDiscIntakeRecoveryCandidates"
+  | "hasDvdSourceContinuityRisk"
   | "readDvdArchiveRecoveryRangeEvidence"
   | "listArchiveRecoveries"
   | "findDvdSourceSampleManifest"
@@ -3109,6 +3120,7 @@ export interface ConsistentReadAccess {
     DvdRecoveryReconciliationAccess,
     "find" | "findLatestForRecovery" | "list" | "listActive"
   >;
+  readonly dvdDiscVerifications: Pick<DvdDiscVerificationAccess, "findLatestForRecovery">;
   readonly catalog: SnapshotCatalogAccess;
   readonly encodingProfiles: Pick<EncodingProfileAccess, "list">;
   readonly discInspections: Pick<DiscInspectionAccess, "list" | "listAttempts">;
@@ -3172,9 +3184,15 @@ export interface DvdCheckpointReadOwnership {
     imagePath: string | null;
     originalsLibraryPath: string;
     signal: AbortSignal;
+    passive?: boolean;
     task(handle: DvdCheckpointReadHandle): Promise<Result>;
     commit?: (prepared: Result, handle: DvdCheckpointReadHandle) => Result;
   }): Promise<Result>;
+}
+
+export interface DvdCheckpointReadOptions {
+  signal?: AbortSignal;
+  passive?: boolean;
 }
 
 export interface DataAccess {
@@ -3213,6 +3231,7 @@ export interface DataAccess {
   readDvdCheckpoint(
     id: OriginalDiscArchiveId,
     ownership: DvdCheckpointReadOwnership,
+    options?: DvdCheckpointReadOptions,
   ): Promise<import("./dvd-archive-checkpoint.js").CommittedDvdCheckpointEvidence | null>;
   readonly notifications: import("./notification-types.js").NotificationAccess;
   readonly dvdRecovery: DvdRecoveryAccess;

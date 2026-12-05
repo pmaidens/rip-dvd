@@ -21,6 +21,7 @@ import {
   dvdEvidenceRangesAfterRecoveryRead,
   type CommittedDvdCheckpointEvidence,
   type DvdUnrecoveredSourceRange,
+  type OriginalDiscArchive,
 } from "@rip-dvd/data-access";
 import { createArchiveImageOwnership, type ArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import { createOperatorWorkflowFixture, markArchiveWithDvdRecoveryEvidence, seedCatalogReviewForReadFixture } from "./operator-workflow.test-support.js";
@@ -34,15 +35,34 @@ export async function seedCommittedArchiveEvidence(
   ownership?: ArchiveImageOwnership,
 ) {
   const { archive } = seedCatalogReviewForReadFixture(fixture);
+  return writeCommittedArchiveEvidence(fixture, { archive, ranges, corrected, withRecovery, imageContents, ownership });
+}
+
+export async function writeCommittedArchiveEvidence(
+  fixture: ReturnType<typeof createOperatorWorkflowFixture>,
+  { archive, ranges, corrected, withRecovery, imageContents, ownership, existingPublication }: {
+    archive: OriginalDiscArchive;
+    ranges: readonly DvdUnrecoveredSourceRange[];
+    corrected: boolean;
+    withRecovery?: boolean;
+    imageContents?: Uint8Array;
+    ownership?: ArchiveImageOwnership;
+    existingPublication?: { fixtureId: string; marker: NonNullable<Parameters<typeof markArchiveWithDvdRecoveryEvidence>[3]> };
+  },
+) {
   const archivePath = join(realpathSync(fixture.originalsLibraryPath), `${archive.id}.iso`);
-  const acceptedSectors = Math.max(1024, Math.ceil((imageContents?.byteLength ?? 0) / 4096) * 2);
+  const acceptedSectors = existingPublication && archive.sizeBytes !== null
+    ? archive.sizeBytes / 2048 : Math.max(1024, Math.ceil((imageContents?.byteLength ?? 0) / 4096) * 2);
   const image = Buffer.alloc(acceptedSectors * 2048);
   if (imageContents && imageContents.byteLength > image.byteLength) throw new Error("Synthetic image exceeds its accepted extent");
   if (imageContents) image.set(imageContents);
   writeFileSync(archivePath, image);
   utimesSync(archivePath, 1_700_000_000, 1_700_000_000);
   const sqlite = new DatabaseSync(fixture.databasePath);
-  sqlite.prepare(`UPDATE original_disc_archives SET archive_path = ?, size_bytes = ?,
+  if (existingPublication) {
+    sqlite.prepare("UPDATE original_disc_archives SET archive_path = ? WHERE id = ?").run(archivePath, archive.id);
+  } else {
+    sqlite.prepare(`UPDATE original_disc_archives SET archive_path = ?, size_bytes = ?,
     boundary_policy_version = ?, boundary_reported_size_bytes = ?,
     boundary_published_size_bytes = ?, boundary_excluded_sector_count = ?,
     boundary_first_excluded_lba = ?, boundary_maximum_referenced_lba = ?,
@@ -52,14 +72,15 @@ export async function seedCommittedArchiveEvidence(
     boundary_read_failure_sense_key = 5, boundary_read_failure_asc = 33, boundary_read_failure_ascq = 0
     WHERE id = ?`).run(archivePath, acceptedSectors * 2048, corrected ? "dvd-archive-boundary-v1" : "dvd-archive-boundary-v2", (corrected ? 1280 : acceptedSectors) * 2048,
       acceptedSectors * 2048, corrected ? 256 : 0, acceptedSectors, corrected ? 1023 : null, archive.id);
+  }
   sqlite.close();
   markArchiveWithDvdRecoveryEvidence(
     fixture.databasePath,
     archive.id,
-    "synthetic-committed",
-    withRecovery
+    existingPublication?.fixtureId ?? "synthetic-committed",
+    existingPublication?.marker ?? (withRecovery
       ? { archiveRecovery: { id: "synthetic-committed-recovery" } }
-      : {},
+      : {}),
   );
   const access = fixture.openAccess();
   const recorded = access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!;
@@ -79,7 +100,8 @@ export async function seedCommittedArchiveEvidence(
     boundaryEvidenceDigest: header.boundaryEvidenceDigest, unrecoveredSourceRanges: ranges,
   };
   const payload = {
-    ...input, ...createDvdArchiveEvidenceManifestDigests(input), id: `${archive.id}:initial`,
+    ...input, ...createDvdArchiveEvidenceManifestDigests(input),
+    id: `${archive.id}:initial`,
     sourceArchiveJobId: header.sourceArchiveJobId,
     image: { filesystemIdentity: `${stat.dev}:${stat.ino}`, mtimeNs: stat.mtimeNs.toString() },
     boundaryEvidence,

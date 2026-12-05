@@ -6,15 +6,19 @@ import { getDataAccess } from "../../../../lib/data-access";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-function snapshotStream(
-  read: () => DiscIntakeOverview,
+async function snapshotStream(
+  read: (signal: AbortSignal) => Promise<DiscIntakeOverview>,
   signal: AbortSignal,
   intervalMs: number,
-): ReadableStream<Uint8Array> {
+): Promise<ReadableStream<Uint8Array>> {
   // Finish the first observation before committing the stream's HTTP status.
-  const initial = read();
+  const lifetime = new AbortController();
+  const observationSignal = AbortSignal.any([signal, lifetime.signal]);
+  const initial = await read(observationSignal);
   const encoder = new TextEncoder();
   let cleanup: (() => void) | undefined;
+  let closed = false;
+  let reading = false;
 
   return new ReadableStream({
     start(controller) {
@@ -30,17 +34,25 @@ function snapshotStream(
         controller.close();
       };
       send(initial);
-      const timer = setInterval(() => {
-        if ((controller.desiredSize ?? 0) <= 0) return;
+      const timer = setInterval(async () => {
+        if (closed || reading || (controller.desiredSize ?? 0) <= 0) return;
+        reading = true;
         try {
-          send(read());
+          const snapshot = await read(observationSignal);
+          if (!closed) send(snapshot);
         } catch (error) {
-          cleanup?.();
-          controller.error(error);
+          if (!closed) {
+            cleanup?.();
+            controller.error(error);
+          }
+        } finally {
+          reading = false;
         }
       }, intervalMs);
       signal.addEventListener("abort", abort, { once: true });
       cleanup = () => {
+        closed = true;
+        lifetime.abort();
         clearInterval(timer);
         signal.removeEventListener("abort", abort);
       };
@@ -51,14 +63,14 @@ function snapshotStream(
   });
 }
 
-export function createDiscIntakeEventRoute(
+export async function createDiscIntakeEventRoute(
   request: Request,
   getAccess: () => DataAccess = getDataAccess,
   intervalMs = 1_000,
-): Response {
+): Promise<Response> {
   try {
     const { readDiscIntakeOverview } = createApplicationOperations(getAccess());
-    return new Response(snapshotStream(readDiscIntakeOverview, request.signal, intervalMs), {
+    return new Response(await snapshotStream(readDiscIntakeOverview, request.signal, intervalMs), {
       headers: {
         "Cache-Control": "no-store, no-transform",
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -70,6 +82,6 @@ export function createDiscIntakeEventRoute(
   }
 }
 
-export function GET(request: Request): Response {
+export function GET(request: Request): Promise<Response> {
   return createDiscIntakeEventRoute(request);
 }

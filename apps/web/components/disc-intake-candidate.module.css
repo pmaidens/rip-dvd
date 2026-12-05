@@ -26,6 +26,8 @@
 .tools p { margin: 0; color: #bacdc5; }
 .tools strong { color: #f4d184; }
 .tools button { min-inline-size: 6rem; }
+.counts { margin: 0 0 .75rem; color: #bacdc5; font-variant-numeric: tabular-nums; }
+.counts strong { color: #f4d184; }
 
 .driveStrip {
   display: flex;
@@ -127,6 +129,19 @@
     conic-gradient(from 40deg, #2b473d, #59796b, #253c35, #102019, #2b473d);
 }
 
+.disc[data-ring="indeterminate"]::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: "";
+  background: conic-gradient(var(--tone) 0 18%, transparent 18%);
+  animation: intake-ring-turn 1.6s linear infinite;
+}
+
+@keyframes intake-ring-turn {
+  to { transform: rotate(1turn); }
+}
+
 .disc[data-inserted="false"] .discSurface {
   border-color: #4d6458;
   background: repeating-radial-gradient(circle, #152720 0 15%, #243b30 15.5% 16%, #152720 16.5% 20%);
@@ -157,6 +172,7 @@
 }
 
 .carousel[data-last-known="true"] .disc { opacity: .62; }
+.carousel[data-last-known="true"] .disc::before { animation-play-state: paused; }
 .observation { display: grid; justify-items: center; gap: .8rem; padding-inline: .45rem; }
 .observation h3 { font-size: clamp(1rem, 3vw, 1.35rem); margin: 0; overflow-wrap: anywhere; max-width: 100%; }
 .primaryStatus { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .45rem; margin: 0; color: var(--tone); font-weight: 700; }
@@ -168,6 +184,10 @@
 .driveFacts dt { color: #b8c8bf; }
 .driveFacts dd, .measurements p, .savedArchive { margin: 0; }
 .measurements { font-size: .9rem; color: #cbd7d0; }
+.archiveDetails { color: #cbd7d0; font-size: .9rem; max-width: 100%; }
+.archiveDetails summary { cursor: pointer; }
+.archiveDetails dl { margin-top: .5rem; }
+.attentionDetails { display: grid; justify-items: start; gap: .25rem; margin: .5rem auto 0; padding-inline-start: 1.25rem; }
 .message { border: 1px solid #364f43; border-radius: .8rem; padding: 1.2rem; color: #cad9d0; }
 
 @media (max-width: 36rem) {
@@ -180,4 +200,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .neighbor { transition: none; }
+  .disc[data-ring="indeterminate"]::before { animation: none; }
 }

@@ -3054,8 +3054,12 @@ export async function preserveDvdArchive({
       await authorizeMutation?.();
       signal.throwIfAborted();
     }
-    onProgress({ phase: "copying", progressPercent: 0 });
+    onProgress({
+      phase: "copying", progressPercent: 0,
+      copyExtent: { processedBytes: 0, requestedBytes: copyOperationSizeBytes },
+    });
     const copyRateEstimator = createByteProgressRateEstimator();
+    let completedBytes = 0;
     const copiedRecoveryResult = await runner.copy({
       authorizeProbe: revalidateReadFailure,
       authorizeStart: authorizeCopy,
@@ -3070,7 +3074,7 @@ export async function preserveDvdArchive({
         if (!Number.isSafeInteger(bytes) || bytes < 0) {
           return;
         }
-        const completedBytes = Math.min(bytes, copyOperationSizeBytes);
+        completedBytes = Math.min(bytes, copyOperationSizeBytes);
         const { etaSeconds } = copyRateEstimator.update(
           completedBytes,
           copyOperationSizeBytes,
@@ -3079,6 +3083,7 @@ export async function preserveDvdArchive({
         onProgress({
           phase: "copying",
           progressBytes: completedBytes,
+          copyExtent: { processedBytes: completedBytes, requestedBytes: copyOperationSizeBytes },
           progressPercent: Math.min(
             99,
             Math.floor((completedBytes * 100) / copyOperationSizeBytes),
@@ -3106,6 +3111,12 @@ export async function preserveDvdArchive({
       partialMetadata.size !== copyOperationSizeBytes
     ) {
       throw new Error("DVD archive copy did not produce the expected complete image");
+    }
+    if (completedBytes < copyOperationSizeBytes) {
+      onProgress({
+        phase: "copying", progressPercent: 99, progressBytes: copyOperationSizeBytes,
+        copyExtent: { processedBytes: copyOperationSizeBytes, requestedBytes: copyOperationSizeBytes },
+      });
     }
     if (copyContinuation?.kind === "corrected") {
       await verifySource();

@@ -31,20 +31,65 @@ const completedJob = {
 } as const;
 const terminal = {
   ...archiving, archiveRequest: { ...archiving.archiveRequest, status: "fulfilled" },
-  originalDiscArchive: { id: "synthetic-archive", initialJob: completedJob },
+  originalDiscArchive: {
+    id: "synthetic-archive", initialJob: completedJob, integrity: "incomplete_read",
+    sourceContinuityRisk: false, encodingEligibility: { state: "blocked", reasons: ["RECOVERY_ACTIVE"] },
+  },
   archiveJob: completedJob,
 } as const;
 
-function snapshot({ middle = archiving, enabled = true, connected = true }:
-  { middle?: unknown; enabled?: boolean; connected?: boolean } = {}): DiscIntakeOverview {
+type Presentation = DiscIntakeDrive["presentation"];
+function status(code: string, label: string, tone: Presentation["status"]["tone"], active = false, attention = false) {
+  return { code, label, tone, active, attention };
+}
+
+function presentation(
+  primary: Presentation["status"],
+  metric: Presentation["metric"] = null,
+  ring: Presentation["ring"] = "unfilled",
+): Presentation {
+  return { status: primary, ring, metric, active: primary.active, attention: primary.attention ? [primary] : [] };
+}
+
+const disabled = presentation(status("drive_disabled", "Disabled", "neutral"));
+const ready = presentation(status("drive_empty", "Ready for a disc", "neutral"));
+const failed = presentation(status("inspection_failed", "Disc Inspection failed", "fault", false, true));
+const copying = presentation(status("archiving", "Archiving", "active", true), {
+  kind: "archiving", label: "Archiving", percent: 38, processedBytes: 3800, requestedBytes: 10000, unavailableReason: null,
+}, "determinate");
+const historical = presentation(status("archive_saved", "Archive saved", "saved"), {
+  kind: "source_recovered", label: "Source recovered", percent: null, acceptedExtentSectorCount: null,
+  unresolvedSectorCount: null, unavailableReason: "no_recovery_evidence",
+});
+const recoveryQueued = presentation(status("recovery_queued", "Archive saved; Recovery queued", "active"), {
+  kind: "source_recovered", label: "Source recovered", percent: 99.9, acceptedExtentSectorCount: 1001,
+  unresolvedSectorCount: 1, unavailableReason: null,
+}, "determinate");
+const sourceWarning = presentation(status("source_continuity_risk", "Recovery complete: source warning", "active", false, true), {
+  kind: "source_recovered", label: "Source recovered", percent: 100, acceptedExtentSectorCount: 1001,
+  unresolvedSectorCount: 0, unavailableReason: null,
+}, "determinate");
+
+function snapshot({
+  middle = archiving, enabled = true, connected = true,
+  selectedPresentation = middle === empty ? ready : middle === replacement ? failed : middle === terminal ? historical : copying,
+  counts = {
+    active: enabled && selectedPresentation.active ? 1 : 0,
+    saved: enabled && selectedPresentation.metric?.kind === "source_recovered" ? 1 : 0,
+    needAttention: enabled && selectedPresentation.attention.length > 0 ? 1 : 0,
+  },
+}: {
+  middle?: unknown; enabled?: boolean; connected?: boolean; selectedPresentation?: Presentation; counts?: DiscIntakeOverview["counts"];
+} = {}): DiscIntakeOverview {
   // Fixtures model responses over the wire, including opaque public IDs.
-  return { schemaVersion: 1, observedAt, driveOrderRevision: 0, drives: [
+  return { schemaVersion: 1, observedAt, driveOrderRevision: 0, counts, drives: [
     { id: "synthetic-a", name: "Optical Drive (drive 1)", hardwareName: null,
-      configuration: { enabled: false }, connection: { state: "disconnected", lastSeenAt: observedAt }, insertion: unknown },
+      configuration: { enabled: false }, connection: { state: "disconnected", lastSeenAt: observedAt }, insertion: unknown, presentation: disabled },
     { id: "synthetic-b", name: "Optical Drive (drive 2)", hardwareName: "Synthetic DVD drive",
-      configuration: { enabled }, connection: { state: connected ? "connected" : "disconnected", lastSeenAt: observedAt }, insertion: middle },
+      configuration: { enabled }, connection: { state: connected ? "connected" : "disconnected", lastSeenAt: observedAt },
+      insertion: middle, presentation: enabled ? selectedPresentation : disabled },
     { id: "synthetic-c", name: "Optical Drive (drive 3)", hardwareName: null,
-      configuration: { enabled: true }, connection: { state: "connected", lastSeenAt: observedAt }, insertion: empty },
+      configuration: { enabled: true }, connection: { state: "connected", lastSeenAt: observedAt }, insertion: empty, presentation: ready },
   ] as DiscIntakeDrive[] };
 }
 
@@ -154,9 +199,11 @@ test("keeps selection and focus through empty, replacement, disconnection, refre
   await backend.waitForSources(1);
   await chip(page, 2).focus();
   await backend.observe(snapshot({ middle: empty }));
-  await expect(page.getByRole("status").filter({ hasText: "No disc inserted" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Ready for a disc" })).toBeVisible();
+  await expect(page.getByText("No disc inserted", { exact: true })).toBeVisible();
   await backend.observe(snapshot({ middle: replacement }));
   await expect(page.getByRole("heading", { name: "Synthetic replacement disc" })).toBeVisible();
+  await expect(page.getByRole("status", { name: "Disc intake totals" })).toHaveText("0 active · 0 saved · 1 need attention");
   await expect(chip(page, 2)).toBeFocused();
   if (info.project.name === "narrow-mobile") await capture(page, "disc-intake-phone-inspection-failure");
   if (info.project.name === "desktop") {
@@ -259,18 +306,71 @@ test("retires old observations and keeps progress frozen until fresh facts arriv
 
   await backend.observe(snapshot({ middle: {
     ...terminal, archiveJob: null, archiveRequest: { id: "synthetic-rearchive", status: "pending" },
-  } }));
-  await expect(page.getByRole("status").filter({ hasText: "Archive requested" })).toBeVisible();
+  }, selectedPresentation: presentation(status("archive_queued", "Waiting to archive", "active"), historical.metric) }));
+  await expect(page.getByRole("status").filter({ hasText: "Waiting to archive" })).toBeVisible();
   await expect(page.getByText("Original Disc Archive saved", { exact: true })).toBeVisible();
   await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
 
   await backend.observe(snapshot({ middle: {
     ...replacement,
     inspection: { ...replacement.inspection, status: "running", phase: "hashing_content", rateBytesPerSecond: 640 },
-  } }));
+  }, selectedPresentation: presentation(status("inspecting", "Inspecting disc", "active", true), null, "indeterminate") }));
   await expect(page.getByText("Read rate 640 B/s")).toBeVisible();
   await backend.dispatch("error");
   await expect(page.getByText("Read rate 640 B/s")).toHaveCount(0);
+});
+
+test("shares accessible status with the ring and switches metrics when saving is durable", async ({ page }, info) => {
+  const backend = await controlObservations(page);
+  await page.goto(candidate);
+  await backend.waitForSources(1);
+  const totals = page.getByLabel("Disc intake totals");
+  const ring = page.locator('[data-inserted="true"][data-ring]');
+  await expect(page.getByRole("progressbar", { name: "Archiving" })).toHaveAttribute("aria-valuenow", "38");
+  await expect(totals).toHaveText("1 active · 0 saved · 0 need attention");
+
+  const preparing = presentation(status("archive_preparing", "Preparing archive", "active", true), {
+    kind: "archiving", label: "Archiving", percent: null, processedBytes: null, requestedBytes: null,
+    unavailableReason: "copy_extent_unavailable",
+  }, "indeterminate");
+  await backend.observe(snapshot({ selectedPresentation: preparing }));
+  await expect(page.getByRole("progressbar", { name: "Archiving" })).not.toHaveAttribute("aria-valuenow");
+  await expect(ring).toHaveAttribute("data-ring", "indeterminate");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await ring.evaluate((node) => getComputedStyle(node, "::before").animationName)).toBe("none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await backend.dispatch("error");
+  await expect(page.getByRole("progressbar", { name: "Last known Archiving" })).toBeAttached();
+  expect(await ring.evaluate((node) => getComputedStyle(node, "::before").animationPlayState)).toBe("paused");
+  await expect(totals).toHaveText("Last known. 1 active · 0 saved · 0 need attention");
+  await backend.waitForSources(2);
+
+  await backend.observe(snapshot({ middle: terminal, selectedPresentation: recoveryQueued, counts: { active: 0, saved: 1, needAttention: 0 } }));
+  await expect(chip(page, 2)).toHaveAccessibleName(/Archive saved; Recovery queued/);
+  await expect(page.getByRole("status").filter({ hasText: "Archive saved; Recovery queued" })).toBeVisible();
+  await expect(page.getByRole("progressbar", { name: "Source recovered" })).toHaveAttribute("aria-valuetext", "Source recovered 99.9%");
+  await expect(ring).toHaveAttribute("data-tone", "active");
+  await expect(totals).toHaveText("0 active · 1 saved · 0 need attention");
+  await capture(page, `disc-intake-${info.project.name}-recovery-queued`);
+
+  await backend.observe(snapshot({
+    middle: { ...terminal, originalDiscArchive: { ...terminal.originalDiscArchive, sourceContinuityRisk: true } },
+    selectedPresentation: sourceWarning, counts: { active: 0, saved: 1, needAttention: 1 },
+  }));
+  await expect(chip(page, 2)).toHaveAccessibleName(/Recovery complete: source warning/);
+  await expect(page.getByRole("status").filter({ hasText: "Recovery complete: source warning" })).toBeVisible();
+  await expect(page.getByRole("progressbar", { name: "Source recovered" })).toHaveAttribute("aria-valuenow", "100");
+  await expect(ring).toHaveAttribute("data-tone", "active");
+  await page.getByText("Saved archive details").click();
+  await expect(page.getByText("Source-Continuity Risk", { exact: true })).toBeVisible();
+  await expect(page.getByText("Archive Integrity", { exact: true })).toBeVisible();
+  await expect(page.getByText("Encoding eligibility", { exact: true })).toBeVisible();
+  await capture(page, `disc-intake-${info.project.name}-recovery-source-warning`);
+
+  await backend.observe(snapshot({ middle: terminal, counts: null }));
+  await expect(page.getByText("Read completeness unavailable")).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(totals).toHaveText("Last known. 0 active · 1 saved · 1 need attention");
 });
 
 test("swipes between drives while leaving vertical touch scrolling to the browser", async ({ browser }, info) => {

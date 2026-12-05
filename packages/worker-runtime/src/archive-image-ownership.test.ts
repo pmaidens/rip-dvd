@@ -100,6 +100,37 @@ afterEach(() => {
 });
 
 describe("archive image ownership", () => {
+  it.skipIf(process.platform !== "linux")("declines a passive read without contending with an admitted preview", async () => {
+    const originalsLibraryPath = root();
+    const ownership = createArchiveImageOwnership();
+    const request = { archiveId: "synthetic-archive", imagePath: originalsLibraryPath, originalsLibraryPath };
+    const previewStarted = deferred<void>();
+    const finishPreview = deferred<void>();
+    const waiting: boolean[] = [];
+    const preview = ownership.withConsistentRead({
+      ...request,
+      signal: new AbortController().signal,
+      previewRead: { onContention(_urgent, isWaiting) { waiting.push(isWaiting); } },
+      async task() {
+        previewStarted.resolve();
+        await finishPreview.promise;
+      },
+    });
+    try {
+      await previewStarted.promise;
+      await expect(ownership.withConsistentRead({
+        ...request,
+        passive: true,
+        signal: AbortSignal.timeout(1_000),
+        async task() { throw new Error("The preview still owns the image"); },
+      })).rejects.toMatchObject({ code: "WRITER_NOT_QUIESCENT" });
+      expect(waiting).not.toContain(true);
+    } finally {
+      finishPreview.resolve();
+      await preview;
+    }
+  });
+
   it("runs a terminal commit only after shared-read work remains owned", async () => {
     const originalsLibraryPath = root();
     const ownership = createArchiveImageOwnership();
