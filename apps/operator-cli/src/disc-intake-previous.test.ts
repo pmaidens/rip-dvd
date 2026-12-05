@@ -122,7 +122,10 @@ it("shows one terminal Last outcome while empty and clears it at insertion or di
     const overview = () => fixture.run(["disc-intake", "overview"]);
     access.discInspections.clearCurrent({ opticalDriveId: drive!.id });
     expect(await overview()).toMatchObject({ result: { drives: [{
-      lastOutcome: { status: "Disc Inspection complete", target: { kind: "disc-inspections", id: inspection!.id } },
+      lastOutcome: {
+        status: "Disc Inspection complete", attemptId: access.discInspections.listAttempts(inspection!.id)[0]!.id,
+        target: { kind: "disc-inspections", id: inspection!.id },
+      },
       insertion: { state: "empty" }, presentation: { ring: "unfilled", metric: null },
     }] } });
     vi.setSystemTime(new Date("2026-01-01T00:00:08Z"));
@@ -134,7 +137,7 @@ it("shows one terminal Last outcome while empty and clears it at insertion or di
     expect(await overview()).toMatchObject({ result: {
       previousDiscs: { totalCount: 0 }, counts: { active: 0, saved: 0, needAttention: 0 },
       drives: [{ lastOutcome: {
-        status: "Archive saved", completedAt: "2026-01-01T00:00:08.000Z",
+        status: "Archive saved", completedAt: "2026-01-01T00:00:08.000Z", attemptId: claim.id,
         target: { kind: "original-disc-archives", id: job.originalDiscArchiveId },
       }, presentation: { metric: null, ring: "unfilled" } }],
     } });

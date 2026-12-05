@@ -58,6 +58,7 @@ export function pagePreviousDiscs(list: ReturnType<typeof orderPreviousDiscs>, c
 
 type LastDiscOutcome = {
   target: DiscIntakeDetailTarget;
+  attemptId: string | null;
   completedAt: string;
   status: string;
   volumeLabel: string | null;
@@ -68,6 +69,7 @@ export function readLastDiscOutcome(access: ConsistentReadAccess, driveId: Optic
   if (job?.completedAt && (!inspection || job.completedAt >= inspection.completedAt)) {
     const saved = job.status === "completed";
     return {
+      attemptId: job.id,
       completedAt: job.completedAt.toISOString(),
       status: saved ? "Archive saved" : job.status === "failed" ? "Archive failed" : "Archive cancelled",
       target: saved && job.originalDiscArchiveId
@@ -78,6 +80,7 @@ export function readLastDiscOutcome(access: ConsistentReadAccess, driveId: Optic
   }
   if (!inspection) return null;
   return {
+    attemptId: inspection.attemptId,
     completedAt: inspection.completedAt.toISOString(),
     status: inspection.status === "completed" ? "Disc Inspection complete" : "Disc Inspection failed",
     target: { kind: "disc-inspections", id: inspection.id },

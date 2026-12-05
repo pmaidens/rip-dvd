@@ -2209,6 +2209,7 @@ export interface CatalogAccess {
   findLastDiscIntakeOutcomes(id: OpticalDriveId): {
     inspection: {
       id: DiscInspectionId;
+      attemptId: DiscInspectionAttemptId | null;
       status: DiscInspectionAttemptOutcome;
       completedAt: Date;
       volumeLabel: string | null;

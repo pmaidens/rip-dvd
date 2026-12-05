@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
 
@@ -470,12 +470,14 @@ test("keeps Previous discs reachable without drives and returns focus when a pag
   let listRevision = "synthetic-list-six";
   let currentRows = entries;
   let failNextPage = false;
+  let holdNextPage: Promise<void> | undefined;
   const observation = () => ({ ...snapshot(), drives: [], previousDiscs: { totalCount, listRevision } });
   const transport = await controlObservations(page, observation());
   transport.respondWith(async () => observation());
   await page.route("**/api/disc-intake/previous**", async (route) => {
     const cursor = new URL(route.request().url()).searchParams.get("cursor");
     const second = cursor === "older-page";
+    if (second && holdNextPage) await holdNextPage;
     if (second && (failNextPage || totalCount !== 6)) {
       failNextPage = false;
       await route.fulfill({ status: 409, json: { error: { code: "PREVIOUS_DISCS_LIST_CHANGED", listRevision } } });
@@ -516,7 +518,22 @@ test("keeps Previous discs reachable without drives and returns focus when a pag
 
   await page.goBack();
   await expect(pagedLink).toBeFocused();
-  await transport.waitForSources(1);
+
+  await page.goForward();
+  let releasePage!: () => void;
+  holdNextPage = new Promise<void>((resolve) => { releasePage = resolve; });
+  const returning = page.waitForRequest((request) => request.url().includes("cursor=older-page"));
+  await page.goBack();
+  await returning;
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  await refresh.focus();
+  await page.keyboard.press("Shift");
+  releasePage();
+  holdNextPage = undefined;
+  await expect(pagedLink).toBeVisible();
+  await expect(refresh).toBeFocused();
+  await pagedLink.focus();
+  await expect(page.getByText("Current observations")).toBeVisible();
   currentRows = entries.slice(0, 5);
   totalCount = 5;
   listRevision = "synthetic-list-five";
@@ -534,10 +551,15 @@ test("keeps Previous discs reachable without drives and returns focus when a pag
 });
 
 test("shows the terminal Last outcome while empty and removes it when a replacement arrives", async ({ page }, info) => {
-  const requestId = "browser-damage-desktop-request";
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const access = createDataAccess({ databasePath: resolve("test-results/catalog-review-browser-data/rip-dvd.sqlite") });
+  const [attempt] = access.archiveJobs.list(["failed"], { limit: 1 });
+  access.close();
+  expect(attempt).toBeDefined();
+  const { id: attemptId, archiveRequestId: requestId } = attempt!;
   const observed = snapshot({ middle: empty });
   observed.drives[1] = { ...observed.drives[1]!, insertion: empty, lastOutcome: {
-    label: "Synthetic prior disc", status: "Archive failed", completedAt: observedAt,
+    label: "Synthetic prior disc", status: "Archive failed", completedAt: observedAt, attemptId,
     target: { kind: "archive-requests", id: requestId },
   } };
   const transport = await controlObservations(page, observed);
@@ -555,10 +577,11 @@ test("shows the terminal Last outcome while empty and removes it when a replacem
 
   const link = outcome.getByRole("link", { name: "View details" });
   await link.click();
-  await expect(page.getByRole("heading", { name: "Archive Request", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Attempt report", exact: true })).toBeFocused();
+  await expect(page.getByLabel("Selectable report text")).toContainText(attemptId);
   await page.getByRole("link", { name: "Back to Disc intake" }).click();
   await expect(link).toBeFocused();
-  await transport.waitForSources(1);
+  await expect(page.getByText("Current observations")).toBeVisible();
   await transport.observe(snapshot({ middle: replacement }));
   await expect(outcome).toBeHidden();
   await expect(selected(page, 2)).toBeFocused();

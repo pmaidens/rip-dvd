@@ -51,7 +51,7 @@ export function archiveDetailOrigin(value: string | null): ArchiveDetailOrigin |
 
 export function intakeTargetHref(
   { kind, id }: DiscIntakeDetailTarget,
-  options: { driveId?: string; focus: string; previousCursor?: string },
+  options: { driveId?: string; focus: string; previousCursor?: string; attemptId?: string },
 ) {
   return kind === "disc-inspections" ? inspectionHref(id, options) : archiveDetailHref(kind, id, options);
 }

@@ -243,7 +243,7 @@ function awaitingInsertion(inspection: DiscInspection) {
     inspection.mediaCapacityBytes === null && inspection.settlingBaselineCapacityBytes === null;
 }
 
-function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
+function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcomes: boolean) {
   const observedAt = new Date();
   const { drives, revision } = readOpticalDriveOrder(access);
   const inspections = access.discInspections.list({ currentOnly: true });
@@ -371,12 +371,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
     return (checked: CheckedCheckpoints) => {
       const archiveView = archive ? archive.present(checked.get(archive.originalDiscArchive.id)) : null;
       const archiveOnDrive = archiveView?.forInspection(inspection.id);
-      const elsewhere = otherVerifications.map((entry) => {
-        const id = entry.originalDiscArchive.id;
-        const observation = entry.present(checked.get(id));
-        if (observation.verificationStatus) associatedArchives.add(id);
-        return observation;
-      });
+      const elsewhere = otherVerifications.map((entry) => entry.present(checked.get(entry.originalDiscArchive.id)));
       const conditions = [
         ...unavailable.length > 0 ? [intakeConditions.associationFault] : [],
         ...inspectionStatus ? [inspectionStatus] : [],
@@ -408,11 +403,11 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
       if (inspection && !awaitingInsertion(inspection)) return readInsertedDisc(inspection);
       // A settling capacity probe can coexist with the last confirmed empty observation.
       if (emptyObservedAt && (!inspection || (inspection.phase === "settling" && inspection.status === "running"))) {
-        const outcome = readLastDiscOutcome(access, drive.id);
+        const outcome = includeLastOutcomes ? readLastDiscOutcome(access, drive.id) : null;
         return () => ({
           insertion: { state: "empty" as const, observedAt: emptyObservedAt.toISOString() },
           lastOutcome: outcome ? {
-            completedAt: outcome.completedAt, status: outcome.status, target: outcome.target,
+            completedAt: outcome.completedAt, status: outcome.status, target: outcome.target, attemptId: outcome.attemptId,
             label: usableObservedLabel(outcome.volumeLabel) ?? "Unidentified disc",
           } : null,
           presentation: intakePresentation([intakeConditions.empty], null),
@@ -515,11 +510,12 @@ async function verifyIntakeCheckpoint(
 
 async function observeDiscIntake(
   access: DataAccess,
+  includeLastOutcomes: boolean,
   ownership = defaultArchiveImageOwnership,
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const snapshot = access.readConsistentSnapshot(readDiscIntakeSnapshot);
+  const snapshot = access.readConsistentSnapshot((reader) => readDiscIntakeSnapshot(reader, includeLastOutcomes));
   const checked = await Promise.all([...snapshot.headersToVerify].map(async ([id, header]) =>
     [id, await verifyIntakeCheckpoint(access, header, ownership, signal)] as const));
   signal?.throwIfAborted();
@@ -527,11 +523,11 @@ async function observeDiscIntake(
 }
 
 export async function readDiscIntakeOverview(access: DataAccess, ownership?: ArchiveImageOwnership, signal?: AbortSignal) {
-  return (await observeDiscIntake(access, ownership, signal)).overview;
+  return (await observeDiscIntake(access, true, ownership, signal)).overview;
 }
 
 export async function readPreviousDiscs(access: DataAccess, cursor?: string, ownership?: ArchiveImageOwnership, signal?: AbortSignal) {
-  return pagePreviousDiscs((await observeDiscIntake(access, ownership, signal)).previous, cursor);
+  return pagePreviousDiscs((await observeDiscIntake(access, false, ownership, signal)).previous, cursor);
 }
 
 export type PreviousDiscsPage = Awaited<ReturnType<typeof readPreviousDiscs>>;

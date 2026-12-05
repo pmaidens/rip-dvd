@@ -499,6 +499,15 @@ it("keeps Recovery progress checkpoint-scoped while waiting, verifying, running,
         }) }),
       ]),
     } });
+    const originalDrive = access.catalog.listOpticalDrives({ ids: [inspection.opticalDriveId] })[0]!;
+    access.catalog.upsertOpticalDrive({ devicePath: originalDrive.devicePath, isEnabled: false, isPresent: true });
+    expect(await fixture.run(["disc-intake", "previous"])).toMatchObject({
+      exitCode: 0, result: { totalCount: 1, items: [{
+        target: { kind: "original-disc-archives", id: archive.id },
+        reason: { code: "verification_running" },
+      }] },
+    });
+    access.catalog.upsertOpticalDrive({ devicePath: originalDrive.devicePath, isEnabled: true, isPresent: true });
     const recordMismatch = () => sqlite.exec(`
       UPDATE dvd_disc_verifications SET status = 'completed', outcome = 'mismatch',
         completed_at = 2, claim_token = NULL, claimed_at = NULL;

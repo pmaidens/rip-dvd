@@ -181,7 +181,10 @@ export function DiscIntakeCandidate() {
       }
     };
     readLocation();
-    const cancelFocusRestore = () => { focusToRestore.current = null; };
+    const cancelFocusRestore = () => {
+      focusToRestore.current = null;
+      setPreviousReturn(null);
+    };
     const restoreCachedLocation = (event: PageTransitionEvent) => {
       if (event.persisted) readLocation();
     };
@@ -488,7 +491,10 @@ export function DiscIntakeCandidate() {
                 <p><strong>{lastOutcome.label}</strong> · {lastOutcome.status}</p>
                 <time dateTime={lastOutcome.completedAt}>{new Date(lastOutcome.completedAt).toLocaleString()}</time>
               </div>
-              <Link href={intakeTargetHref(lastOutcome.target, { driveId: selected.id, focus: outcomeFocus })}
+              <Link href={intakeTargetHref(lastOutcome.target, {
+                driveId: selected.id, focus: outcomeFocus,
+                attemptId: lastOutcome.target.kind === "original-disc-archives" ? undefined : lastOutcome.attemptId ?? undefined,
+              })}
                 onNavigate={() => rememberFocus(outcomeFocus)} data-intake-focus={outcomeFocus}>View details</Link>
             </section>
           )}

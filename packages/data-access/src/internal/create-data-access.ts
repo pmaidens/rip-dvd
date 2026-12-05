@@ -16160,6 +16160,7 @@ export function createDataAccessInternal(
       findLastDiscIntakeOutcomes(id) {
         const inspection = database.select({
           id: discInspections.id,
+          attemptId: discInspectionAttempts.id,
           status: discInspectionAttempts.outcome,
           completedAt: discInspectionAttempts.endedAt,
           volumeLabel: discInspections.volumeLabel,
@@ -16177,28 +16178,40 @@ export function createDataAccessInternal(
           .where(and(eq(discInspections.opticalDriveId, id), isNotNull(discInspections.completedAt),
             inArray(discInspections.status, ["completed", "failed"])))
           .orderBy(desc(discInspections.completedAt), desc(discInspections.id)).limit(1).get();
-        const job = database.select({
+        const jobFields = {
           id: archiveJobs.id,
           archiveRequestId: archiveJobs.archiveRequestId,
           originalDiscArchiveId: archiveJobs.originalDiscArchiveId,
           status: archiveJobs.status,
           completedAt: archiveJobs.completedAt,
           volumeLabel: detectedDiscs.volumeLabel,
-        }).from(archiveJobs)
+        };
+        const terminalJob = and(
+          isNotNull(archiveJobs.completedAt),
+          or(inArray(archiveJobs.status, ["completed", "failed"]),
+            and(eq(archiveJobs.status, "aborted"), eq(archiveRequests.cancelledAt, archiveJobs.completedAt))),
+        );
+        const newestJob = [desc(archiveJobs.completedAt), desc(archiveJobs.id)];
+        const boundJob = database.select(jobFields).from(discInspections)
+          .innerJoin(archiveJobs, eq(archiveJobs.discInspectionId, discInspections.id))
           .innerJoin(detectedDiscs, eq(detectedDiscs.id, archiveJobs.detectedDiscId))
           .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
-          .leftJoin(discInspections, eq(discInspections.id, archiveJobs.discInspectionId))
-          .where(and(
-            or(eq(discInspections.opticalDriveId, id),
-              and(isNull(archiveJobs.discInspectionId), eq(detectedDiscs.opticalDriveId, id))),
-            isNotNull(archiveJobs.completedAt),
-            or(inArray(archiveJobs.status, ["completed", "failed"]),
-              and(eq(archiveJobs.status, "aborted"), eq(archiveRequests.cancelledAt, archiveJobs.completedAt))),
-          ))
-          .orderBy(desc(archiveJobs.completedAt), desc(archiveJobs.id)).limit(1).get();
+          .where(and(eq(discInspections.opticalDriveId, id), terminalJob))
+          .orderBy(...newestJob).limit(1).get();
+        // Start with this drive's discs. SQLite can otherwise start with every job whose inspection ID is null.
+        const legacyJob = database.select(jobFields).from(detectedDiscs)
+          .crossJoin(archiveJobs)
+          .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
+          .where(and(eq(detectedDiscs.opticalDriveId, id), eq(archiveJobs.detectedDiscId, detectedDiscs.id),
+            isNull(archiveJobs.discInspectionId), terminalJob))
+          .orderBy(...newestJob).limit(1).get();
+        const job = legacyJob?.completedAt && (!boundJob?.completedAt || legacyJob.completedAt > boundJob.completedAt)
+          ? legacyJob : boundJob;
         if (legacyInspection?.completedAt && (legacyInspection.status === "completed" || legacyInspection.status === "failed") &&
           (!inspection || legacyInspection.completedAt > inspection.completedAt)) {
-          return { inspection: { ...legacyInspection, status: legacyInspection.status, completedAt: legacyInspection.completedAt }, job };
+          return { inspection: {
+            ...legacyInspection, attemptId: null, status: legacyInspection.status, completedAt: legacyInspection.completedAt,
+          }, job };
         }
         return { inspection, job };
       },
