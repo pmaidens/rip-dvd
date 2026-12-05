@@ -6,7 +6,6 @@ import type {
 } from "@rip-dvd/data-access";
 import { DomainInvariantError } from "@rip-dvd/data-access";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
-import { readDetectedDiscArchiveRequest } from "./operations.js";
 
 function describeJob(job: ArchiveJob, observedAt: Date) {
   return {
@@ -38,10 +37,7 @@ function describeInspection(inspection: DiscInspection) {
 function readInsertedDisc(access: ConsistentReadAccess, inspection: DiscInspection, observedAt: Date) {
   const disc = inspection.detectedDiscId === null ? undefined :
     access.catalog.listDetectedDiscs(undefined, { ids: [inspection.detectedDiscId] })[0];
-  const { request, unavailable: requestUnavailable } = disc === undefined ? { request: null, unavailable: false } :
-    readDetectedDiscArchiveRequest(access, disc.id);
   const unavailable: ("archive_request" | "original_disc_archive" | "archive_recovery" | "checkpoint")[] = [];
-  if (requestUnavailable) unavailable.push("archive_request");
   function readRelated<T>(kind: (typeof unavailable)[number], read: () => T): T | null {
     try {
       return read();
@@ -52,10 +48,12 @@ function readInsertedDisc(access: ConsistentReadAccess, inspection: DiscInspecti
     }
   }
 
+  const request = disc === undefined ? null : readRelated("archive_request", () =>
+    access.archiveRequests.findRelevantForDetectedDisc(disc.id, { includeArchivedDiscContinuation: true }));
   const latestJob = request ? access.archiveJobs.listLatestForRequests([request.id])[0] : undefined;
   const fulfilledArchiveId = request?.status === "fulfilled" && latestJob?.status === "completed"
     ? latestJob.originalDiscArchiveId : null;
-  const archiveId = fulfilledArchiveId ?? (disc?.status === "archived"
+  const archiveId = fulfilledArchiveId ?? request?.rearchiveSourceArchiveId ?? (disc?.status === "archived"
     ? readRelated("original_disc_archive", () => access.catalog.findOriginalDiscArchiveIdForDetectedDisc(disc.id)) : null);
   if (archiveId === null && disc?.status === "archived" && !unavailable.includes("original_disc_archive")) {
     unavailable.push("original_disc_archive");
@@ -82,7 +80,9 @@ function readInsertedDisc(access: ConsistentReadAccess, inspection: DiscInspecti
     label: disc?.volumeLabel ?? inspection.volumeLabel,
     inspection: describeInspection(inspection),
     detectedDisc: disc ? { id: disc.id } : null,
-    archiveRequest: request ? { id: request.id, status: request.status } : null,
+    archiveRequest: request ? {
+      id: request.id, status: request.status, rearchiveSourceArchiveId: request.rearchiveSourceArchiveId,
+    } : null,
     archiveJob: currentJob ? describeJob(currentJob, observedAt) : null,
     originalDiscArchive: archiveId ? { id: archiveId, initialJob: initialJob ? describeJob(initialJob, observedAt) : null } : null,
     archiveRecovery: recovery ? { id: recovery.id, attemptId: recovery.attemptId, status: recovery.status } : null,

@@ -5,7 +5,7 @@ import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
 import { beginSettledDiscInspectionForTest, createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
 import { saveTimingArchive, startTimingAttempt } from "./archive-job-timing.test-support.js";
-import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
+import { createOperatorWorkflowFixture, seedRearchiveCatalogReviewFixture } from "./operator-workflow.test-support.js";
 
 it("reports every registered Optical Drive in registration order through the public JSON CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
@@ -74,6 +74,13 @@ it("binds progress and timing to the actual insertion and clears them after remo
     expect(await overview()).toMatchObject({ result: { drives: [{
       id: opticalDriveId, insertion: { state: "empty", observedAt: expect.any(String) },
     }] } });
+
+    const interrupted = access.discInspections.beginOrResume({
+      opticalDriveId, mediaGeneration: "synthetic-identity-check", mediaCapacityBytes: null,
+    });
+    access.discInspections.record(interrupted.claim!, { type: "abort", reasonCode: "drive_identity_changed" });
+    expect(await overview()).toMatchObject({ result: { drives: [{ id: opticalDriveId, insertion: { state: "unknown" } }] } });
+    access.discInspections.clearCurrent({ opticalDriveId });
 
     const probe = access.discInspections.beginOrResume({
       opticalDriveId, mediaGeneration: "synthetic-unproven-insertion", mediaCapacityBytes: null,
@@ -177,6 +184,56 @@ it("keeps a pending Re-archive Request separate from the saved archive's source 
     });
   } finally {
     vi.useRealTimers();
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("associates a new Re-archive Request with its selected replacement generation across drives", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { targetArchive } = seedRearchiveCatalogReviewFixture(fixture);
+  const access = fixture.openAccess();
+  try {
+    const initialJob = access.archiveJobs.listForArchive(targetArchive.id)[0]!;
+    const request = access.archiveRequests.submitRearchive({
+      sourceArchiveId: targetArchive.id, mutationKey: "synthetic-rearchive-replacement-key",
+    });
+    const targetDisc = access.catalog.listDetectedDiscs(undefined, { ids: [targetArchive.detectedDiscId] })[0]!;
+    const expected = {
+      archiveRequest: { id: request.id, status: "pending", rearchiveSourceArchiveId: targetArchive.id },
+      archiveJob: null,
+      originalDiscArchive: { id: targetArchive.id, initialJob: { id: initialJob.id } },
+    };
+    const observeDrive = async (id: string) => {
+      const overview = await fixture.run(["disc-intake", "overview"]);
+      expect(overview).toMatchObject({ exitCode: 0 });
+      return (overview.result as { drives: { id: string }[] }).drives.find((drive) => drive.id === id);
+    };
+    expect(await observeDrive(targetDisc.opticalDriveId)).toMatchObject({ insertion: expected });
+
+    access.discInspections.clearCurrent({ opticalDriveId: targetDisc.opticalDriveId });
+    const otherDrive = access.catalog.upsertOpticalDrive({
+      devicePath: "/dev/synthetic-moved-rearchive", isPresent: true, isEnabled: true,
+    });
+    const moved = access.catalog.registerDetectedDisc({
+      opticalDriveId: otherDrive.id, discKind: "dvd", fingerprint: targetDisc.fingerprint,
+      scanData: targetDisc.scanData, sizeBytes: 4096,
+    });
+    const settled = beginSettledDiscInspectionForTest(access, {
+      opticalDriveId: otherDrive.id, mediaGeneration: "synthetic-moved-rearchive", mediaCapacityBytes: 4096,
+    });
+    try {
+      access.discInspections.record(settled.claim, {
+        type: "metadata", volumeLabel: null, titleCount: 2, chapterCount: 15,
+        audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 4096,
+      });
+      access.discInspections.record(settled.claim, { type: "complete", detectedDiscId: moved.id });
+    } finally {
+      settled.restoreSystemTime();
+    }
+    expect(access.archiveRequests.waitingStatus(request.id)).toEqual({ code: "ready_for_archive_worker" });
+    expect(await observeDrive(otherDrive.id)).toMatchObject({ insertion: expected });
+  } finally {
     access.close();
     fixture.dispose();
   }
