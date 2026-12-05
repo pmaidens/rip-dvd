@@ -69,3 +69,65 @@ it("uses the CLI's persisted decision, revision guard and replay at the HTTP bou
     fixture.dispose();
   }
 });
+
+it("matches CLI search outcomes and candidate validation on the same Disc Record", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "http-identification-search" });
+    const id = inspection.discRecordId!;
+    const origin = "http://operator.example";
+    const url = `${origin}/api/disc-identification/${id}`;
+    access.catalog.createMediaItem({ kind: "tv_show", title: "The Tern Signal", year: 2018 });
+    const lookup = {
+      async search(query: string) {
+        if (query === "Harbour outage") throw new Error("Synthetic provider outage");
+        return [{ kind: "movie" as const, id: 62, title: "The Tern Signal", year: 2021 }];
+      },
+      async getTvDetails() { throw new Error("Unused"); },
+      async getTvSeason() { throw new Error("Unused"); },
+    };
+    const call = (request: Request) => createDiscIdentificationRoute(request, id, () => access, () => origin, () => lookup);
+    const get = (query: string, source?: string) => call(new Request(`${url}?${new URLSearchParams({
+      query, ...(source ? { source } : {}),
+    })}`));
+    const runSearch = (query: string, source?: string) => fixture.run([
+      "disc-identification", "search", id, "--query", query, ...(source ? ["--source", source] : []),
+    ], lookup);
+    const found = await get("Tern Signal");
+    expect(found.status).toBe(200);
+    expect(found.headers.get("Cache-Control")).toBe("no-store");
+    const result = await found.json();
+    expect(result).toEqual((await runSearch("Tern Signal")).result);
+    expect(await (await get("Tern Signal", "local")).json()).toEqual((await runSearch("Tern Signal", "local")).result);
+    expect(await (await get("Harbour outage", "provider")).json()).toEqual((await runSearch("Harbour outage", "provider")).result);
+    const invalid = await get(" ");
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual((await runSearch(" ")).result);
+
+    const key = "synthetic-candidate-http";
+    const save = (candidate: object, expectedDecisionRevision = 0) => call(new Request(url, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: origin, Host: "operator.example" },
+      body: JSON.stringify({ action: "save", mutationKey: key, expectedDecisionRevision, candidate }),
+    }));
+    const candidate = result.provider.candidates[0].selection;
+    const changed = { ...candidate, title: "Changed title" };
+    const rejected = await save(changed);
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toEqual((await fixture.run([
+      "disc-identification", "save", id, "--key", key, "--json",
+      JSON.stringify({ expectedDecisionRevision: 0, candidate: changed }),
+    ], null)).result);
+
+    const valid = await save(candidate);
+    expect(valid.status).toBe(200);
+    expect(await valid.json()).toEqual((await fixture.run([
+      "disc-identification", "save", id, "--key", key, "--json",
+      JSON.stringify({ expectedDecisionRevision: 0, candidate }),
+    ], null)).result);
+    expect((await save(changed)).status).toBe(409);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});

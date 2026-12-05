@@ -28,8 +28,12 @@ export { PreviousDiscsListChangedError, type DiscIntakeDetailTarget } from "./di
 export type { DiscIntakeDrive, DiscIntakeOverview, PreviousDiscsPage } from "./disc-intake.js";
 export type { ArchiveRecoveryControls } from "./archive-recovery-controls.js";
 export type { OpticalDriveOrderReview } from "./optical-drive-order.js";
-export { InvalidDiscIdentificationInputError, type DiscIdentificationReview } from "./disc-identification.js";
-import { readDiscIdentification, saveDiscIdentification } from "./disc-identification.js";
+export {
+  InvalidDiscIdentificationInputError,
+  type DiscIdentificationCandidate, type DiscIdentificationReview,
+  type DiscIdentificationSearch, type DiscIdentificationSearchResults,
+} from "./disc-identification.js";
+import { readDiscIdentification, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
 import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
@@ -394,6 +398,10 @@ export function createApplicationOperations(
     readDiscIntakeOverview: (signal?: AbortSignal) => readDiscIntakeOverview(access, dependencies.archiveImageOwnership, signal),
     readDiscIdentification: (id: string | undefined, inspection?: string) =>
       access.readConsistentSnapshot((snapshot) => readDiscIdentification(snapshot, id, inspection)),
+    searchDiscIdentification: (
+      id: string | undefined, input: { query?: string; source?: string },
+      getLookup: () => Pick<CatalogMetadataLookup, "search"> | null,
+    ) => searchDiscIdentification(access, id, input, getLookup),
     saveDiscIdentification: (id: string | undefined, action: "save" | "mark-unidentified", input: unknown) =>
       saveDiscIdentification(access, id, action, input),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),

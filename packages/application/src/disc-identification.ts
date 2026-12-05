@@ -1,17 +1,30 @@
+import { createHash } from "node:crypto";
+
 import {
+  normalizeMediaItemSearchTitle,
   RecordNotFoundError,
   type DiscIdentificationAccess,
   type ConsistentReadAccess,
   type DataAccess,
   type DiscIdentificationIdentity,
+  type DiscIdentificationSubject,
   type DiscInspectionId,
   type DiscRecordId,
+  type MediaItemId,
 } from "@rip-dvd/data-access";
 
+import { catalogDiscLabelHints, type CatalogMetadataLookup } from "./catalog-automation.js";
 import { archivingMetric } from "./disc-intake-presentation.js";
 import { parseMutationKey } from "./mutation-key.js";
 
 export class InvalidDiscIdentificationInputError extends Error {}
+
+const searchLimit = 20;
+const queryLengthLimit = 256;
+const controlCharacters = /[\u0000-\u001f\u007f]/u;
+const digestPattern = /^[a-f0-9]{64}$/;
+const genericLabelPhrase = /\b(?:dvd (?:video recorder|video|rom|volume|vr|rw|r)|video (?:title set|ts)|no name)\b/gu;
+const genericLabelWord = /^(?:dvd(?:video|rom|volume|vr|r|rw)?|video(?:ts)?|vts|ts|disc|disk|volume|vol|side|title|generic|unknown|untitled|unlabeled|label|no|new|cd(?:rom)?|data|s|season|d|of|\d+)$/u;
 
 function requireId(value: string | undefined, label: string) {
   if (value === undefined || value.trim() === "" || value.length > 256) {
@@ -32,6 +45,24 @@ function archiveStatus(attempt: ReturnType<DiscIdentificationAccess["findArchive
   }
 }
 
+function titleQueryProblem(query: string, normalized: string) {
+  if (query.length > queryLengthLimit || !normalized) {
+    return "Enter a title query of at most 256 characters containing a letter or number.";
+  }
+  if (controlCharacters.test(query)) return "Remove control characters from the title query.";
+  return null;
+}
+
+function suggestedTitleQuery(label: string | null) {
+  if (!label) return "";
+  const { query } = catalogDiscLabelHints(label);
+  const normalized = normalizeMediaItemSearchTitle(query);
+  if (titleQueryProblem(query, normalized)) return "";
+  const words = normalized.replace(genericLabelPhrase, "generic");
+  return /\p{L}/u.test(words) &&
+    !words.split(" ").every((word) => genericLabelWord.test(word)) ? query : "";
+}
+
 export function readDiscIdentification(access: ConsistentReadAccess, id: string | undefined, inspection?: string) {
   const discRecordId = requireId(id, "Disc Record") as DiscRecordId;
   const inspectionId = inspection === undefined ? undefined : requireId(inspection, "Disc Inspection") as DiscInspectionId;
@@ -40,19 +71,102 @@ export function readDiscIdentification(access: ConsistentReadAccess, id: string 
 
   const observation = access.discIdentification.findObservation(discRecordId, inspectionId);
   if (inspectionId && !observation) throw new RecordNotFoundError("Disc Inspection for Disc Record", inspectionId);
+  const observedLabel = observation?.volumeLabel?.trim() || observation?.detectedVolumeLabel?.trim() || null;
   return {
     schemaVersion: 1 as const,
     ...decision,
-    observedLabel: observation?.volumeLabel?.trim() || observation?.detectedVolumeLabel?.trim() || null,
+    observedLabel,
+    suggestedQuery: suggestedTitleQuery(observedLabel),
     archive: archiveStatus(access.discIdentification.findArchiveAttempt(discRecordId)),
   };
 }
 
 export type DiscIdentificationReview = ReturnType<typeof readDiscIdentification>;
 
+export type DiscIdentificationCandidate = {
+  subject: DiscIdentificationSubject;
+  title: string;
+  year: number | null;
+  titleVariant: string | null;
+  previewHandle: string | null;
+  selection: { queryId: string; token: string; subject: DiscIdentificationSubject; title: string };
+};
+
+type SearchState = "results" | "no_results" | "unconfigured" | "failed" | "not_requested";
+export type DiscIdentificationSearchResults = { state: SearchState; candidates: DiscIdentificationCandidate[] };
+
+export async function searchDiscIdentification(
+  access: DataAccess,
+  id: string | undefined,
+  input: { query?: string; source?: string },
+  getLookup: () => Pick<CatalogMetadataLookup, "search"> | null,
+) {
+  const discRecordId = requireId(id, "Disc Record") as DiscRecordId;
+  const source = input.source ?? "both";
+  if (source !== "both" && source !== "local" && source !== "provider") {
+    throw new InvalidDiscIdentificationInputError("Choose local, provider, or both for the search source.");
+  }
+  const query = input.query?.trim() ?? "";
+  const problem = titleQueryProblem(query, normalizeMediaItemSearchTitle(query));
+  if (problem) throw new InvalidDiscIdentificationInputError(problem);
+  const { decision, matches } = access.readConsistentSnapshot((snapshot) => {
+    const decision = snapshot.discIdentification.find(discRecordId);
+    if (!decision) throw new RecordNotFoundError("Disc Record", discRecordId);
+    const matches = source === "provider" ? [] : snapshot.catalog.searchMediaItems({
+      query, limit: searchLimit, kinds: ["movie", "tv_show"],
+    });
+    return { decision, matches };
+  });
+  const queryId = createHash("sha256").update(JSON.stringify([discRecordId, query])).digest("hex");
+  function reviewedCandidate(
+    subject: DiscIdentificationSubject, title: string, year: number | null, titleVariant: string | null,
+  ): DiscIdentificationCandidate {
+    const token = access.discIdentification.signCandidate({
+      discRecordId, expectedDecisionRevision: decision.decisionRevision, queryId, subject, title,
+    });
+    return { subject, title, year, titleVariant, previewHandle: null, selection: { queryId, token, subject, title } };
+  }
+  function results(candidates: DiscIdentificationCandidate[]): DiscIdentificationSearchResults {
+    return { state: candidates.length ? "results" : "no_results", candidates };
+  }
+
+  const local = source === "provider" ? { state: "not_requested" as const, candidates: [] } :
+    results(matches.flatMap(({ id, kind, title, year }) =>
+      (kind === "movie" || kind === "tv_show") && validTitle(title.trim())
+        ? [reviewedCandidate({ source: "catalog", id, kind }, title.trim(), year, null)] : []));
+  let provider: DiscIdentificationSearchResults = { state: "not_requested", candidates: [] };
+  if (source !== "local") {
+    const lookup = getLookup();
+    if (!lookup) {
+      provider = { state: "unconfigured", candidates: [] };
+    } else {
+      const response = await lookup.search(query).catch(() => null);
+      if (response === null) {
+        provider = { state: "failed", candidates: [] };
+      } else {
+        const seen = new Set<string>();
+        provider = results(response.slice(0, searchLimit).flatMap(({ id, kind, title, year, titleVariant }) => {
+          const key = `${kind}:${id}`;
+          if (!Number.isSafeInteger(id) || id <= 0 || (kind !== "movie" && kind !== "tv_show") ||
+              !validTitle(title.trim()) || seen.has(key)) return [];
+          seen.add(key);
+          return [reviewedCandidate({ source: "tmdb", id, kind }, title.trim(), year, titleVariant ?? null)];
+        }));
+      }
+    }
+  }
+  return { schemaVersion: 1 as const, discRecordId, query, queryId, local, provider };
+}
+
+export type DiscIdentificationSearch = Awaited<ReturnType<typeof searchDiscIdentification>>;
+
+function validTitle(title: string) {
+  return title !== "" && title.length <= 500 && !controlCharacters.test(title);
+}
+
 function manualIdentity({ kind, title, seasonNumber }: Record<string, unknown>): DiscIdentificationIdentity {
   if ((kind !== "movie" && kind !== "tv_show") || typeof title !== "string" ||
-      title.trim() === "" || /[\u0000-\u001f\u007f]/u.test(title.trim())) {
+      title.trim() === "" || controlCharacters.test(title.trim())) {
     throw new InvalidDiscIdentificationInputError("Choose Movie or TV Show and enter a title.");
   }
   const normalizedTitle = title.trim();
@@ -67,6 +181,27 @@ function manualIdentity({ kind, title, seasonNumber }: Record<string, unknown>):
   return kind === "movie" ? { kind, title: normalizedTitle, seasonNumber: null } : { kind, title: normalizedTitle, seasonNumber: season };
 }
 
+function candidateIdentity(value: unknown) {
+  const invalid = () => new InvalidDiscIdentificationInputError("Provide a candidate selection from Disc Identification search.");
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalid();
+  const { queryId, token, title, subject, ...extra } = value as Record<string, unknown>;
+  if (Object.keys(extra).length || typeof queryId !== "string" || !digestPattern.test(queryId) ||
+      typeof token !== "string" || !digestPattern.test(token) || typeof title !== "string" || !validTitle(title) ||
+      subject === null || typeof subject !== "object" || Array.isArray(subject)) throw invalid();
+  const { source, kind, id, ...extraSubject } = subject as Record<string, unknown>;
+  if (Object.keys(extraSubject).length || (kind !== "movie" && kind !== "tv_show")) throw invalid();
+  let typedSubject: DiscIdentificationSubject;
+  if (source === "catalog" && typeof id === "string" && id.trim() !== "" && id.length <= 256) {
+    typedSubject = { source, kind, id: id as MediaItemId };
+  } else if (source === "tmdb" && typeof id === "number" && Number.isSafeInteger(id) && id > 0) {
+    typedSubject = { source, kind, id };
+  } else {
+    throw invalid();
+  }
+  const identity: DiscIdentificationIdentity = { kind, title, seasonNumber: null, subject: typedSubject };
+  return { identity, candidateReview: { queryId, token } };
+}
+
 export function saveDiscIdentification(access: DataAccess, id: string | undefined, action: "save" | "mark-unidentified", input: unknown) {
   const discRecordId = requireId(id, "Disc Record") as DiscRecordId;
   if (input === null || typeof input !== "object" || Array.isArray(input)) {
@@ -74,7 +209,7 @@ export function saveDiscIdentification(access: DataAccess, id: string | undefine
   }
   const fields = input as Record<string, unknown>;
   const allowed = action === "save"
-    ? ["mutationKey", "expectedDecisionRevision", "kind", "title", "seasonNumber"]
+    ? ["mutationKey", "expectedDecisionRevision", ...("candidate" in fields ? ["candidate"] : ["kind", "title", "seasonNumber"])]
     : ["mutationKey", "expectedDecisionRevision"];
   if (Object.keys(fields).some((key) => !allowed.includes(key))) {
     throw new InvalidDiscIdentificationInputError("The identification decision contains unsupported fields.");
@@ -84,8 +219,9 @@ export function saveDiscIdentification(access: DataAccess, id: string | undefine
   if (typeof expectedDecisionRevision !== "number" || !Number.isSafeInteger(expectedDecisionRevision) || expectedDecisionRevision < 0) {
     throw new InvalidDiscIdentificationInputError("Provide the expected operator-decision revision from Disc Identification.");
   }
-  const identity = action === "save" ? manualIdentity(fields) : null;
+  const decision = "candidate" in fields ? candidateIdentity(fields.candidate) :
+    { identity: action === "save" ? manualIdentity(fields) : null };
   return { schemaVersion: 1 as const, ...access.discIdentification.save({
-    discRecordId, mutationKey, expectedDecisionRevision, identity,
+    discRecordId, mutationKey, expectedDecisionRevision, ...decision,
   }) };
 }
