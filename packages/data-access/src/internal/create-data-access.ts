@@ -15720,6 +15720,8 @@ export function createDataAccessInternal(
             access.catalog.listOpticalDrives(options),
           listOpticalDriveEmptyObservations: () =>
             access.catalog.listOpticalDriveEmptyObservations(),
+          listDetectedDiscVolumeLabels: (ids) => access.catalog.listDetectedDiscVolumeLabels(ids),
+          findLastDiscIntakeOutcomes: (id) => access.catalog.findLastDiscIntakeOutcomes(id),
           findOriginalDiscArchiveIdForDetectedDisc: (id) =>
             access.catalog.findOriginalDiscArchiveIdForDetectedDisc(id),
           listDetectedDiscs: (statuses, options) =>
@@ -15810,7 +15812,7 @@ export function createDataAccessInternal(
             access.archiveRequests.listRelevantForDetectedDiscs(
               detectedDiscIds,
             ),
-          waitingStatus: (id) => access.archiveRequests.waitingStatus(id),
+          waitingStatus: (id, driveScope) => access.archiveRequests.waitingStatus(id, driveScope),
         },
         archiveJobs: {
           find: (id) => access.archiveJobs.find(id),
@@ -16154,6 +16156,77 @@ export function createDataAccessInternal(
           .where(condition)
           .orderBy(asc(opticalDrives.devicePath))
           .all();
+      },
+
+      listDetectedDiscVolumeLabels(ids) {
+        const labels = new Map<DetectedDiscId, string | null>();
+        const uniqueIds = [...new Set(ids)];
+        for (let offset = 0; offset < uniqueIds.length; offset += RELATED_ACTIVITY_ROOT_LIMIT) {
+          const batch = uniqueIds.slice(offset, offset + RELATED_ACTIVITY_ROOT_LIMIT);
+          const rows = database.select({ id: detectedDiscs.id, label: detectedDiscs.volumeLabel })
+            .from(detectedDiscs).where(inArray(detectedDiscs.id, batch)).all();
+          for (const { id, label } of rows) labels.set(id, label);
+        }
+        return labels;
+      },
+
+      findLastDiscIntakeOutcomes(id) {
+        const inspection = database.select({
+          id: discInspections.id,
+          attemptId: discInspectionAttempts.id,
+          status: discInspectionAttempts.outcome,
+          completedAt: discInspectionAttempts.endedAt,
+          volumeLabel: discInspections.volumeLabel,
+        }).from(discInspections)
+          .innerJoin(discInspectionAttempts, eq(discInspectionAttempts.discInspectionId, discInspections.id))
+          .where(and(eq(discInspections.opticalDriveId, id),
+            inArray(discInspectionAttempts.outcome, ["completed", "failed"])))
+          .orderBy(desc(discInspectionAttempts.endedAt), desc(discInspectionAttempts.id)).limit(1).get();
+        const legacyInspection = database.select({
+          id: discInspections.id,
+          status: discInspections.status,
+          completedAt: discInspections.completedAt,
+          volumeLabel: discInspections.volumeLabel,
+        }).from(discInspections)
+          .where(and(eq(discInspections.opticalDriveId, id), isNotNull(discInspections.completedAt),
+            inArray(discInspections.status, ["completed", "failed"])))
+          .orderBy(desc(discInspections.completedAt), desc(discInspections.id)).limit(1).get();
+        const jobFields = {
+          id: archiveJobs.id,
+          archiveRequestId: archiveJobs.archiveRequestId,
+          originalDiscArchiveId: archiveJobs.originalDiscArchiveId,
+          status: archiveJobs.status,
+          completedAt: archiveJobs.completedAt,
+          volumeLabel: detectedDiscs.volumeLabel,
+        };
+        const terminalJob = and(
+          isNotNull(archiveJobs.completedAt),
+          or(inArray(archiveJobs.status, ["completed", "failed"]),
+            and(eq(archiveJobs.status, "aborted"), eq(archiveRequests.cancelledAt, archiveJobs.completedAt))),
+        );
+        const newestJob = [desc(archiveJobs.completedAt), desc(archiveJobs.id)];
+        const boundJob = database.select(jobFields).from(discInspections)
+          .innerJoin(archiveJobs, eq(archiveJobs.discInspectionId, discInspections.id))
+          .innerJoin(detectedDiscs, eq(detectedDiscs.id, archiveJobs.detectedDiscId))
+          .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
+          .where(and(eq(discInspections.opticalDriveId, id), terminalJob))
+          .orderBy(...newestJob).limit(1).get();
+        // Start with this drive's discs. SQLite can otherwise start with every job whose inspection ID is null.
+        const legacyJob = database.select(jobFields).from(detectedDiscs)
+          .crossJoin(archiveJobs)
+          .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
+          .where(and(eq(detectedDiscs.opticalDriveId, id), eq(archiveJobs.detectedDiscId, detectedDiscs.id),
+            isNull(archiveJobs.discInspectionId), terminalJob))
+          .orderBy(...newestJob).limit(1).get();
+        const job = legacyJob?.completedAt && (!boundJob?.completedAt || legacyJob.completedAt > boundJob.completedAt)
+          ? legacyJob : boundJob;
+        if (legacyInspection?.completedAt && (legacyInspection.status === "completed" || legacyInspection.status === "failed") &&
+          (!inspection || legacyInspection.completedAt > inspection.completedAt)) {
+          return { inspection: {
+            ...legacyInspection, attemptId: null, status: legacyInspection.status, completedAt: legacyInspection.completedAt,
+          }, job };
+        }
+        return { inspection, job };
       },
 
       listOpticalDriveEmptyObservations() {
@@ -23030,7 +23103,7 @@ export function createDataAccessInternal(
           return hasPendingArchiveRequestForDisc(disc);
         },
 
-        waitingStatus(id) {
+        waitingStatus(id, driveScope) {
           const candidate = database
             .select({
               request: archiveRequests,
@@ -23067,7 +23140,8 @@ export function createDataAccessInternal(
               detectedDiscs,
               eq(detectedDiscs.id, discInspections.detectedDiscId),
             )
-            .where(eq(discInspections.isCurrent, true))
+            .where(and(eq(discInspections.isCurrent, true),
+              driveScope ? inArray(discInspections.opticalDriveId, [...driveScope]) : undefined))
             .all();
           const ready = currentInspections.some(({ disc, inspection }) => {
             if (

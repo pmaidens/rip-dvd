@@ -24,11 +24,12 @@ export {
   type OriginalArchiveSummary,
 } from "./operations.js";
 export { describeArchiveJobTiming, type ArchiveJobTiming } from "./archive-job-timing.js";
-export type { DiscIntakeDrive, DiscIntakeOverview } from "./disc-intake.js";
+export { PreviousDiscsListChangedError, type DiscIntakeDetailTarget } from "./disc-intake-retained.js";
+export type { DiscIntakeDrive, DiscIntakeOverview, PreviousDiscsPage } from "./disc-intake.js";
 export type { OpticalDriveOrderReview } from "./optical-drive-order.js";
 export { InvalidDiscIdentificationInputError, type DiscIdentificationReview } from "./disc-identification.js";
 import { readDiscIdentification, saveDiscIdentification } from "./disc-identification.js";
-import { readDiscIntakeOverview } from "./disc-intake.js";
+import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
 import { inspectEncodeOutputRenditionAvailability, requestEncodeOutputRendition, inspectBrowserRendition } from "./encode-output-rendition.js";
@@ -387,6 +388,8 @@ export function createApplicationOperations(
     ...createNotificationOperations(access),
     health: () => access.checkHealth(),
     readiness: () => access.readConsistentSnapshot(readDeploymentReadiness),
+    readPreviousDiscs: (cursor?: string, signal?: AbortSignal) =>
+      readPreviousDiscs(access, cursor, dependencies.archiveImageOwnership, signal),
     readDiscIntakeOverview: (signal?: AbortSignal) => readDiscIntakeOverview(access, dependencies.archiveImageOwnership, signal),
     readDiscIdentification: (id: string | undefined, inspection?: string) =>
       access.readConsistentSnapshot((snapshot) => readDiscIdentification(snapshot, id, inspection)),

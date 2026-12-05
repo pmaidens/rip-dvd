@@ -108,6 +108,10 @@ printf '%s\n' "$disc_intake" | assert_json_fields 'schemaVersion=1' 'drives.leng
   'drives.0.connection.state=connected' 'drives.0.insertion.state=unknown' \
   'drives.0.presentation.ring=unfilled' 'counts.active=0' 'counts.saved=0' 'counts.needAttention=1'
 
+invoke disc-intake previous | assert_json_fields 'schemaVersion=1' 'totalCount=1' \
+  'items.length=1' 'items.0.target.kind=archive-requests' "items.0.target.id=$timing_request" \
+  'items.0.reason.code=archive_failed' 'previousCursor=null' 'nextCursor=null'
+
 drive_order="$(invoke optical-drive-order get)"
 printf '%s\n' "$drive_order" | assert_json_fields 'schemaVersion=1' 'revision=0' 'driveIds.length=1'
 drive_order_review="$(printf '%s\n' "$drive_order" | node -e '

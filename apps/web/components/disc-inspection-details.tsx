@@ -118,7 +118,9 @@ export function DiscInspectionDetails({ id }: { id: string }) {
   const summaryQuery = new URLSearchParams({ kind: "disc-inspections", id, view: "summary" });
   const read = useDiscIntakeRead<{ item: DiscInspectionSummary }>(`/api/operations?${summaryQuery}`, { intervalMs: 3000 });
   const item = read.value?.item;
-  const driveId = params.get("drive") || item?.opticalDriveId;
+  const focus = params.get("focus") ?? undefined;
+  const previousCursor = params.get("previousCursor") ?? undefined;
+  const driveId = params.get("drive") || (focus?.startsWith("previous:") ? undefined : item?.opticalDriveId);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const reportHeading = useRef<HTMLHeadingElement>(null);
@@ -131,7 +133,7 @@ export function DiscInspectionDetails({ id }: { id: string }) {
     <main className={styles.details}>
       <header className={styles.header}>
         <div>
-          <Link href={candidateHref(driveId, inspectionReturnFocus(id, triggeringAttemptId))}>Back to Disc intake</Link>
+          <Link href={candidateHref(driveId, focus ?? inspectionReturnFocus(id, triggeringAttemptId), previousCursor)}>Back to Disc intake</Link>
           <h1 ref={heading} tabIndex={-1}>Disc Inspection</h1>
         </div>
         <button type="button" ref={refreshButton} onClick={() => read.reload()}>Refresh</button>
@@ -146,7 +148,7 @@ export function DiscInspectionDetails({ id }: { id: string }) {
         <section className={styles.panel} aria-labelledby="inspection-report-heading">
           <h2 id="inspection-report-heading" ref={reportHeading} tabIndex={-1}>Attempt report</h2>
           <DisplayedReport key={attemptId} kind="disc-inspections" missing="This attempt is unavailable for the Disc Inspection." id={id} attemptId={attemptId}
-            currentAttemptId={item?.currentAttemptId} closeHref={inspectionHref(id, { driveId, triggeringAttemptId })} />
+            currentAttemptId={item?.currentAttemptId} closeHref={inspectionHref(id, { driveId, triggeringAttemptId, focus, previousCursor })} />
         </section>
       )}
 
@@ -173,7 +175,9 @@ export function DiscInspectionDetails({ id }: { id: string }) {
                         </p>}
                         <time dateTime={attempt.startedAt}>{new Date(attempt.startedAt).toLocaleString()}</time>
                         {attempt.hasReport ? (
-                          <Link href={inspectionHref(id, { driveId, attemptId: attempt.id, triggeringAttemptId })} scroll={false}
+                          <Link href={inspectionHref(id, {
+                            driveId, attemptId: attempt.id, triggeringAttemptId, focus, previousCursor,
+                          })} scroll={false}
                             aria-current={attemptId === attempt.id ? "true" : undefined}>
                             View report for attempt {attempt.attemptNumber}
                           </Link>

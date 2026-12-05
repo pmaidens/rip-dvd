@@ -8,14 +8,15 @@ export type IntakeRead<T> = {
 
 export function useDiscIntakeRead<T>(
   url: string,
-  polling?: { intervalMs: number; pinUrl?: (url: string, result: T) => string },
+  options?: { intervalMs?: number; pinUrl?: (url: string, result: T) => string; enabled?: boolean; binding?: string },
 ): IntakeRead<T> & { reload: (options?: { refreshHead: boolean }) => void } {
-  const { intervalMs, pinUrl } = polling ?? {};
+  const { intervalMs, pinUrl, enabled = true, binding } = options ?? {};
   const pinned = useRef<{ url: string; nextUrl: string } | null>(null);
   const [revision, setRevision] = useState({ count: 0, refreshHead: false });
   const [read, setRead] = useState<IntakeRead<T> & { url: string }>({ url, pending: true });
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let loading = false;
@@ -64,7 +65,7 @@ export function useDiscIntakeRead<T>(
       clearTimeout(timer);
       window.removeEventListener("pageshow", restore);
     };
-  }, [url, revision, intervalMs, pinUrl]);
+  }, [url, revision, intervalMs, pinUrl, enabled, binding]);
 
   return {
     ...(read.url === url ? read : { pending: true }),
