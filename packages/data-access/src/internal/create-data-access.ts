@@ -28,7 +28,7 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -119,6 +119,7 @@ import {
   mediaItemTmdbIdentities,
   mediaItems,
   mutationInvocations,
+  opticalDriveOrder,
   opticalDrives,
   originalDiscArchiveContentIds,
   originalDiscArchives,
@@ -273,6 +274,7 @@ import {
   DvdRecoveryStorageUnavailableError,
   InvalidStatusTransitionError,
   MutationKeyConflictError,
+  OpticalDriveOrderSaveError,
   RecordNotFoundError,
   StaleCatalogRevisionError,
   UnsupportedCatalogMappingSourceError,
@@ -405,6 +407,7 @@ import type {
   MediaItemId,
   MediaItemKind,
   OpticalDriveId,
+  OpticalDriveOrder,
   OriginalDiscArchiveId,
   RecordDvdDiscConfirmationInput,
   OriginalDiscArchive,
@@ -6246,6 +6249,25 @@ export function createDataAccessInternal(
     return row ?? { automaticallyArchiveInsertedDvds: false };
   }
 
+  function readOpticalDriveOrderState(reader: Pick<typeof database, "select">) {
+    const setting = reader.select().from(opticalDriveOrder).where(eq(opticalDriveOrder.id, 1)).get();
+    if (!setting) throw new DomainInvariantError("The Optical Drive order setting is missing.");
+    const registrations = reader.select(opticalDriveSelection).from(opticalDrives)
+      .orderBy(asc(opticalDrives.createdAt), asc(opticalDrives.id)).all();
+    const remaining = new Set<string>(registrations.map(({ id }) => id));
+    const driveIds = [...setting.driveIds.filter((id) => remaining.delete(id)), ...remaining];
+    return { setting, registrations, driveIds };
+  }
+
+  function opticalDriveMembershipToken(secret: string, revision: number, driveIds: readonly string[]): string {
+    return createHmac("sha256", secret).update(JSON.stringify([revision, [...driveIds].sort()])).digest("hex");
+  }
+
+  function readOpticalDriveOrder(reader: Pick<typeof database, "select">) {
+    const { setting: { revision, membershipSecret }, registrations, driveIds } = readOpticalDriveOrderState(reader);
+    return { revision, membershipToken: opticalDriveMembershipToken(membershipSecret, revision, driveIds), driveIds, registrations };
+  }
+
   function decodeMappingProposalOutcome<T>(stored: string): T {
     return JSON.parse(stored, (field, value: unknown) =>
       (field === "createdAt" || field === "updatedAt") &&
@@ -12068,6 +12090,50 @@ export function createDataAccessInternal(
       }
     },
     notifications: createNotificationAccess(database, now),
+    opticalDriveOrder: {
+      read: () => database.transaction(readOpticalDriveOrder),
+      save({ mutationKey, expectedRevision, membershipToken, driveIds }) {
+        const operation = "optical_drive_order.save";
+        const semanticInput = JSON.stringify({ expectedRevision, membershipToken, driveIds });
+        return database.transaction((transaction) => {
+          const previous = readMutationInvocation<OpticalDriveOrder>(
+            transaction, mutationKey, operation, semanticInput, (stored) => JSON.parse(stored) as OpticalDriveOrder,
+          );
+          if (previous !== undefined) return previous;
+
+          const { setting, driveIds: currentIds } = readOpticalDriveOrderState(transaction);
+          if (expectedRevision !== setting.revision) {
+            throw new OpticalDriveOrderSaveError("DRIVE_ORDER_REVISION_CHANGED", "The saved Optical Drive order changed. Reload the order to review it again.");
+          }
+          const reviewedIds = new Set(driveIds);
+          if (reviewedIds.size !== driveIds.length) {
+            throw new OpticalDriveOrderSaveError("INVALID_ARGUMENTS", "Each reviewed Optical Drive must appear once.");
+          }
+          const registeredIds = new Set(currentIds);
+          const missing = driveIds.some((id) => !registeredIds.has(id));
+          const expectedToken = Buffer.from(opticalDriveMembershipToken(setting.membershipSecret, expectedRevision, driveIds));
+          const submittedToken = Buffer.from(membershipToken);
+          const matchesReview = submittedToken.length === expectedToken.length &&
+            timingSafeEqual(submittedToken, expectedToken);
+          if (!matchesReview && missing) {
+            throw new OpticalDriveOrderSaveError("INVALID_ARGUMENTS", "The order contains an unknown Optical Drive.");
+          }
+          if (!matchesReview || missing) {
+            throw new OpticalDriveOrderSaveError("DRIVE_ORDER_MEMBERSHIP_CHANGED", "The drive IDs do not match the reviewed Optical Drives. Reload the order to review them again.");
+          }
+
+          const savedIds = [...driveIds, ...currentIds.filter((id) => !reviewedIds.has(id))];
+          const revision = setting.revision + 1;
+          transaction.update(opticalDriveOrder).set({ revision, driveIds: savedIds })
+            .where(eq(opticalDriveOrder.id, 1)).run();
+          return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, {
+            revision,
+            driveIds: savedIds,
+            membershipToken: opticalDriveMembershipToken(setting.membershipSecret, revision, savedIds),
+          }, now());
+        }, { behavior: "immediate" });
+      },
+    },
     archivingSettings: {
       read: () => readArchivingSettings(),
       set({ mutationKey, automaticallyArchiveInsertedDvds }) {
@@ -15456,6 +15522,7 @@ export function createDataAccessInternal(
     },
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
+        opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
         browserRenditions: { active: () => access.browserRenditions.active() },
         damagePreviews: { find: (id) => access.damagePreviews.find(id), list: (id) => access.damagePreviews.list(id) },
         dvdTitleDamageAssessments: {

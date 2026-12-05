@@ -28,6 +28,16 @@ export class MutationKeyConflictError extends DomainInvariantError {
   }
 }
 
+export class OpticalDriveOrderSaveError extends DomainInvariantError {
+  constructor(
+    readonly code: "INVALID_ARGUMENTS" | "DRIVE_ORDER_REVISION_CHANGED" | "DRIVE_ORDER_MEMBERSHIP_CHANGED",
+    message: string,
+  ) {
+    super(message);
+    this.name = "OpticalDriveOrderSaveError";
+  }
+}
+
 export class DvdRecoveryStorageUnavailableError
   extends DomainInvariantError {
   readonly blockingReasons: readonly { code: DvdRecoveryStorageReasonCode; message: string }[];

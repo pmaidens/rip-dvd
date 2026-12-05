@@ -57,6 +57,7 @@ import {
   DvdRecoveryEvidenceEncodingUnavailableError,
   InvalidStatusTransitionError,
   MutationKeyConflictError,
+  OpticalDriveOrderSaveError,
   RecordNotFoundError,
   StaleDvdDiscVerificationError,
   StaleDvdDiscConfirmationError,
@@ -177,6 +178,14 @@ const commandDefinitions = [
     usage: "rip-dvd disc-intake overview",
     inputs: { arguments: ["overview"], options: [] },
     example: "rip-dvd disc-intake overview",
+  },
+  {
+    name: "optical-drive-order",
+    description: "Read or save the shared order of all registered Optical Drives.",
+    usage: "rip-dvd optical-drive-order get | rip-dvd optical-drive-order set --key <key> (--json <object>|--stdin|--file <path>)",
+    inputs: { arguments: ["get|set"], options: ["--key", "--json", "--stdin", "--file"],
+      setBody: ["expectedRevision", "membershipToken", "driveIds"] },
+    example: "rip-dvd optical-drive-order set --key synthetic-order-change --file reviewed-order.json",
   },
   {
     name: "archiving-settings",
@@ -1729,6 +1738,34 @@ function runArchivingSettings(args: readonly string[], io: CommandIO) {
   }
 }
 
+function runOpticalDriveOrder(args: readonly string[], io: CommandIO) {
+  const [action, ...flags] = args;
+  try {
+    if (action === "get" && flags.length === 0) {
+      return withAccess(io.openAccess, (access) => createApplicationOperations(access).readOpticalDriveOrder());
+    }
+    if (action !== "set") {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected optical-drive-order get or set.", 2);
+    }
+    const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], "Invalid Optical Drive order options.");
+    const mutationKey = mutationKeyFromOptions(options);
+    const review = readStructuredObject(options, io) as Record<string, unknown> | undefined;
+    if (!review || "mutationKey" in review) {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Provide the reviewed order as JSON and supply the mutation key through --key.", 2);
+    }
+    return withAccess(io.openAccess, (access) => createApplicationOperations(access).setOpticalDriveOrder({ ...review, mutationKey }));
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof OpticalDriveOrderSaveError || error instanceof StructuredInputError) {
+      throw new CommandFailure(error.code, error.message, 2);
+    }
+    if (error instanceof MutationKeyConflictError) {
+      throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
+    }
+    throw new CommandFailure("DRIVE_ORDER_UNAVAILABLE", "The Optical Drive order is unavailable.", 1);
+  }
+}
+
 async function withAccessAsync<T>(
   openAccess: CommandIO["openAccess"],
   read: (access: DataAccess) => Promise<T>,
@@ -1974,7 +2011,7 @@ function parseNamedOptions(args: readonly string[], allowed: readonly string[], 
     if (!allowed.includes(name) || options.has(name)) {
       throw new CommandFailure("INVALID_ARGUMENTS", invalidMessage, 2);
     }
-    if (name === "--acknowledge") {
+    if (name === "--acknowledge" || name === "--stdin") {
       options.set(name, "true");
       index += 1;
       continue;
@@ -2332,6 +2369,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "archiving-settings") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : runArchivingSettings(rest, io));
+      return 0;
+    }
+    if (name === "optical-drive-order") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : runOpticalDriveOrder(rest, io));
       return 0;
     }
     if (name === "notifications") {

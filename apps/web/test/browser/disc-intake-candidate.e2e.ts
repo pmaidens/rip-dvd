@@ -38,7 +38,7 @@ const terminal = {
 function snapshot({ middle = archiving, enabled = true, connected = true }:
   { middle?: unknown; enabled?: boolean; connected?: boolean } = {}): DiscIntakeOverview {
   // Fixtures model responses over the wire, including opaque public IDs.
-  return { schemaVersion: 1, observedAt, drives: [
+  return { schemaVersion: 1, observedAt, driveOrderRevision: 0, drives: [
     { id: "synthetic-a", name: "Optical Drive (drive 1)", hardwareName: null,
       configuration: { enabled: false }, connection: { state: "disconnected", lastSeenAt: observedAt }, insertion: unknown },
     { id: "synthetic-b", name: "Optical Drive (drive 2)", hardwareName: "Synthetic DVD drive",

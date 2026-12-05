@@ -137,7 +137,16 @@ export function DiscIntakeCandidate() {
     };
     readLocation();
     window.addEventListener("popstate", readLocation);
-    watcher.current = watchDiscIntake({ onOverview: setOverview, onStatus: setObservationStatus });
+    watcher.current = watchDiscIntake({
+      onOverview: (snapshot) => {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && driveStrip.current?.contains(focused)) {
+          focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
+        }
+        setOverview(snapshot);
+      },
+      onStatus: setObservationStatus,
+    });
     return () => {
       watcher.current?.dispose();
       window.removeEventListener("popstate", readLocation);
@@ -150,6 +159,7 @@ export function DiscIntakeCandidate() {
     : drives.find((drive) => drive.id === selection?.remembered) ??
       drives.find((drive) => drive.configuration.enabled) ?? drives[0];
   const selectedId = selected?.id;
+  const selectedIndex = selected ? drives.indexOf(selected) : -1;
   const lastKnown = overview !== null && observationStatus !== "current";
   const multiple = drives.length > 1;
 
@@ -181,7 +191,7 @@ export function DiscIntakeCandidate() {
     } else if (chipBounds.right > railBounds.right - padding) {
       strip.scrollLeft += chipBounds.right - railBounds.right + padding;
     }
-  }, [selectedId]);
+  }, [selectedId, selectedIndex]);
 
   useEffect(() => {
     if (!overview || !selection || !focusToRestore.current) return;

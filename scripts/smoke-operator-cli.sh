@@ -99,6 +99,18 @@ disc_intake="$(invoke disc-intake overview)"
 printf '%s\n' "$disc_intake" | assert_json_fields 'schemaVersion=1' 'drives.length=1' \
   'drives.0.connection.state=connected' 'drives.0.insertion.state=unknown'
 
+drive_order="$(invoke optical-drive-order get)"
+printf '%s\n' "$drive_order" | assert_json_fields 'schemaVersion=1' 'revision=0' 'driveIds.length=1'
+drive_order_review="$(printf '%s\n' "$drive_order" | node -e '
+  const { revision, membershipToken, driveIds } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  process.stdout.write(JSON.stringify({ expectedRevision: revision, membershipToken, driveIds }));
+')"
+drive_order_saved="$(invoke optical-drive-order set --key synthetic-installed-drive-order --json "$drive_order_review")"
+printf '%s\n' "$drive_order_saved" | assert_json_fields 'schemaVersion=1' 'revision=1' 'driveIds.length=1'
+drive_order_replayed="$(invoke optical-drive-order set --key synthetic-installed-drive-order --json "$drive_order_review")"
+[ "$drive_order_saved" = "$drive_order_replayed" ]
+printf '%s\n' "$(invoke disc-intake overview)" | assert_json_fields 'driveOrderRevision=1' 'drives.length=1'
+
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \
   'schemaVersion=1' 'automaticallyArchiveInsertedDvds=false'

@@ -95,6 +95,34 @@ it("defaults upgraded databases to manual archiving and preserves historical Arc
   }
 });
 
+it("initializes the shared drive order from existing registrations on upgrade", () => {
+  const databasePath = createDatabasePath("rip-dvd-pre-optical-drive-order-");
+  createLegacySidecarDataAccess({ databasePath,
+    migrationsFolder: createMigrationsThrough("20261205044845_optical-drive-empty-observation"),
+  }).close();
+  const sqlite = new DatabaseSync(databasePath);
+  try {
+    const register = sqlite.prepare(`
+      INSERT INTO optical_drives (id, device_path, is_enabled, is_present, last_seen_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 5, ?, 5)
+    `);
+    register.run("synthetic-z", "/dev/synthetic-z", 1, 1, 1);
+    register.run("synthetic-b", "/dev/synthetic-b", 0, 1, 2);
+    register.run("synthetic-a", "/dev/synthetic-a", 0, 0, 2);
+  } finally {
+    sqlite.close();
+  }
+
+  const upgraded = createDataAccess({ databasePath });
+  try {
+    expect(upgraded.opticalDriveOrder.read()).toMatchObject({
+      revision: 0, driveIds: ["synthetic-z", "synthetic-a", "synthetic-b"], membershipToken: expect.any(String),
+    });
+  } finally {
+    upgraded.close();
+  }
+});
+
 function seedEncodeJob(
   databasePath: string,
   key: string,
