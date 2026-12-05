@@ -10010,10 +10010,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 26",
+          "select name from __drizzle_migrations order by id desc limit 27",
         )
         .all(),
       ).toEqual([
+        { name: "20261205181438_disc-identification" },
         { name: "20261205160916_disc-records" },
         { name: "20261205154553_disc-inspection-evidence" },
         { name: "20261205145819_archive-job-copy-extent" },
