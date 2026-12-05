@@ -16,6 +16,7 @@ trap cleanup EXIT HUP INT TERM
 
 cd "$repository_root"
 export COMPOSE_PROJECT_NAME="$project_name"
+export TMDB_API_KEY="" TMDB_API_TOKEN=""
 # Fixture writes must never inherit an operator's bind mounts or local overlays.
 export COMPOSE_FILE="$repository_root/compose.yaml"
 export RIP_DVD_MEDIA_LIBRARY_HOST_PATH=rip-dvd-media

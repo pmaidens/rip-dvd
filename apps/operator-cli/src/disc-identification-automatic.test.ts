@@ -374,7 +374,7 @@ it("prefers a runtime-compatible partial title over an exact title with a confli
     await runDiscIdentificationLookup(w.access, tmdb);
     expect(await w.show(id)).toMatchObject({ result: {
       identity: { subject: { id: 8 } }, provenance: { evidence: {
-        candidate: { titleMatch: "partial", runtimeFit: "corroborated" },
+        decisive: "runtime", candidate: { titleMatch: "partial", runtimeFit: "corroborated" },
       } },
     } });
   } finally { w.close(); }
@@ -392,6 +392,39 @@ it("applies comparable provider popularity before comparing recency with an unli
     await runDiscIdentificationLookup(w.access, tmdb);
     expect(await w.show(id)).toMatchObject({ result: {
       identity: { subject: { id: 7 } }, provenance: { evidence: { decisive: "recency" } },
+    } });
+  } finally { w.close(); }
+});
+
+it("compares supported Season markers before weaker year evidence within an exact title band", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("TERN_SIGNAL_S02_1992");
+    const tmdb = provider(async () => [
+      { id: 61, kind: "tv_show", title: "Tern Signal", year: 1993 },
+      { id: 62, kind: "tv_show", title: "Tern Signal", year: null },
+    ], async ({ id }) => ({ aliases: [], runtimeMinutes: null, seasonNumbers: id === 61 ? [2] : null }));
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { seasonNumber: 2, subject: { id: 61 } },
+      provenance: { evidence: { decisive: "markers", candidate: { yearFit: "contradictory" } } },
+    } });
+  } finally { w.close(); }
+});
+
+it("compares explicit disc markers on plausible candidate aliases", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY_VOL_2");
+    const tmdb = provider(async () => [
+      movie(73, "Paper Observatory: Vol. 1"), movie(74, "Paper Observatory: Vol. 2"),
+    ]);
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { title: "Paper Observatory: Vol. 2", subject: { id: 74 } },
+      provenance: { evidence: { decisive: "markers", observed: { discNumber: 2 }, candidate: {
+        titleMatch: "exact", markerAlias: "Paper Observatory: Vol. 2", discNumber: 2, markers: "corroborated",
+      } } },
     } });
   } finally { w.close(); }
 });

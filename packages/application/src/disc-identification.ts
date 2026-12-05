@@ -73,8 +73,16 @@ function automaticExplanation({ decisive, candidate }: DiscIdentificationMatchEv
   switch (decisive) {
     case "exact_title": return `Exact title match for “${candidate.matchedTitle}”.`;
     case "partial_title": return `Similar title to “${candidate.matchedTitle}”.`;
-    case "markers": return candidate.seasonNumber === null ? "Best fit for the disc’s markers."
-      : `The disc label matches Season ${candidate.seasonNumber}.`;
+    case "title_compatibility": return "This similar title fit the disc evidence better than the exact matches.";
+    case "markers": {
+      if (candidate.markers === "corroborated" && candidate.seasonNumber !== null) {
+        return `The disc label matches Season ${candidate.seasonNumber}.`;
+      }
+      if (candidate.markers === "corroborated" && candidate.discNumber !== null) {
+        return `The label and the title variant both indicate disc ${candidate.discNumber}.`;
+      }
+      return "Best fit for the disc’s markers.";
+    }
     case "year": return candidate.yearFit === "corroborated" ? `The year ${candidate.year} matches the label.`
       : "Best fit for the year on the label.";
     case "runtime": return candidate.runtimeFit === "corroborated" ? `The feature length fits the ${candidate.runtimeMinutes}-minute runtime.`

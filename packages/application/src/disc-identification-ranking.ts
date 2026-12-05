@@ -77,11 +77,19 @@ function titleEvidence(input: MatchInput, normalizedTitle: string) {
   return { normalizedTitle, sharedWords, wordSimilarity, spellingSimilarity: spelling, titleMatch };
 }
 
+function candidateAliases(candidate: MatchCandidate) {
+  return [candidate.title, ...candidate.aliases].flatMap((title) => {
+    const { query, seasonNumber, discNumber, discCount } = catalogDiscLabelHints(title, { legacySpecials: false });
+    const forms = new Set([normalize(title)]);
+    if (discNumber !== null || seasonNumber !== null) forms.add(normalize(query));
+    return [...forms].filter((form) => form && form.length <= 256)
+      .map((normalized) => ({ title, normalized, discNumber, discCount }));
+  });
+}
+
 export function titleMatchBand(input: MatchInput, candidate: MatchCandidate) {
   let band = 0;
-  for (const title of [candidate.title, ...candidate.aliases]) {
-    const normalized = normalize(title);
-    if (!normalized || normalized.length > 256) continue;
+  for (const { normalized } of candidateAliases(candidate)) {
     const evidence = titleEvidence(input, normalized);
     if (evidence.titleMatch === "exact") return 2;
     if (evidence.titleMatch === "partial") band = 1;
@@ -93,16 +101,18 @@ function compareFit<T>(observed: T | null, expected: T | null): Fit {
   return observed === null || expected === null ? "unknown" : observed === expected ? "corroborated" : "contradictory";
 }
 
+function combinedMarkerFit(...evidence: Fit[]): Fit {
+  if (evidence.includes("contradictory")) return "contradictory";
+  return evidence.includes("corroborated") ? "corroborated" : "unknown";
+}
+
 function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
-  const aliases = new Map<string, string>();
-  for (const title of [candidate.title, ...candidate.aliases]) {
-    const normalized = normalize(title);
-    if (normalized && normalized.length <= 256 && !aliases.has(normalized)) aliases.set(normalized, title);
-  }
-  const match = [...aliases.keys()].map((title) => titleEvidence(input, title))
+  const aliases = candidateAliases(candidate);
+  const matches = aliases.map((alias) => ({ ...alias, ...titleEvidence(input, alias.normalized) }))
     .filter((item) => item.titleMatch !== null)
     .sort((a, b) => Number(b.titleMatch === "exact") - Number(a.titleMatch === "exact") ||
-      Math.max(b.wordSimilarity, b.spellingSimilarity) - Math.max(a.wordSimilarity, a.spellingSimilarity))[0];
+      Math.max(b.wordSimilarity, b.spellingSimilarity) - Math.max(a.wordSimilarity, a.spellingSimilarity));
+  const match = matches[0];
   if (!match?.titleMatch) return null;
 
   const { observed } = input;
@@ -111,19 +121,26 @@ function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
   const providerSupportsSeason = observed.seasonNumber !== null &&
     candidate.providerSeasonNumbers?.includes(observed.seasonNumber) === true;
   const seasonNumber = providerSupportsSeason || candidate.catalogEvidence?.seasonId ? observed.seasonNumber : null;
-  const markers = seasonNumber !== null ? "corroborated" as const
+  const seasonFit = seasonNumber !== null ? "corroborated" as const
     : observed.seasonNumber !== null && candidate.providerSeasonNumbers !== null ? "contradictory" as const
     : "unknown" as const;
+  const discMarkers = matches.filter(({ discNumber }) => discNumber !== null).map((alias) => ({
+    alias,
+    fit: combinedMarkerFit(compareFit(observed.discNumber, alias.discNumber), compareFit(observed.discCount, alias.discCount)),
+  })).sort((a, b) => fits[b.fit] - fits[a.fit])[0];
+  const markers = combinedMarkerFit(seasonFit, discMarkers?.fit ?? "unknown");
   const yearFit = compareFit(observed.year, candidate.year);
   const runtimeFit = tv || candidate.runtimeMinutes === null || observed.featureRuntimeSeconds === null ? "unknown" as const
     : Math.abs(observed.featureRuntimeSeconds / 60 - candidate.runtimeMinutes) <= Math.max(10, candidate.runtimeMinutes * 0.15)
       ? "corroborated" as const : "contradictory" as const;
   const layoutFit = compareFit(observed.layout === "unknown" ? null : observed.layout, candidate.subject.kind);
   const evidence: Evidence["candidate"] = {
-    subject: candidate.subject, matchedTitle: aliases.get(match.normalizedTitle)!, normalizedAliases: [...aliases.keys()],
+    subject: candidate.subject, matchedTitle: match.title, normalizedAliases: [...new Set(aliases.map(({ normalized }) => normalized))],
     query: candidate.query, providerId: candidate.providerId, providerOrder: candidate.providerOrder,
     year: candidate.year, originalDate: candidate.originalDate,
-    runtimeMinutes: candidate.runtimeMinutes, seasonNumber, popularity: candidate.popularity, titleMatch: match.titleMatch,
+    runtimeMinutes: candidate.runtimeMinutes, seasonNumber, discNumber: discMarkers?.alias.discNumber ?? null,
+    discCount: discMarkers?.alias.discCount ?? null, markerAlias: discMarkers?.alias.title ?? null,
+    popularity: candidate.popularity, titleMatch: match.titleMatch,
     sharedWords: match.sharedWords, wordSimilarity: match.wordSimilarity, spellingSimilarity: match.spellingSimilarity,
     markers, yearFit, runtimeFit, layoutFit,
   };
@@ -164,15 +181,16 @@ export function rankDiscIdentification(input: MatchInput, candidates: MatchCandi
   // an exact-title shortcut, but the candidate can still lose or win on evidence.
   const exact = plausible.filter(({ evidence }) => evidence.titleMatch === "exact");
   const partial = plausible.filter(({ evidence }) => evidence.titleMatch === "partial");
-  const compatibleExact = exact.filter(fitsDisc);
-  const compatiblePartial = partial.filter(fitsDisc);
-  let leaders = compatibleExact.length ? compatibleExact : compatiblePartial.length ? compatiblePartial : exact.length ? exact : partial;
+  // Compatibility controls the priority of the title bands. Inside a band a
+  // weaker contradiction must not erase stronger evidence before comparison.
+  const preferPartial = exact.length > 0 && !exact.some(fitsDisc) && partial.some(fitsDisc);
+  let leaders = preferPartial || !exact.length ? partial : exact;
   if (!leaders.length) return { winner: null, reason: "no_plausible_match" as const };
   const titleBand = leaders[0]!.evidence.titleMatch;
   let decisive: Decisive = titleBand === "exact" ? "exact_title" : "partial_title";
-  const sameTitleBand = titleBand === "exact" ? exact : partial;
-  if (sameTitleBand.length > leaders.length) {
-    decisive = tieBreakers.find(([, key]) => sameTitleBand.some(({ evidence }) => evidence[key] === "contradictory"))?.[0] ?? decisive;
+  if (preferPartial) {
+    decisive = tieBreakers.find(([, key]) => exact.every(({ evidence }) => evidence[key] === "contradictory"))?.[0]
+      ?? "title_compatibility";
   }
 
   for (const [reason, key] of tieBreakers) {

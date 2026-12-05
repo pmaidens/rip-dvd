@@ -15,7 +15,7 @@ export type DiscIdentificationEvidenceFit = "corroborated" | "unknown" | "contra
 
 export interface DiscIdentificationMatchEvidence {
   policyVersion: "disc-identification-v1";
-  decisive: "exact_title" | "partial_title" | "markers" | "year" | "runtime" | "layout"
+  decisive: "exact_title" | "partial_title" | "title_compatibility" | "markers" | "year" | "runtime" | "layout"
     | "popularity" | "recency" | "provider_order";
   observedLabel: string;
   normalizedTitle: string;
@@ -41,6 +41,9 @@ export interface DiscIdentificationMatchEvidence {
     originalDate: string | null;
     runtimeMinutes: number | null;
     seasonNumber: number | null;
+    discNumber: number | null;
+    discCount: number | null;
+    markerAlias: string | null;
     popularity: number | null;
     titleMatch: "exact" | "partial";
     sharedWords: number;
