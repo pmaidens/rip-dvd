@@ -196,6 +196,10 @@ export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refr
   const controls = target?.controls;
   const pendingSourceRequest = usePendingRecoverySourceRequest(controls?.target.id);
   const sourceRequestPending = competingRequestPending || pendingSourceRequest;
+  const reviewedRecoveryId = review?.controls.target.id;
+  const reviewedSourceRequestPending = usePendingRecoverySourceRequest(reviewedRecoveryId);
+  const reviewBlockedBySource = reviewedSourceRequestPending ||
+    (reviewedRecoveryId !== undefined && reviewedRecoveryId === controls?.target.id && competingRequestPending);
   const archiveId = controls?.target.originalDiscArchiveId;
   const submission = archiveId ? submissions.get(archiveId) : undefined;
   const current = lastKnown ? null : target;
@@ -294,7 +298,7 @@ export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refr
   }
 
   function confirm(speed: Speed | null) {
-    if (!review || changed || lastKnown || sourceRequestPending) return;
+    if (!review || changed || lastKnown || reviewBlockedBySource) return;
     const { action, controls } = review;
     const expected = controls[action].expectedInputs;
     if (expected === null || action === "resume" && speed === null) return;
@@ -334,7 +338,7 @@ export function ArchiveRecoveryControls({ target, lastKnown, focusFallback, refr
       <Link href={target.href}>Open archive to recover source request</Link>}
     {[...submissions].map(([archiveId, item]) => <SubmissionStatus key={item.body} submission={item} current={current}
       onReplay={() => void send(item)} onDismiss={() => setSubmission(archiveId, null)} />)}
-    {review && <ReviewDialog review={review} stale={lastKnown} changed={changed || sourceRequestPending}
+    {review && <ReviewDialog review={review} stale={lastKnown} changed={changed || reviewBlockedBySource}
       detached={archiveId !== review.controls.target.originalDiscArchiveId} onClose={closeReview} onSubmit={confirm} />}
   </div>;
 }
