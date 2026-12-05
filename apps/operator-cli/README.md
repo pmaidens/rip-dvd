@@ -243,7 +243,9 @@ uses pages of 20 by default and accepts `--limit` up to 100. Pass the returned
 `nextCursor` or `previousCursor` as `--cursor` with the same inspection,
 collection and title. Omit the cursor to refresh the head or recover from
 `STALE_CURSOR`. Use the attempt ID from history to read its original report
-after a retry. Historical records can have unavailable scan or report evidence.
+after a retry. A history item includes its own recorded byte progress, or
+`progress: null` if no measurement is available. Historical records can also
+have unavailable scan or report evidence.
 
 ## Review a Re-archive Mapping Proposal
 

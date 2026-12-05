@@ -15,6 +15,16 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
     const started = beginSettledDiscInspectionForTest(access, input);
     const { id } = started.inspection;
     access.discInspections.record(started.claim, {
+      type: "metadata", volumeLabel: "Synthetic investigation", titleCount: 1, chapterCount: 1,
+      audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 2048,
+    });
+    access.discInspections.record(started.claim, {
+      type: "hash_progress", bytesHashed: 100, bytesPerSecond: null, etaSeconds: null,
+    });
+    access.discInspections.record(started.claim, {
+      type: "hash_progress", bytesHashed: 101, bytesPerSecond: null, etaSeconds: null,
+    });
+    access.discInspections.record(started.claim, {
       type: "fail", reasonCode: "metadata_read_failed", diagnostic: "Synthetic raw diagnostic",
     });
     started.restoreSystemTime();
@@ -26,7 +36,9 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
       fixture.run(["retry-disc-inspection", "--disc-inspection-id", id, "--key", key]);
 
     const original = await history();
-    expect(original).toMatchObject({ exitCode: 0, result: { items: [{ attemptNumber: 1, outcome: "failed" }] } });
+    expect(original).toMatchObject({ exitCode: 0, result: { items: [
+      { attemptNumber: 1, outcome: "failed", progress: { bytesHashed: 101, totalBytes: 2048 } },
+    ] } });
     const { items: [first] } = original.result as { items: { id: string }[] };
     const originalReport = await report(first!.id);
     expect(originalReport).toMatchObject({ exitCode: 0, result: {
@@ -34,12 +46,13 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
       text: expect.stringContaining("metadata_read_failed"),
     } });
     expect(originalReport.stdout).not.toContain("Synthetic raw diagnostic");
+    expect(originalReport.stdout).toContain("Read: 101 of 2048 bytes");
 
     expect(await retry("synthetic-retry-one")).toMatchObject({ exitCode: 0 });
     const next = access.discInspections.beginOrResume(input);
     const firstPage = await history(["--limit", "1"]);
     expect(firstPage).toMatchObject({ exitCode: 0, result: {
-      items: [{ attemptNumber: 2, outcome: "running" }], nextCursor: expect.any(String), previousCursor: null,
+      items: [{ attemptNumber: 2, outcome: "running", progress: null }], nextCursor: expect.any(String), previousCursor: null,
     } });
     const page = firstPage.result as { currentAttemptId: string; items: { id: string }[]; nextCursor: string; pageCursor: string };
     expect(page.currentAttemptId).toBe(page.items[0]!.id);
@@ -53,7 +66,8 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
     expect(third.inspection.attemptCount).toBe(3);
     const secondPage = await history(["--limit", "1", "--cursor", page.nextCursor]);
     expect(secondPage).toMatchObject({ exitCode: 0, result: {
-      items: [{ id: first!.id }], nextCursor: null, previousCursor: expect.any(String),
+      items: [{ id: first!.id, progress: { bytesHashed: 101, totalBytes: 2048 } }],
+      nextCursor: null, previousCursor: expect.any(String),
     } });
     const { previousCursor } = secondPage.result as { previousCursor: string };
     expect(await history(["--limit", "1", "--cursor", previousCursor])).toMatchObject({
@@ -131,6 +145,16 @@ it("pages each DVD evidence collection with inspection and title ownership", asy
     const { nextCursor } = chapters.result as { nextCursor: string };
     expect(await read("chapters", ["--title", "1", "--cursor", nextCursor])).toMatchObject({
       result: { items: Array.from({ length: 20 }, (_, index) => ({ number: 21 + index })) },
+    });
+    const singleChapter = await read("chapters", ["--title", "1", "--limit", "1"]);
+    const afterFirstChapter = (singleChapter.result as { nextCursor: string }).nextCursor;
+    const widerChapterPage = await read("chapters", ["--title", "1", "--cursor", afterFirstChapter]);
+    expect(widerChapterPage).toMatchObject({ result: {
+      items: Array.from({ length: 20 }, (_, index) => ({ number: index + 2 })), previousCursor: expect.any(String),
+    } });
+    const beforeChapterTwo = (widerChapterPage.result as { previousCursor: string }).previousCursor;
+    expect(await read("chapters", ["--title", "1", "--cursor", beforeChapterTwo])).toMatchObject({
+      result: { items: [{ number: 1 }], previousCursor: null, nextCursor: afterFirstChapter },
     });
     expect(await read("audio", ["--title", "1", "--limit", "1"])).toMatchObject({
       result: { items: [{ id: 128, languageCode: "en" }], nextCursor: expect.any(String) },

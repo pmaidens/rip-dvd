@@ -353,6 +353,7 @@ import type {
   DiscInspectionClaimToken,
   DiscInspectionEvent,
   DiscInspectionAttemptId,
+  DiscInspection,
   DiscInspectionId,
   DiscInspectionReasonCode,
   DiscSelection,
@@ -8124,6 +8125,17 @@ export function createDataAccessInternal(
       token: DiscInspectionClaimToken;
     }
   >();
+
+  function findCurrentInspectionProgress(inspection: DiscInspection) {
+    const progress = inspectionProgress.get(inspection.id);
+    return progress?.token === inspection.claimToken ? progress : undefined;
+  }
+
+  function snapshotInspectionAttemptProgress(inspection: DiscInspection) {
+    const bytesHashed = findCurrentInspectionProgress(inspection)?.latestBytes ?? inspection.bytesHashed;
+    return { bytesHashed, totalBytes: bytesHashed === null ? null : inspection.totalBytes };
+  }
+
   let expiredCancellationCursor:
     | { id: ArchiveJobId; updatedAt: Date }
     | undefined;
@@ -21343,6 +21355,7 @@ export function createDataAccessInternal(
                   outcome: "aborted",
                   phase: current.phase,
                   reasonCode: "media_changed",
+                  ...snapshotInspectionAttemptProgress(current),
                   startedAt: current.attemptStartedAt,
                   endedAt: timestamp,
                 })
@@ -21474,6 +21487,7 @@ export function createDataAccessInternal(
                     outcome: "interrupted",
                     phase: "settling",
                     reasonCode: "worker_interrupted",
+                    ...snapshotInspectionAttemptProgress(current),
                     startedAt: current.attemptStartedAt,
                     endedAt: timestamp,
                   })
@@ -21618,6 +21632,7 @@ export function createDataAccessInternal(
                   outcome: "interrupted",
                   phase: current.phase,
                   reasonCode: "worker_interrupted",
+                  ...snapshotInspectionAttemptProgress(current),
                   startedAt: current.attemptStartedAt,
                   endedAt: timestamp,
                 })
@@ -21963,6 +21978,7 @@ export function createDataAccessInternal(
                 phase: current.phase,
                 reasonCode,
                 diagnostic,
+                ...snapshotInspectionAttemptProgress(current),
                 startedAt: current.attemptStartedAt,
                 endedAt: timestamp,
               })
@@ -22140,6 +22156,7 @@ export function createDataAccessInternal(
             );
           }
 
+          const latestProgress = findCurrentInspectionProgress(current);
           if (event.type === "retry") {
             const failureCount = Math.min(
               current.consecutiveFailureCount + 1,
@@ -22147,10 +22164,6 @@ export function createDataAccessInternal(
             );
             recordAttempt("failed", event.reasonCode);
             const terminal = failureCount >= 5;
-            const cachedProgress = inspectionProgress.get(current.id);
-            const latestProgress = cachedProgress?.token === claim.claimToken
-              ? cachedProgress
-              : undefined;
             const updated = requireRow(
               transaction
                 .update(discInspections)
@@ -22250,10 +22263,6 @@ export function createDataAccessInternal(
 
           if (event.type === "fail") {
             recordAttempt("failed", event.reasonCode);
-            const cachedProgress = inspectionProgress.get(current.id);
-            const latestProgress = cachedProgress?.token === claim.claimToken
-              ? cachedProgress
-              : undefined;
             const updated = requireRow(
               transaction
                 .update(discInspections)
@@ -22296,10 +22305,6 @@ export function createDataAccessInternal(
           recordAttempt("aborted", event.reasonCode);
           updateOpticalDriveEmptyObservation(transaction, current.opticalDriveId,
             event.reasonCode === "no_medium" ? timestamp : null);
-          const cachedProgress = inspectionProgress.get(current.id);
-          const latestProgress = cachedProgress?.token === claim.claimToken
-            ? cachedProgress
-            : undefined;
           const updated = requireRow(
             transaction
               .update(discInspections)
@@ -22414,6 +22419,7 @@ export function createDataAccessInternal(
           updateOpticalDriveEmptyObservation(transaction, input.opticalDriveId,
             reasonCode === "no_medium" ? timestamp : null);
           if (!current) return null;
+          const attemptProgress = snapshotInspectionAttemptProgress(current);
           inspectionProgress.delete(current.id);
           if (
             reasonCode === "no_medium" &&
@@ -22486,6 +22492,7 @@ export function createDataAccessInternal(
               outcome: "aborted",
               phase: current.phase,
               reasonCode,
+              ...attemptProgress,
               startedAt: current.attemptStartedAt,
               endedAt: timestamp,
             })

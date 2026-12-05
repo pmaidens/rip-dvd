@@ -107,6 +107,10 @@ function findInspection(access: ConsistentReadAccess, id: DiscInspectionId) {
   return inspection;
 }
 
+function attemptProgress({ bytesHashed, totalBytes }: Pick<DiscInspectionAttempt, "bytesHashed" | "totalBytes">) {
+  return bytesHashed === null ? null : { bytesHashed, totalBytes };
+}
+
 function visibleAttempt(attempt: DiscInspectionAttempt) {
   return {
     id: attempt.id,
@@ -114,6 +118,7 @@ function visibleAttempt(attempt: DiscInspectionAttempt) {
     outcome: attempt.outcome,
     phase: attempt.phase,
     reasonCode: attempt.reasonCode,
+    progress: attemptProgress(attempt),
     startedAt: attempt.startedAt.toISOString(),
     endedAt: attempt.endedAt.toISOString(),
     hasReport: attempt.reasonCode !== null,
@@ -130,6 +135,7 @@ function currentAttempt(access: ConsistentReadAccess, inspection: DiscInspection
     outcome: inspection.status,
     phase: inspection.phase,
     reasonCode: null,
+    progress: attemptProgress(inspection),
     startedAt: inspection.attemptStartedAt.toISOString(),
     endedAt: inspection.completedAt?.toISOString() ?? null,
     hasReport: false,
@@ -281,8 +287,8 @@ function evidencePage(
     }
     throw error;
   }
-  const offset = cursor?.position ?? 0;
-  if (cursor && (!evidence || cursor.binding !== evidence.binding || offset >= evidence.count)) {
+  if (cursor && (!evidence || cursor.binding !== evidence.binding ||
+    cursor.position === 0 || cursor.position >= evidence.count)) {
     throw new DiscInspectionEvidenceError("STALE_CURSOR");
   }
   const scope = { schemaVersion: 1, inspectionId: inspection.id, collection: query.collection, title: query.title } as const;
@@ -291,12 +297,15 @@ function evidencePage(
     items: [], previousCursor: null, nextCursor: null,
   };
 
-  const end = Math.min(evidence.count, offset + query.limit);
+  const position = cursor?.position ?? 0;
+  const previous = cursor?.direction === "previous";
+  const offset = previous ? Math.max(0, position - query.limit) : position;
+  const end = previous ? position : Math.min(evidence.count, position + query.limit);
   const { binding } = evidence;
   return {
     ...scope, availability: "available", binding, reason: null, items: evidence.page(offset, end),
     previousCursor: offset > 0
-      ? encodeCursor(query, { binding, position: Math.max(0, offset - query.limit), direction: "previous" }) : null,
+      ? encodeCursor(query, { binding, position: offset, direction: "previous" }) : null,
     nextCursor: end < evidence.count
       ? encodeCursor(query, { binding, position: end, direction: "next" }) : null,
   };
@@ -349,6 +358,9 @@ export function readDiscInspectionReport(access: Pick<DataAccess, "readConsisten
         `Started: ${attempt.startedAt}`,
         `Ended: ${attempt.endedAt}`,
         `Reason: ${attempt.reasonCode}`,
+        ...(attempt.progress ? [
+          `Read: ${attempt.progress.bytesHashed}${attempt.progress.totalBytes === null ? "" : ` of ${attempt.progress.totalBytes}`} bytes`,
+        ] : []),
         "", explanation,
       ].join("\n"),
     };

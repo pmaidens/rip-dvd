@@ -386,6 +386,8 @@ export interface DiscInspectionAttempt {
   phase: DiscInspectionPhase;
   reasonCode: DiscInspectionReasonCode | null;
   diagnostic: string | null;
+  bytesHashed: number | null;
+  totalBytes: number | null;
   startedAt: Date;
   endedAt: Date;
 }

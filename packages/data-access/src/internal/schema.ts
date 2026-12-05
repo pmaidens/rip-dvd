@@ -416,6 +416,8 @@ export const discInspectionAttempts = sqliteTable(
     phase: text("phase", { enum: DISC_INSPECTION_PHASES }).notNull(),
     reasonCode: text("reason_code", { enum: DISC_INSPECTION_REASON_CODES }),
     diagnostic: text("diagnostic"),
+    bytesHashed: integer("bytes_hashed"),
+    totalBytes: integer("total_bytes"),
     startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
     endedAt: integer("ended_at", { mode: "timestamp_ms" }).notNull(),
   },

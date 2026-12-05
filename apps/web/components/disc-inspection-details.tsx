@@ -335,6 +335,10 @@ export function DiscInspectionDetails({ id }: { id: string }) {
                         </div>
                         <p className={styles.outcome}>{words(attempt.outcome)}
                           {" · "}{words(attempt.phase)}</p>
+                        {attempt.progress && <p>
+                          Read {attempt.progress.bytesHashed.toLocaleString()}
+                          {attempt.progress.totalBytes !== null && ` of ${attempt.progress.totalBytes.toLocaleString()}`} bytes
+                        </p>}
                         <time dateTime={attempt.startedAt}>{new Date(attempt.startedAt).toLocaleString()}</time>
                         {attempt.hasReport ? (
                           <Link href={inspectionHref(id, { driveId, attemptId: attempt.id, triggeringAttemptId })} scroll={false}

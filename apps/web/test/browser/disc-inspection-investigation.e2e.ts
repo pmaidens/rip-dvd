@@ -202,6 +202,13 @@ test("loads technical evidence on demand and recovers a failed or stale section 
       await setTimeout(delay);
       access.discInspections.recordSettlingObservation(started.claim!, { mediaGeneration, mediaCapacityBytes: 2048 });
     }
+    access.discInspections.record(started.claim!, {
+      type: "metadata", volumeLabel: "Synthetic technical evidence", titleCount: 1, chapterCount: 25,
+      audioStreamCount: 1, subtitleStreamCount: 1, totalBytes: 2048,
+    });
+    access.discInspections.record(started.claim!, {
+      type: "hash_progress", bytesHashed: 1024, bytesPerSecond: null, etaSeconds: null,
+    });
     const fingerprint = `dvdmeta-sha256:${"a".repeat(64)}`;
     const disc = access.catalog.registerDetectedDisc({
       opticalDriveId: drive.id, discKind: "dvd", fingerprint, volumeLabel: "Synthetic technical evidence",
@@ -248,6 +255,8 @@ test("loads technical evidence on demand and recovers a failed or stale section 
     await expect(page.getByText("No technical evidence was retained for this collection.")).toBeVisible();
     await expect(titles).toBeFocused();
     access.discInspections.record(started.claim!, { type: "complete", detectedDiscId: disc.id });
+    await expect(page.getByText("completed", { exact: true })).toBeVisible();
+    await expect(page.getByText("Read 1,024 of 2,048 bytes")).toBeVisible();
     await page.getByRole("button", { name: "Check for evidence" }).press("Enter");
     await expect(page.getByText("Title 1", { exact: true })).toBeVisible();
     await expect(titles).toBeFocused();

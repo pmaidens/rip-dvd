@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "a4376225-ac32-4672-b568-dbd45765e644",
+  "id": "ccea2418-53fa-47a2-977b-47b29344aac4",
   "prevIds": [
     "f1450b20-618a-4ec0-872b-30df5bed4dbb"
   ],
@@ -1823,6 +1823,26 @@
       "default": null,
       "generated": null,
       "name": "diagnostic",
+      "entityType": "columns",
+      "table": "disc_inspection_attempts"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "bytes_hashed",
+      "entityType": "columns",
+      "table": "disc_inspection_attempts"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "total_bytes",
       "entityType": "columns",
       "table": "disc_inspection_attempts"
     },
