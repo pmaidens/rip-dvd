@@ -21,10 +21,18 @@ it("saves a reviewed order and appends drives registered by another connection a
       schemaVersion: 1, revision: 0, membershipToken: expect.any(String), driveIds: [first.id, second.id],
     } });
     const { revision, membershipToken } = initial.result as { revision: number; membershipToken: string };
-    vi.setSystemTime(new Date("2026-01-03T00:00:00Z"));
-    const added = registry.catalog.upsertOpticalDrive({ devicePath: "/dev/synthetic-added", isPresent: true });
-    const alsoAdded = registry.catalog.upsertOpticalDrive({ devicePath: "/dev/synthetic-also-added", isPresent: false });
-    const appended = [added.id, alsoAdded.id].sort();
+    // One discovery transaction shares a timestamp, which may precede existing registrations.
+    vi.setSystemTime(new Date("2025-12-31T00:00:00Z"));
+    const discovered = registry.catalog.reconcileOpticalDrives(
+      ["a", "b", "c", "d", "e"].map((label) => ({
+        devicePath: `/dev/synthetic-discovered-${label}`, displayName: `Discovered drive ${label}`, isConfiguredDevice: false,
+      })),
+    );
+    const appended = discovered.filter(({ id }) => id !== first.id && id !== second.id).map(({ id }) => id).sort();
+    expect(appended).toHaveLength(5);
+    expect(await fixture.run(["optical-drive-order", "get"])).toMatchObject({ result: {
+      revision: 0, driveIds: [first.id, second.id, ...appended],
+    } });
     const args = ["optical-drive-order", "set", "--key", "synthetic-reorder", "--json", JSON.stringify({
       expectedRevision: revision, membershipToken, driveIds: [second.id, first.id],
     })];
@@ -50,6 +58,17 @@ it("saves a reviewed order and appends drives registered by another connection a
     const afterClockChange = registry.catalog.upsertOpticalDrive({ devicePath: "/dev/synthetic-clock-change", isPresent: true });
     expect(await fixture.run(["optical-drive-order", "get"])).toMatchObject({ result: {
       revision: 1, driveIds: [second.id, first.id, ...appended, disconnected.id, afterClockChange.id],
+    } });
+    const knownIds = [second.id, first.id, ...appended, disconnected.id, afterClockChange.id];
+    const laterBatch = registry.catalog.reconcileOpticalDrives(
+      ["f", "g", "h", "i", "j"].map((label) => ({
+        devicePath: `/dev/synthetic-discovered-${label}`, displayName: `Discovered drive ${label}`, isConfiguredDevice: false,
+      })),
+    );
+    const newestIds = laterBatch.filter(({ id }) => !knownIds.includes(id)).map(({ id }) => id).sort();
+    expect(newestIds).toHaveLength(5);
+    expect(await fixture.run(["optical-drive-order", "get"])).toMatchObject({ result: {
+      revision: 1, driveIds: [...knownIds, ...newestIds],
     } });
   } finally {
     vi.useRealTimers();

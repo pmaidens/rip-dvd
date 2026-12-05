@@ -3821,7 +3821,7 @@ h3 {
 .optical-drive-order-list li { padding: 0.75rem 0.25rem; border-bottom: 1px solid #45635c; }
 .optical-drive-order-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem 1rem; overflow-wrap: anywhere; }
 .optical-drive-order-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.optical-drive-order button { min-block-size: 44px; }
+.optical-drive-order button { min-block-size: 44px; scroll-margin-block: 12rem 1rem; }
 .optical-drive-order button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
 .notification-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-block: 1rem; }
 .notification-controls button:disabled { opacity: 0.5; cursor: not-allowed; }

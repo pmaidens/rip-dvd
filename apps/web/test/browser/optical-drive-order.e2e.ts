@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { OpticalDriveOrderReview } from "@rip-dvd/application";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 test.use({ hasTouch: true });
 
@@ -19,6 +19,13 @@ const readOrder = (page: Page): Promise<OpticalDriveOrderReview> => page.evaluat
   if (!response.ok) throw new Error("Browser fixture drive order unavailable");
   return response.json();
 }, orderUrl);
+
+async function expectControlExposed(control: Locator) {
+  await expect.poll(() => control.evaluate((button) => {
+    const bounds = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+  })).toBe(true);
+}
 
 test("saves with keyboard or touch and preserves another live client's selection in the new order", async ({ page, browser, baseURL }, info) => {
   const mobile = info.project.name === "narrow-mobile";
@@ -53,7 +60,7 @@ test("saves with keyboard or touch and preserves another live client's selection
       await page.setViewportSize({ width: 1440, height: 520 });
       await page.keyboard.press("Enter");
       await expect(up).toBeFocused();
-      await expect(up).toBeInViewport();
+      await expectControlExposed(up);
     }
     await expect(rows.first()).toContainText(selected.name);
     await expect(up).toBeDisabled();
@@ -67,7 +74,7 @@ test("saves with keyboard or touch and preserves another live client's selection
       await expect(save).toBeDisabled();
       await page.keyboard.press("Space");
       await expect(down).toBeFocused();
-      await expect(down).toBeInViewport();
+      await expectControlExposed(down);
       await up.press("Enter");
       await up.press("Enter");
       await save.press("Enter");

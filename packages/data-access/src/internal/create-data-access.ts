@@ -15794,6 +15794,7 @@ export function createDataAccessInternal(
             .where(eq(opticalDrives.isPresent, true))
             .run();
 
+          const newRegistrations: (typeof opticalDrives.$inferInsert)[] = [];
           for (const decision of plan.drives) {
             const { drive } = decision;
             if (decision.existingId !== undefined) {
@@ -15816,7 +15817,7 @@ export function createDataAccessInternal(
                 .where(eq(opticalDrives.id, decision.existingId))
                 .run();
             } else {
-              transaction.insert(opticalDrives).values({
+              newRegistrations.push({
                 id: newId<OpticalDriveId>(),
                 devicePath: drive.devicePath,
                 displayName: drive.displayName,
@@ -15829,8 +15830,14 @@ export function createDataAccessInternal(
                 lastSeenAt: timestamp,
                 createdAt: timestamp,
                 updatedAt: timestamp,
-              }).run();
+              });
             }
+          }
+
+          // Each discovery batch shares one registration timestamp. The settings
+          // trigger appends in insert order, so insert the batch by stable ID.
+          for (const registration of newRegistrations.sort((left, right) => left.id.localeCompare(right.id))) {
+            transaction.insert(opticalDrives).values(registration).run();
           }
 
           transaction.update(opticalDrives)
