@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { createCleanReadArchiveIntegrityEvidence, type DataAccess, type DiscRecordId } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
@@ -131,6 +132,13 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
     });
     const archiveId = archived.originalDiscArchiveId!;
+    // Older persisted archives can retain the Disc Record on the inspection alone.
+    const sqlite = new DatabaseSync(fixture.databasePath);
+    try {
+      sqlite.prepare("UPDATE detected_discs SET disc_record_id = NULL WHERE id = ?").run(first.disc.id);
+    } finally {
+      sqlite.close();
+    }
     const archiveTitle = { kind: "dvd_title", titleNumber: 1 } as const;
     const priorSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: arrival, sourceIdentity: archiveTitle });
     access.catalog.correctDiscSelection(priorSelection.id, {
@@ -228,6 +236,73 @@ it("pages a large Season in Episode number order and keeps the exact count", asy
     expect(await run("--season-id", season.id, "--season-number", "1")).toMatchObject({
       exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } },
     });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("projects reviewed proposals and keeps metadata confidence when a draft's sources change", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { inspection: earlier } = inspectSyntheticDvd(access, { driveName: "proposal-earlier" });
+    const { inspection: later } = inspectSyntheticDvd(access, { driveName: "proposal-later", titleCount: 2 });
+    const earlierId = earlier.discRecordId!;
+    const id = later.discRecordId!;
+    const title = "Synthetic Signal";
+    const tmdbId = 251;
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
+    const season = access.catalog.createMediaItem({ kind: "season", parentId: show.id, title: "Season 1", seasonNumber: 1 });
+    const episode = access.catalog.createMediaItem({
+      kind: "episode", parentId: season.id, title: "The Signal", episodeNumber: 1,
+    });
+    identifyShow(access, earlierId, title, tmdbId);
+    identifyShow(access, id, title, tmdbId);
+    const observed = access.discCatalog.read(id);
+    const [feature, menu] = observed.layout!.titles;
+    const { rosterRevision } = access.discCatalog.readRoster(season.id);
+    const selectedSeason = { seasonId: season.id, expectedRosterRevision: rosterRevision };
+    const candidate = {
+      discRecordId: id, expected: observed.expected, kind: "tv_show", intent: "save_draft", season: selectedSeason,
+      edits: [{
+        action: "map", role: "episode", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+        target: { episodeId: episode.id },
+      }, { action: "dismiss", layoutTitleId: menu!.layoutTitleId, reason: "DVD menu" }],
+    } as const;
+    const proposalRef = access.discCatalog.recordProposal(candidate);
+    const run = (...flags: string[]) => fixture.run(["disc-catalog", "show", id, ...flags], null);
+    expect(await run("--collection", "dispositions")).toMatchObject({ exitCode: 0, result: {
+      draftRevision: null, proposal: { proposalRef }, unresolvedCandidateCount: 2,
+      page: { items: [
+        { titleNumber: 1, state: "proposed", proposedDispositions: [{ action: "map", target: { episodeId: episode.id } }] },
+        { titleNumber: 2, state: "proposed", proposedDispositions: [{ action: "dismiss", reason: "DVD menu" }] },
+      ] },
+    } });
+    expect(await run()).toMatchObject({ exitCode: 0, result: { page: { items: [{
+      id: episode.id, coverage: { status: "proposed", currentDisc: { completed: [], draft: null, proposed: [{ action: "map" }] } },
+    }] } } });
+    access.discCatalog.save({ ...candidate, proposalRef, mutationKey: "synthetic-save-proposal", edits: [] });
+
+    const older = access.discCatalog.read(earlierId);
+    access.discCatalog.save({
+      discRecordId: earlierId, mutationKey: "synthetic-other-disc-complete", kind: "tv_show", intent: "complete",
+      expected: older.expected, season: selectedSeason,
+      edits: [{
+        action: "map", role: "episode", target: { episodeId: episode.id },
+        source: { kind: "whole_title", layoutTitleId: older.layout!.titles[0]!.layoutTitleId },
+      }],
+    });
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      proposal: null,
+      page: { items: [{
+        id: episode.id, metadata: { confidence: "locally_approved", ambiguity: [] },
+        coverage: {
+          status: "conflicting", otherDiscCount: 1, conflicts: [{ code: "ALTERNATE_SOURCES_CHANGED" }],
+          currentDisc: { proposed: [], draft: [{ evidence: { kind: "proposal", proposalRef } }] },
+        },
+      }] },
+    } });
   } finally {
     access.close();
     fixture.dispose();

@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { union } from "drizzle-orm/sqlite-core";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
+import type { DiscCatalogExpected, DiscCatalogKind, TmdbRosterSnapshot } from "../disc-catalog.js";
 import type { DiscRecordId, MediaItemId } from "../types.js";
+import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import {
-  detectedDiscs, discCatalogDispositions, discCatalogs, legacyCatalogAssociation, mediaItems, originalDiscArchives,
-  tmdbRosterSnapshots,
+  discCatalogDispositions, discCatalogProposals, discCatalogs, episodeRosterMetadata, mediaItems, tmdbRosterSnapshots,
 } from "./schema.js";
 
 type Reader = Pick<ReturnType<typeof drizzle>, "select">;
@@ -20,16 +20,7 @@ export function createSeasonWorkspaceReads(reader: Reader) {
         "id" in selector ? eq(mediaItems.id, selector.id) : eq(mediaItems.seasonNumber, selector.number),
       )).orderBy(asc(mediaItems.id)).all();
     },
-    readSavedArchives(discRecordIds: readonly DiscRecordId[]) {
-      const detectedDiscArchives = reader.select({ id: originalDiscArchives.id, discRecordId: detectedDiscs.discRecordId })
-        .from(detectedDiscs)
-        .innerJoin(originalDiscArchives, eq(originalDiscArchives.detectedDiscId, detectedDiscs.id))
-        .where(inArray(detectedDiscs.discRecordId, [...discRecordIds]));
-      const migratedArchives = reader.select({ id: legacyCatalogAssociation.archiveId, discRecordId: legacyCatalogAssociation.discRecordId })
-        .from(legacyCatalogAssociation)
-        .where(inArray(legacyCatalogAssociation.discRecordId, [...discRecordIds]));
-      return union(detectedDiscArchives, migratedArchives).orderBy(asc(sql`id`)).all();
-    },
+    readSavedArchives: (discRecordIds: readonly DiscRecordId[]) => readDiscCatalogArchiveLinks(reader, discRecordIds),
     readCoverageSummary(discRecordId: DiscRecordId, seasonId: MediaItemId) {
       const coverage = reader.select({
         episodeId: mediaItems.id,
@@ -54,8 +45,44 @@ export function createSeasonWorkspaceReads(reader: Reader) {
       }
       return { revision: revision.digest("hex"), coveredByOtherDiscs };
     },
-    readRosterSnapshots(refs: readonly string[]) {
-      return reader.select().from(tmdbRosterSnapshots).where(inArray(tmdbRosterSnapshots.id, [...refs])).all();
+    findReviewedProposal(input: {
+      discRecordId: DiscRecordId;
+      expected: DiscCatalogExpected;
+      kind: DiscCatalogKind;
+      season: { id: MediaItemId; rosterRevision: string } | { number: number } | null;
+    }) {
+      const { discRecordId, expected, kind, season } = input;
+      if (kind === "tv_show" && !season) return null;
+      const changes = discCatalogProposals.input;
+      const seasonFilter = season && ("id" in season
+        ? sql`json_extract(${changes}, '$.season.seasonId') = ${season.id}
+          and json_extract(${changes}, '$.season.expectedRosterRevision') = ${season.rosterRevision}`
+        : sql`json_extract(${changes}, '$.season.seasonNumber') = ${season.number}`);
+      return reader.select().from(discCatalogProposals).where(and(
+        sql`json_extract(${changes}, '$.discRecordId') = ${discRecordId}`,
+        sql`json_extract(${changes}, '$.kind') = ${kind}`,
+        sql`json_extract(${changes}, '$.expected.identificationRevision') = ${expected.identificationRevision}`,
+        sql`json_extract(${changes}, '$.expected.layoutRevision') is ${expected.layoutRevision}`,
+        sql`json_extract(${changes}, '$.expected.draftRevision') is ${expected.draftRevision}`,
+        seasonFilter ?? undefined,
+      )).orderBy(desc(sql`rowid`)).limit(1).get() ?? null;
+    },
+    readEpisodeProviderEvidence(episodeIds: readonly MediaItemId[]) {
+      const value = tmdbRosterSnapshots.value;
+      const entry = sql`provider_entry.value`.mapWith((data) => JSON.parse(String(data)) as TmdbRosterSnapshot["entries"][number]);
+      return reader.select({
+        episodeId: episodeRosterMetadata.episodeId,
+        entry,
+        tvShowTmdbId: sql<number>`json_extract(${value}, '$.tvShowTmdbId')`,
+        seasonNumber: sql<number>`json_extract(${value}, '$.seasonNumber')`,
+        locale: sql<string>`json_extract(${value}, '$.locale')`,
+        fetchedAt: sql<string>`json_extract(${value}, '$.fetchedAt')`,
+        expiresAt: sql<string>`json_extract(${value}, '$.expiresAt')`,
+      }).from(episodeRosterMetadata)
+        .innerJoin(tmdbRosterSnapshots, eq(tmdbRosterSnapshots.id, episodeRosterMetadata.snapshotRef))
+        .innerJoin(sql`json_each(${value}, '$.entries') provider_entry`,
+          sql`json_extract(provider_entry.value, '$.tmdbEpisodeId') = ${episodeRosterMetadata.tmdbEpisodeId}`)
+        .where(inArray(episodeRosterMetadata.episodeId, [...episodeIds])).all();
     },
   };
 }

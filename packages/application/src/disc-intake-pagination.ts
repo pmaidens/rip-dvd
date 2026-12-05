@@ -48,8 +48,11 @@ export function readCursor(query: CursorQuery, invalid: "STALE_CURSOR" | "INVALI
     if (query.cursor.length > 2048) throw new Error();
     const input: unknown = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
     if (!Array.isArray(input) || input.length !== 7) throw new Error();
-    const [, , , , binding, position, direction] = input;
-    if (typeof binding !== "string" || typeof position !== "number" || !Number.isSafeInteger(position) || position < 0 ||
+    const [version, id, collection, title, binding, position, direction] = input;
+    if (version !== 1 || typeof id !== "string" || !validId(id) ||
+      typeof collection !== "string" || !validId(collection) || (title !== null && !positiveInteger(title)) ||
+      typeof binding !== "string" || !validId(binding) ||
+      typeof position !== "number" || !Number.isSafeInteger(position) || position < 0 ||
       (direction !== "next" && direction !== "previous")) throw new Error();
     cursor = { binding, position, direction };
   } catch {

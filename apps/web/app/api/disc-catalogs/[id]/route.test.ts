@@ -25,6 +25,8 @@ it("returns identical CLI and HTTP workspace data and validation errors", async 
     const malformedCursor = get(id, "cursor=bad");
     expect(malformedCursor.status).toBe(400);
     expect(await malformedCursor.json()).toEqual((await run(id, "--cursor", "bad")).result);
+    const malformedTarget = Buffer.from(JSON.stringify([null, null, null, null, "binding", 1, "next"])).toString("base64url");
+    expect(get(id, `cursor=${malformedTarget}`).status).toBe(400);
     expect(get(id, "limit=1&limit=2").status).toBe(400);
     expect(get(id, "unknown=value").status).toBe(400);
 
