@@ -95,6 +95,10 @@ help_output="$(invoke)"
 printf '%s\n' "$help_output" | assert_json_fields \
   'schemaVersion=1' 'usage=rip-dvd <command>'
 
+disc_intake="$(invoke disc-intake overview)"
+printf '%s\n' "$disc_intake" | assert_json_fields 'schemaVersion=1' 'drives.length=1' \
+  'drives.0.connection.state=connected' 'drives.0.insertion.state=unknown'
+
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \
   'schemaVersion=1' 'automaticallyArchiveInsertedDvds=false'

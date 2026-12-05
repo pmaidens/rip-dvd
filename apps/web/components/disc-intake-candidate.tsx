@@ -1,0 +1,287 @@
+"use client";
+
+import type { DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
+import Link from "next/link";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+
+import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
+import { formatDuration } from "../lib/display-value";
+import { ArchiveJobTimingDisplay } from "./archive-job-timing";
+import styles from "./disc-intake-candidate.module.css";
+
+const selectionKey = "rip-dvd.disc-intake.drive";
+const focusKey = "discIntakeFocus";
+
+function rememberedDrive() {
+  try { return sessionStorage.getItem(selectionKey); }
+  catch { return null; }
+}
+
+function rememberDrive(id: string) {
+  try { sessionStorage.setItem(selectionKey, id); }
+  catch { /* URL selection also works when browser storage is unavailable. */ }
+}
+
+function driveStatus(drive: DiscIntakeDrive): { label: string; tone: "neutral" | "active" | "saved" | "fault" } {
+  const { insertion } = drive;
+  if (!drive.configuration.enabled) return { label: "Disabled", tone: "neutral" };
+  if (drive.connection.state === "disconnected") return { label: "Drive disconnected", tone: "fault" };
+  if (insertion.state === "empty") return { label: "No disc inserted", tone: "neutral" };
+  if (insertion.state === "unknown") return { label: "Insertion not yet observed", tone: "neutral" };
+
+  const { inspection, archiveJob, archiveRequest, originalDiscArchive } = insertion;
+  if (inspection.retryRequested) return { label: "Retry inspection requested", tone: "active" };
+  if (inspection.status === "failed") return { label: "Disc Inspection failed", tone: "fault" };
+  if (inspection.status === "running") {
+    const label = inspection.phase === "settling" ? "Settling disc" :
+      inspection.phase === "retry_wait" ? "Inspection retry waiting" : "Inspecting disc";
+    return { label, tone: "active" };
+  }
+  if (archiveRequest?.status === "cancellation_requested") return { label: "Cancelling archive", tone: "active" };
+  if (archiveJob?.status === "running") {
+    const label = archiveJob.phase === "preparing" ? "Preparing archive" :
+      archiveJob.phase === "verifying" ? "Validating archive" :
+      archiveJob.phase === "finalizing" ? "Saving archive" : "Archiving";
+    return { label, tone: "active" };
+  }
+  if (archiveRequest?.status === "needs_attention") return { label: "Archive needs attention", tone: "fault" };
+  if (originalDiscArchive) return { label: "Archive saved", tone: insertion.archiveRecovery ? "neutral" : "saved" };
+  if (archiveRequest?.status === "pending") return { label: "Archive requested", tone: "active" };
+  if (archiveRequest?.status === "running") return { label: "Archive Request running", tone: "active" };
+  if (archiveRequest?.status === "cancelled") return { label: "Archive cancelled", tone: "neutral" };
+  if (insertion.archiveRequestUnavailable) return { label: "Archive Request unavailable", tone: "neutral" };
+  return { label: "Disc inspected", tone: "neutral" };
+}
+
+function DiscFace({ drive }: { drive: DiscIntakeDrive }) {
+  const { insertion } = drive;
+  const progress = insertion.state === "inserted" ? insertion.archiveJob?.progress?.percent : undefined;
+  return (
+    <span className={styles.disc} aria-hidden="true" data-tone={driveStatus(drive).tone}
+      data-inserted={insertion.state === "inserted"}
+      style={{ "--progress": `${progress ?? 0}%` } as CSSProperties}>
+      <span className={styles.discSurface}>
+        {insertion.state === "inserted" && insertion.label && <span className={styles.discTitle}>{insertion.label}</span>}
+        <span className={styles.discHub} />
+      </span>
+    </span>
+  );
+}
+
+function DriveObservation({ drive, lastKnown }: { drive: DiscIntakeDrive; lastKnown: boolean }) {
+  const { insertion } = drive;
+  const status = driveStatus(drive);
+  const job = insertion.state === "inserted" ? insertion.archiveJob : null;
+  const rate = insertion.state === "inserted" ? insertion.inspection.rateBytesPerSecond : null;
+  const eta = insertion.state === "inserted" ? job?.progress?.etaSeconds ?? insertion.inspection.etaSeconds : null;
+  return (
+    <div className={styles.observation}>
+      <p className={styles.primaryStatus} data-tone={status.tone} role="status">
+        <span className={styles.dot} aria-hidden="true" />
+        {lastKnown && <span className="visually-hidden">Last known. </span>}
+        {status.label}
+        {job?.progress && <span className={styles.percent}>{job.progress.percent}% of copy processed</span>}
+      </p>
+      {insertion.state === "inserted" && <h3>{insertion.label ?? "Unlabeled disc"}</h3>}
+      <dl className={styles.driveFacts}>
+        <div><dt>Configuration</dt><dd>{drive.configuration.enabled ? "Enabled" : "Disabled"}</dd></div>
+        <div><dt>Connection</dt><dd>{drive.connection.state === "connected" ? "Connected" : "Disconnected"}</dd></div>
+        <div><dt>Insertion</dt><dd>{insertion.state === "inserted" ? "Disc inserted" : insertion.state === "empty" ? "Empty" : "Unknown"}</dd></div>
+      </dl>
+      {(job || (!lastKnown && (rate !== null || eta !== null))) && (
+        <div className={styles.measurements}>
+          {job && <ArchiveJobTimingDisplay key={`${job.id}:${job.timing.observedAt}`} timing={job.timing} provisional={lastKnown} />}
+          {!lastKnown && rate !== null && <p>Read rate {new Intl.NumberFormat().format(rate)} B/s</p>}
+          {!lastKnown && eta !== null && <p>Estimated time remaining {formatDuration(eta)}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function DiscIntakeCandidate() {
+  const [overview, setOverview] = useState<DiscIntakeOverview | null>(null);
+  const [observationStatus, setObservationStatus] = useState<ObservationStatus>("connecting");
+  const [selection, setSelection] = useState<{ explicit: string | null; remembered: string | null } | null>(null);
+  const watcher = useRef<ReturnType<typeof watchDiscIntake> | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const driveStrip = useRef<HTMLDivElement>(null);
+  const focusToRestore = useRef<string | null>(null);
+  const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const readLocation = () => {
+      setSelection({ explicit: new URLSearchParams(window.location.search).get("drive"), remembered: rememberedDrive() });
+      focusToRestore.current = window.history.state?.[focusKey] ?? null;
+    };
+    readLocation();
+    window.addEventListener("popstate", readLocation);
+    watcher.current = watchDiscIntake({ onOverview: setOverview, onStatus: setObservationStatus });
+    return () => {
+      watcher.current?.dispose();
+      window.removeEventListener("popstate", readLocation);
+    };
+  }, []);
+
+  const drives = overview?.drives ?? [];
+  const selected = selection?.explicit !== null && selection?.explicit !== undefined
+    ? drives.find((drive) => drive.id === selection.explicit)
+    : drives.find((drive) => drive.id === selection?.remembered) ??
+      drives.find((drive) => drive.configuration.enabled) ?? drives[0];
+  const selectedId = selected?.id;
+  const lastKnown = overview !== null && observationStatus !== "current";
+  const multiple = drives.length > 1;
+
+  function selectDrive(id: string) {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("drive") !== id) {
+      url.searchParams.set("drive", id);
+      window.history.replaceState(window.history.state, "", url);
+    }
+    rememberDrive(id);
+    setSelection({ explicit: id, remembered: id });
+  }
+
+  useEffect(() => {
+    if (selection === null || !selectedId) return;
+    if (selection.explicit === null) selectDrive(selectedId);
+    else rememberDrive(selectedId);
+  }, [selection, selectedId]);
+
+  useEffect(() => {
+    const strip = driveStrip.current;
+    const chip = selectedId && document.getElementById(`intake-drive-${selectedId}`);
+    if (!strip || !chip) return;
+    const railBounds = strip.getBoundingClientRect();
+    const chipBounds = chip.getBoundingClientRect();
+    const padding = 5;
+    if (chipBounds.left < railBounds.left + padding) {
+      strip.scrollLeft += chipBounds.left - railBounds.left - padding;
+    } else if (chipBounds.right > railBounds.right - padding) {
+      strip.scrollLeft += chipBounds.right - railBounds.right + padding;
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!overview || !selection || !focusToRestore.current) return;
+    const key = focusToRestore.current;
+    focusToRestore.current = null;
+    const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
+      .find((element) => element.dataset.intakeFocus === key);
+    if (!document.activeElement || document.activeElement === document.body) control?.focus({ preventScroll: true });
+  }, [overview, selection]);
+
+  function adjacent(id: string, shift: number) {
+    const index = drives.findIndex((drive) => drive.id === id);
+    return drives[(index + shift + drives.length) % drives.length]!;
+  }
+
+  function handleArrow(event: KeyboardEvent<HTMLElement>) {
+    if (!multiple || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const focusedChip = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-drive-id]");
+    const from = focusedChip?.dataset.driveId ?? selectedId;
+    if (!from) return;
+    event.preventDefault();
+    const target = adjacent(from, event.key === "ArrowLeft" ? -1 : 1);
+    selectDrive(target.id);
+    if (focusedChip) document.getElementById(`intake-drive-${target.id}`)?.focus();
+  }
+
+  function startSwipe(event: PointerEvent<HTMLDivElement>) {
+    if (!multiple || event.pointerType !== "touch" || !event.isPrimary) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    touchStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  }
+
+  function finishSwipe(event: PointerEvent<HTMLDivElement>) {
+    const start = touchStart.current;
+    if (start?.id !== event.pointerId) return;
+    touchStart.current = null;
+    const horizontal = event.clientX - start.x;
+    const vertical = event.clientY - start.y;
+    if (multiple && selectedId && Math.abs(horizontal) >= 45 && Math.abs(horizontal) > Math.abs(vertical) * 1.5) {
+      selectDrive(adjacent(selectedId, horizontal < 0 ? 1 : -1).id);
+    }
+  }
+
+  const previous = multiple && selected ? adjacent(selected.id, -1) : null;
+  const next = multiple && selected ? adjacent(selected.id, 1) : null;
+  const unavailableTarget = overview && selection?.explicit != null && !selected;
+
+  return (
+    <main ref={main} className={styles.intake} onFocus={(event) => {
+      const key = (event.target as HTMLElement).dataset.intakeFocus;
+      if (!key) return;
+      window.history.replaceState({ ...window.history.state, [focusKey]: key }, "");
+    }}>
+      <header className={styles.header}>
+        <div>
+          <h1>Disc intake candidate</h1>
+          <Link href="/discs">Open Disc intake actions</Link>
+        </div>
+        <div className={styles.tools}>
+          <p id="disc-intake-observation-status" role="status" aria-atomic="true">
+            {lastKnown && <strong>Last known. </strong>}
+            {observationStatus === "current" ? "Current observations" : observationStatus === "unavailable"
+              ? "Connection unavailable" : "Waiting for observations"}
+          </p>
+          <button type="button" data-intake-focus="refresh" onClick={() => watcher.current?.refresh()}>
+            {observationStatus === "unavailable" ? "Retry connection" : "Refresh"}
+          </button>
+        </div>
+      </header>
+
+      {drives.length > 0 && (
+        <div ref={driveStrip} className={styles.driveStrip} role="group" aria-label="Choose an Optical Drive"
+          aria-describedby="disc-intake-observation-status" onKeyDown={handleArrow}>
+          {drives.map((drive) => {
+            const status = driveStatus(drive);
+            return (
+              <button id={`intake-drive-${drive.id}`} data-drive-id={drive.id} data-intake-focus={`drive-${drive.id}`}
+                className={styles.driveChip} key={drive.id} type="button" onClick={() => selectDrive(drive.id)}
+                aria-pressed={selectedId === drive.id} data-tone={status.tone}>
+                <span className={styles.dot} aria-hidden="true" />
+                <span><strong>{drive.name}</strong><span className={styles.chipStatus}>{status.label}</span></span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {unavailableTarget ? (
+        <p className={styles.message} role="status">
+          {lastKnown ? "The selected Optical Drive has no retained observation." : "The selected Optical Drive is unavailable."}
+          {drives.length > 0 && " Choose a registered drive above."}
+        </p>
+      ) : overview && drives.length === 0 ? <p className={styles.message}>No Optical Drives registered.</p> : null}
+
+      {selected && (
+        <section className={styles.carousel} aria-roledescription="carousel" aria-label="Optical Drives"
+          data-last-known={lastKnown} tabIndex={0} data-intake-focus="carousel" onKeyDown={handleArrow}>
+          <div className={styles.selectedDrive}>
+            <h2>{selected.name}</h2>
+            {selected.hardwareName && <p>{selected.hardwareName}</p>}
+          </div>
+          <div className={styles.scene}>
+            {previous && <button type="button" className={styles.arrow} data-intake-focus="previous"
+              aria-label="Previous Optical Drive" onClick={() => selectDrive(previous.id)}>‹</button>}
+            {previous && previous.id !== next?.id && (
+              <button type="button" className={styles.neighbor} data-intake-focus="left-neighbor"
+                aria-label={`Show ${previous.name}`} onClick={() => selectDrive(previous.id)}><DiscFace drive={previous} /></button>
+            )}
+            <div className={styles.swipeArea} onPointerDown={startSwipe} onPointerUp={finishSwipe}
+              onPointerCancel={() => { touchStart.current = null; }}>
+              <DiscFace drive={selected} />
+            </div>
+            {next && <button type="button" className={styles.neighbor} data-intake-focus="right-neighbor"
+              aria-label={`Show ${next.name}`} onClick={() => selectDrive(next.id)}><DiscFace drive={next} /></button>}
+            {next && <button type="button" className={styles.arrow} data-intake-focus="next"
+              aria-label="Next Optical Drive" onClick={() => selectDrive(next.id)}>›</button>}
+          </div>
+          <DriveObservation drive={selected} lastKnown={lastKnown} />
+        </section>
+      )}
+    </main>
+  );
+}

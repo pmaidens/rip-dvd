@@ -15454,6 +15454,10 @@ export function createDataAccessInternal(
         catalog: {
           listOpticalDrives: (options) =>
             access.catalog.listOpticalDrives(options),
+          listOpticalDriveEmptyObservations: () =>
+            access.catalog.listOpticalDriveEmptyObservations(),
+          findOriginalDiscArchiveIdForDetectedDisc: (id) =>
+            access.catalog.findOriginalDiscArchiveIdForDetectedDisc(id),
           listDetectedDiscs: (statuses, options) =>
             access.catalog.listDetectedDiscs(statuses, options),
           listOriginalDiscArchives: (options) =>
@@ -15735,6 +15739,13 @@ export function createDataAccessInternal(
             }
           }
 
+          transaction.update(opticalDrives)
+            .set({ emptyObservedAt: null })
+            .where(and(
+              isNotNull(opticalDrives.emptyObservedAt),
+              or(eq(opticalDrives.isPresent, false), eq(opticalDrives.isEnabled, false)),
+            )).run();
+
           return transaction
             .select(opticalDriveSelection)
             .from(opticalDrives)
@@ -15770,6 +15781,7 @@ export function createDataAccessInternal(
                   ? { configurationDefaultResolved: true }
                   : {}),
                 isPresent: input.isPresent,
+                ...(!input.isPresent || input.isEnabled === false ? { emptyObservedAt: null } : {}),
                 lastSeenAt: timestamp,
                 updatedAt: timestamp,
               })
@@ -15862,6 +15874,20 @@ export function createDataAccessInternal(
           .where(condition)
           .orderBy(asc(opticalDrives.devicePath))
           .all();
+      },
+
+      listOpticalDriveEmptyObservations() {
+        const rows = database.select({ id: opticalDrives.id, observedAt: opticalDrives.emptyObservedAt })
+          .from(opticalDrives).where(isNotNull(opticalDrives.emptyObservedAt)).all();
+        return new Map(rows.flatMap(({ id, observedAt }) => observedAt === null ? [] : [[id, observedAt]]));
+      },
+
+      findOriginalDiscArchiveIdForDetectedDisc(id) {
+        const disc = database.select({ fingerprint: detectedDiscs.fingerprint, discKind: detectedDiscs.discKind })
+          .from(detectedDiscs).where(and(eq(detectedDiscs.id, id), eq(detectedDiscs.status, "archived"))).get();
+        if (disc === undefined) return null;
+        const archive = findOriginalArchiveByFingerprintOrContentIdAlias(disc.fingerprint);
+        return archive?.discKind === disc.discKind ? archive.id : null;
       },
 
       registerDetectedDisc(input) {
@@ -21060,6 +21086,10 @@ export function createDataAccessInternal(
               "Disc Inspection requires an enabled, present Optical Drive",
             );
           }
+          if (drive.emptyObservedAt !== null) {
+            transaction.update(opticalDrives).set({ emptyObservedAt: null })
+              .where(eq(opticalDrives.id, drive.id)).run();
+          }
           let current = transaction
             .select()
             .from(discInspections)
@@ -22050,6 +22080,14 @@ export function createDataAccessInternal(
           }
 
           recordAttempt("aborted", event.reasonCode);
+          if (event.reasonCode === "no_medium") {
+            transaction.update(opticalDrives).set({ emptyObservedAt: timestamp })
+              .where(and(
+                eq(opticalDrives.id, current.opticalDriveId),
+                eq(opticalDrives.isPresent, true),
+                eq(opticalDrives.isEnabled, true),
+              )).run();
+          }
           const cachedProgress = inspectionProgress.get(current.id);
           const latestProgress = cachedProgress?.token === claim.claimToken
             ? cachedProgress
@@ -22161,17 +22199,25 @@ export function createDataAccessInternal(
               ),
             )
             .get();
-          if (!current) {
-            return null;
-          }
           if (
             input.mediaGeneration !== undefined &&
-            input.mediaGeneration === current.mediaGeneration
+            input.mediaGeneration === current?.mediaGeneration
           ) {
-            return current;
+            return current ?? null;
           }
-          inspectionProgress.delete(current.id);
           const reasonCode = input.reasonCode ?? "no_medium";
+          const empty = reasonCode === "no_medium";
+          transaction.update(opticalDrives).set({ emptyObservedAt: empty ? timestamp : null })
+            .where(and(
+              eq(opticalDrives.id, input.opticalDriveId),
+              empty ? and(
+                isNull(opticalDrives.emptyObservedAt),
+                eq(opticalDrives.isPresent, true),
+                eq(opticalDrives.isEnabled, true),
+              ) : isNotNull(opticalDrives.emptyObservedAt),
+            )).run();
+          if (!current) return null;
+          inspectionProgress.delete(current.id);
           if (
             reasonCode === "no_medium" &&
             input.discardUnprovenInspectionId === current.id &&

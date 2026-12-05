@@ -172,6 +172,13 @@ const commandDefinitions = [
     },
   },
   {
+    name: "disc-intake",
+    description: "Observe all registered Optical Drives and current Disc intake work.",
+    usage: "rip-dvd disc-intake overview",
+    inputs: { arguments: ["overview"], options: [] },
+    example: "rip-dvd disc-intake overview",
+  },
+  {
     name: "archiving-settings",
     description: "Read or explicitly set whether the Archive Worker automatically requests inserted DVDs.",
     usage: "rip-dvd archiving-settings get | rip-dvd archiving-settings set --key <key> --enabled <true|false>",
@@ -2308,6 +2315,18 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
         throw new CommandFailure("INVALID_ARGUMENTS", "generate-key takes no arguments.", 2);
       }
       emit(io.stdout, { mutationKey: generateMutationKey() });
+      return 0;
+    }
+    if (name === "disc-intake") {
+      if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
+        emit(io.stdout, help(name));
+        return 0;
+      }
+      if (rest.length !== 1 || rest[0] !== "overview") {
+        throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-intake overview.", 2);
+      }
+      emit(io.stdout, withAccess(io.openAccess, (access) =>
+        createApplicationOperations(access).readDiscIntakeOverview()));
       return 0;
     }
     if (name === "archiving-settings") {

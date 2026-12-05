@@ -2192,6 +2192,8 @@ export interface CatalogAccess {
     limit?: number;
     historicalLimit?: number;
   }): OpticalDrive[];
+  listOpticalDriveEmptyObservations(): ReadonlyMap<OpticalDriveId, Date>;
+  findOriginalDiscArchiveIdForDetectedDisc(id: DetectedDiscId): OriginalDiscArchiveId | null;
   registerDetectedDisc(input: {
     opticalDriveId: OpticalDriveId;
     discKind: DiscKind;
@@ -3031,6 +3033,8 @@ export interface RecordDvdDiscConfirmationInput {
 export type SnapshotCatalogAccess = Pick<
   CatalogAccess,
   | "listOpticalDrives"
+  | "listOpticalDriveEmptyObservations"
+  | "findOriginalDiscArchiveIdForDetectedDisc"
   | "listDetectedDiscs"
   | "listOriginalDiscArchives"
   | "findDvdArchiveEvidenceHeader"
