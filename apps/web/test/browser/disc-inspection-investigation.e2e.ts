@@ -124,6 +124,12 @@ test("keeps an open report through retry, reload and navigation, and restores in
 
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
     await expect(page.getByRole("heading", { name: drive.displayName! })).toBeFocused();
+
+    if (reviewDirectory && info.project.name === "narrow-mobile") {
+      const video = page.video();
+      await page.close();
+      await video?.saveAs(resolve(reviewDirectory, "inspection-report-phone.webm"));
+    }
   } finally {
     access.close();
   }
@@ -225,17 +231,23 @@ test("loads technical evidence on demand and recovers a failed or stale section 
     expect(titleReads).toBe(0);
     await page.getByText("Technical evidence", { exact: true }).click();
     await expect(page.getByText("This section is temporarily unavailable.", { exact: false })).toBeVisible();
-    await page.getByRole("button", { name: "Try again" }).click();
+    await page.getByRole("button", { name: "Try again" }).press("Enter");
+    const titles = page.getByRole("group", { name: "Titles", exact: true });
     await expect(page.getByText("No technical evidence was retained for this collection.")).toBeVisible();
+    await expect(titles).toBeFocused();
     access.discInspections.record(started.claim!, { type: "complete", detectedDiscId: disc.id });
-    await page.getByRole("button", { name: "Check for evidence" }).click();
+    await page.getByRole("button", { name: "Check for evidence" }).press("Enter");
+    await expect(page.getByText("Title 1", { exact: true })).toBeVisible();
+    await expect(titles).toBeFocused();
     await page.getByText("Title 1", { exact: true }).click();
     await page.getByText("Chapters", { exact: true }).click();
     await expect(page.getByText("Chapter 20", { exact: true })).toBeVisible();
     const chapters = page.getByRole("group", { name: "Page chapters" });
     await chapters.getByRole("button", { name: "Next page" }).click();
     await expect(page.getByText("This page no longer matches the recorded evidence.", { exact: false })).toBeVisible();
-    await page.getByRole("button", { name: "First page" }).click();
+    await page.getByRole("button", { name: "First page" }).press("Enter");
+    await expect(page.getByText("Chapter 20", { exact: true })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Chapters", exact: true })).toBeFocused();
     await chapters.getByRole("button", { name: "Next page" }).click();
     await expect(page.getByText("Chapter 21", { exact: true })).toBeVisible();
     await page.getByText("Audio streams", { exact: true }).click();
@@ -259,7 +271,7 @@ test("distinguishes missing records and attempts with no retained report", async
     const drive = access.catalog.upsertOpticalDrive({
       devicePath: `/dev/synthetic-browser-unrecorded-${info.project.name}`, isEnabled: true, isPresent: true,
     });
-    const { inspection } = access.discInspections.beginOrResume({
+    const { inspection, claim } = access.discInspections.beginOrResume({
       opticalDriveId: drive.id, mediaGeneration: "synthetic-unrecorded", mediaCapacityBytes: 2048,
     });
     const id = inspection.id;
@@ -272,6 +284,10 @@ test("distinguishes missing records and attempts with no retained report", async
     await expect(page.getByText("No investigation report was recorded for this attempt.")).toBeVisible();
     await page.getByText("Technical evidence", { exact: true }).click();
     await expect(page.getByText("No technical evidence was retained for this collection.")).toBeVisible();
+    access.discInspections.record(claim!, { type: "fail", reasonCode: "drive_not_ready" });
+    await page.getByRole("button", { name: "Check for report" }).press("Enter");
+    await expect(page.getByLabel("Selectable report text")).toContainText("drive_not_ready");
+    await expect(page.getByRole("group", { name: "Attempt report evidence", exact: true })).toBeFocused();
   } finally {
     access.close();
   }

@@ -68,6 +68,7 @@ function HistoryPage<C extends HistoryCollection>({ id, collection, title, child
   children: (page: DiscInspectionHistoryPage<C>) => ReactNode;
 }) {
   const [cursor, setCursor] = useState<string>();
+  const region = useRef<HTMLDivElement>(null);
   const read = useDiscInspectionRead<DiscInspectionHistoryPage<C>>(
     historyUrl(id, collection, title, cursor),
     collection === "attempts" ? { intervalMs: 3000, pinUrl: pinAttemptPage } : undefined,
@@ -79,21 +80,31 @@ function HistoryPage<C extends HistoryCollection>({ id, collection, title, child
     else setCursor(undefined);
   }
 
+  function recheck() {
+    region.current?.focus({ preventScroll: true });
+    read.reload();
+  }
+
+  function recoverFirstPage() {
+    region.current?.focus({ preventScroll: true });
+    firstPage();
+  }
+
   return (
-    <div className={styles.collection}>
+    <div className={styles.collection} ref={region} role="group" tabIndex={-1} aria-label={labels[collection]}>
       <ReadStatus read={read} missing="The requested record or title is unavailable."
-        stale="This page no longer matches the recorded evidence." retry={() => read.reload()} startOver={firstPage} />
-      {collection === "attempts" && page && (
+        stale="This page no longer matches the recorded evidence." retry={recheck} startOver={recoverFirstPage} />
+      {collection === "attempts" && (
         <div className={styles.controls}>
           <button type="button" onClick={firstPage}>Refresh history</button>
-          {page.headAttemptId !== page.currentAttemptId &&
+          {page && page.headAttemptId !== page.currentAttemptId &&
             <p role="status">A newer attempt is available. Refresh history to see it.</p>}
         </div>
       )}
       {page?.reason && (
         <div className={styles.controls}>
           <p role="status">{page.reason}</p>
-          <button type="button" onClick={() => read.reload()}>Check for evidence</button>
+          <button type="button" onClick={recheck}>Check for evidence</button>
         </div>
       )}
       {page?.availability === "available" && (page.items.length > 0 ? children(page) :
@@ -125,9 +136,13 @@ function EvidenceDisclosure({ label, children }: { label: string; children: Reac
 }
 
 function TitleEvidence({ id, title }: { id: string; title: DiscInspectionHistoryItem<"titles"> }) {
+  const titleFacts = [
+    title.durationSeconds === null ? null : formatDuration(title.durationSeconds),
+    title.chapterCount === null ? null : `${title.chapterCount} chapters`,
+  ].filter(Boolean);
   return (
     <EvidenceDisclosure label={`Title ${title.number}`}>
-      <p>{formatDuration(title.durationSeconds)} · {title.chapterCount} chapters</p>
+      {titleFacts.length > 0 && <p>{titleFacts.join(" · ")}</p>}
       {(["chapters", "audio", "subtitles"] as const).map((collection) => (
         <EvidenceDisclosure key={collection} label={labels[collection]}>
           <HistoryPage id={id} collection={collection} title={title.number}>
@@ -179,6 +194,7 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
   const read = useDiscInspectionRead<DiscInspectionReport>(`/api/disc-intake/report?${params}`);
   const [copyStatus, setCopyStatus] = useState("");
   const reportText = useRef<HTMLPreElement>(null);
+  const region = useRef<HTMLDivElement>(null);
   const report = read.value;
   const text = report?.text;
 
@@ -199,10 +215,15 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
     }
   }
 
+  function recheck() {
+    region.current?.focus({ preventScroll: true });
+    read.reload();
+  }
+
   return (
-    <>
+    <div className={styles.collection} ref={region} role="group" tabIndex={-1} aria-label="Attempt report evidence">
       <Link href={closeHref} scroll={false}>Close report</Link>
-      <ReadStatus read={read} missing="This attempt is unavailable for the Disc Inspection." retry={() => read.reload()} />
+      <ReadStatus read={read} missing="This attempt is unavailable for the Disc Inspection." retry={recheck} />
       {report && (
         <>
           <p>
@@ -212,7 +233,7 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
           {report.reason && (
             <div className={styles.controls}>
               <p role="status">{report.reason}</p>
-              <button type="button" onClick={() => read.reload()}>Check for report</button>
+              <button type="button" onClick={recheck}>Check for report</button>
             </div>
           )}
           {text && (
@@ -226,7 +247,7 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
           )}
         </>
       )}
-    </>
+    </div>
   );
 }
 

@@ -1,4 +1,7 @@
-import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
+import {
+  describeCurrentDiscInspectionAttempt,
+  describeDiscInspectionCollectionAvailability,
+} from "./disc-inspection-evidence.js";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import {
   activeEncodeWorkIdentities,
@@ -538,9 +541,6 @@ function summarizeDiscInspection(
     manualRetryRequestedAt, retryAt, startedAt, completedAt, bytesHashed, totalBytes, reasonCode,
   } = inspection;
   const [drive] = access.catalog.listOpticalDrives({ ids: [opticalDriveId] });
-  const scanFormat = access.discInspections.readScanFormat(id);
-  const titleEvidence = scanFormat === null ? "unavailable" : "available";
-  const streamEvidence = scanFormat === "title-map" ? "available" : "unavailable";
   return {
     id, opticalDriveId, detectedDiscId, status, phase, isCurrent, volumeLabel,
     titleCount, chapterCount, audioStreamCount, subtitleStreamCount,
@@ -553,13 +553,7 @@ function summarizeDiscInspection(
     bytesHashed, totalBytes, reasonCode,
     ...describeCurrentDiscInspectionAttempt(access, inspection),
     availableActions: inspectionActions(inspection),
-    collectionAvailability: {
-      attempts: "available" as const,
-      titles: titleEvidence,
-      chapters: titleEvidence,
-      audio: streamEvidence,
-      subtitles: streamEvidence,
-    },
+    collectionAvailability: describeDiscInspectionCollectionAvailability(access, id),
   };
 }
 

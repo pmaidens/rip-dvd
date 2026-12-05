@@ -168,11 +168,18 @@ it("pages each DVD evidence collection with inspection and title ownership", asy
         WHERE id = (SELECT detected_disc_id FROM disc_inspections WHERE id = ?)
       `).run(JSON.stringify({
         legacySchemaVersion: 2,
-        titles: [{ number: 1, seconds: 90, chapters: 2, audio_streams: 2, subtitles: 1 }],
+        titles: [{ number: 1, seconds: 90, chapters: 2, audio_streams: 2, subtitles: 1 }, { number: 5 }],
       }), replacement);
       expect(await summary(replacement)).toMatchObject({ result: { item: { collectionAvailability: {
         titles: "available", chapters: "available", audio: "unavailable", subtitles: "unavailable",
       } } } });
+      expect(await read("titles", [], replacement)).toMatchObject({ result: { items: [
+        { number: 1, durationSeconds: 90, chapterCount: 2 },
+        { number: 5, durationSeconds: null, chapterCount: null },
+      ] } });
+      expect(await read("chapters", ["--title", "5"], replacement)).toMatchObject({
+        exitCode: 0, result: { availability: "unavailable", items: [] },
+      });
       expect(await read("audio", ["--title", "1"], replacement)).toMatchObject({
         exitCode: 0, result: { availability: "unavailable", items: [] },
       });

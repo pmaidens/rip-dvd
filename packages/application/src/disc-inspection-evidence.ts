@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  decodeArchivedDvdTitles,
-  decodeDvdTitleMap,
+  decodeRecordedDvdTitles,
   discInspectionAttemptId,
   type ConsistentReadAccess,
   type DataAccess,
@@ -142,9 +141,23 @@ export function describeCurrentDiscInspectionAttempt(access: ConsistentReadAcces
   return { currentAttemptId: attempt.id, hasCurrentReport: attempt.hasReport };
 }
 
+export function describeDiscInspectionCollectionAvailability(access: ConsistentReadAccess, id: DiscInspectionId) {
+  const format = access.discInspections.readScanFormat(id);
+  const current = format === "title-map";
+  const legacy = format === "legacy-counts" ? decodeRecordedDvdTitles(access.discInspections.readScan(id)) : null;
+  const availability = (recorded: boolean) => recorded ? "available" as const : "unavailable" as const;
+  return {
+    attempts: "available" as const,
+    titles: availability(current || legacy !== null),
+    chapters: availability(current || (legacy?.some(({ chapters }) => chapters !== null) ?? false)),
+    audio: availability(current),
+    subtitles: availability(current),
+  };
+}
+
 interface HistoryItems {
   attempts: ReturnType<typeof currentAttempt>;
-  titles: { number: number; durationSeconds: number; chapterCount: number };
+  titles: { number: number; durationSeconds: number | null; chapterCount: number | null };
   chapters: { number: number };
   audio: DvdAudioStream;
   subtitles: DvdSubtitleStream;
@@ -215,9 +228,7 @@ function attemptPage(
 }
 
 function technicalEvidence(access: ConsistentReadAccess, inspection: DiscInspection, query: HistoryQuery) {
-  const stored = access.discInspections.readScan(inspection.id);
-  const scan = decodeDvdTitleMap(stored);
-  const titles = scan?.titles ?? decodeArchivedDvdTitles(stored);
+  const titles = decodeRecordedDvdTitles(access.discInspections.readScan(inspection.id));
   if (!titles) return null;
 
   if (query.collection === "titles") {
@@ -229,18 +240,18 @@ function technicalEvidence(access: ConsistentReadAccess, inspection: DiscInspect
   if (!title) throw new DiscInspectionEvidenceError("NOT_FOUND");
 
   if (query.collection === "chapters") {
+    const { chapters } = title;
+    if (chapters === null) return null;
     return {
-      binding: evidenceBinding(title.chapters),
-      count: title.chapters,
+      binding: evidenceBinding(chapters),
+      count: chapters,
       page: (offset: number, end: number) => Array.from(
         { length: end - offset }, (_, index) => ({ number: offset + index + 1 }),
       ),
     };
   }
-  // The legacy video metadata stores only stream counts. Stream IDs and
-  // descriptions cannot be attributed to this title from counts alone.
-  if (!scan) return null;
-  return itemList(query.collection === "audio" ? title.audioStreams : title.subtitles);
+  const streams = query.collection === "audio" ? title.audioStreams : title.subtitles;
+  return streams === null ? null : itemList(streams);
 }
 
 function evidenceBinding(value: unknown) {

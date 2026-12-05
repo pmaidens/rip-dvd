@@ -21,7 +21,7 @@
 
 .header { justify-content: space-between; align-items: end; }
 .header h1 { margin: .35rem 0 0; font-size: clamp(1.75rem, 4vw, 2.55rem); }
-.details :is(h1, h2):focus { outline: 2px solid #e2bc71; outline-offset: .25rem; }
+.details :is(h1, h2):focus, .collection:focus-visible { outline: 2px solid #e2bc71; outline-offset: .25rem; }
 .details button[aria-disabled="true"] { opacity: .55; cursor: default; }
 
 .facts {
