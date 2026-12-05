@@ -120,7 +120,10 @@ it("matches Archive Request and Original Disc Archive detail, original job targe
 
     const first = await createDvdRecoveryRangesRoute(makeRequest("ranges", { limit: "1" }), recoveryId, () => access);
     expect(first.status).toBe(200);
-    const { nextCursor: cursor } = await first.json();
+    const { nextCursor } = await first.json();
+    const second = await createDvdRecoveryRangesRoute(makeRequest("ranges", { limit: "1", cursor: nextCursor }), recoveryId, () => access);
+    expect(second.status).toBe(200);
+    const { previousCursor: cursor } = await second.json();
     expect(cursor).toEqual(expect.any(String));
     advanceCommittedArchiveEvidence(fixture, manifest, { startLba: 10, outcome: "failed", publishFilesystemCheckpoint: true });
     const stale = await createDvdRecoveryRangesRoute(makeRequest("ranges", { cursor }), recoveryId, () => access);

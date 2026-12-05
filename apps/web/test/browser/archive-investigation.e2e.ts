@@ -116,15 +116,26 @@ test("opens the saved archive from its original request and reloads stale checkp
   // Persistence tests advance a real checkpoint. Simulate that same response here
   // so the browser can also exercise an isolated transition and local recovery.
   await page.route(rangesPattern, async (route) => {
-    if (new URL(route.request().url()).searchParams.has("cursor")) {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    if (cursor === "synthetic-previous-checkpoint-page") {
       staleShown = true;
       await route.fulfill({ json: { available: false, unavailableReason: "DVD_RECOVERY_RANGE_CURSOR_STALE", ranges: null, nextCursor: null } });
       return;
     }
-    const response = await route.fetch();
+    const resource = new URL(route.request().url());
+    resource.searchParams.delete("cursor");
+    const response = await route.fetch({ url: resource.href });
     const evidence = await response.json();
-    if (!evidence.available) throw new Error(`Expected verified fixture checkpoint, received ${evidence.unavailableReason}`);
-    await route.fulfill({ response, json: { ...evidence, nextCursor: staleShown ? null : "synthetic-checkpoint-cursor" } });
+    expect(evidence.available, evidence.unavailableReason).toBe(true);
+    if (cursor === "synthetic-next-checkpoint-page") {
+      await route.fulfill({ response, json: {
+        ...evidence, nextCursor: null, previousCursor: "synthetic-previous-checkpoint-page",
+      } });
+    } else {
+      await route.fulfill({ response, json: {
+        ...evidence, nextCursor: staleShown ? null : "synthetic-next-checkpoint-page",
+      } });
+    }
   });
 
   await page.goto(`/discs/requests/${requestId}`);
@@ -139,6 +150,9 @@ test("opens the saved archive from its original request and reloads stale checkp
   await expect(page.getByText("Evidence from checkpoint revision 1")).toBeVisible();
   await expect(page.getByText("LBA 10", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Next page" }).click();
+  const previous = page.getByRole("button", { name: "Previous page" });
+  await expect(previous).toBeEnabled();
+  await previous.click();
   await expect(page.getByText("The checkpoint changed.", { exact: false })).toBeVisible();
   if (variant === "desktop") await capture(page, "archive-checkpoint-tablet-stale");
   await page.getByRole("button", { name: "First page" }).click();
@@ -146,6 +160,8 @@ test("opens the saved archive from its original request and reloads stale checkp
   await expect(page.getByRole("button", { name: "Next page" })).toHaveCount(0);
   await page.getByText("Recovery history", { exact: true }).click();
   await expect(page.getByText("No Recovery passes were recorded.")).toBeVisible();
+  await expect(page.getByText("History from checkpoint revision 1")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh history" })).toBeEnabled();
   if (variant === "desktop") await capture(page, "archive-checkpoint-tablet-current");
   await page.reload();
   await expect(page.getByRole("heading", { name: "Initial Archive Job", exact: true })).toBeVisible();

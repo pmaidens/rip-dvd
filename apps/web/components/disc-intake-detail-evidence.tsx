@@ -66,14 +66,17 @@ interface HistoryResult {
   pageCursor?: string;
   currentAttemptId?: string | null;
   headAttemptId?: string | null;
+  checkpointRevision?: number | null;
+  checkpointAvailability?: "available" | "not_recorded" | "unavailable";
   previousCursor: string | null;
   nextCursor: string | null;
 }
 
-export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempts = false, empty, children }: {
+export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempts = false, refreshable = false, empty, children }: {
   url: string;
   label: string;
   attempts?: boolean;
+  refreshable?: boolean;
   empty?: string;
   children: (page: T) => ReactNode;
 }) {
@@ -93,13 +96,15 @@ export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempt
       <ReadStatus read={read} missing="The requested record or title is unavailable."
         stale="This page no longer matches the recorded evidence." retry={() => read.reload()}
         startOver={firstPage} focusTarget={region} />
-      {attempts && (
+      {(attempts || refreshable) && (
         <div className={styles.controls}>
           <button type="button" onClick={firstPage}>Refresh history</button>
           {page && page.headAttemptId !== page.currentAttemptId &&
             <p role="status">A newer attempt is available. Refresh history to see it.</p>}
         </div>
       )}
+      {page?.checkpointRevision != null && <p>History from checkpoint revision {page.checkpointRevision}</p>}
+      {page?.checkpointAvailability === "unavailable" && <p>Checkpoint identity is unavailable.</p>}
       {page?.reason && (
         <div className={styles.controls}>
           <p role="status">{page.reason}</p>

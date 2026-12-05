@@ -69,7 +69,7 @@ function RecoveryState({ item }: { item: OriginalArchiveSummary }) {
     <h2 id="archive-recovery-heading">Archive Recovery</h2>
     {!recovery ? <p>No Archive Recovery was recorded.</p> : <>
       <dl className={styles.facts}>
-        <div><dt>Current recovery status</dt><dd role="status">{words(recovery.status === "idle" ? recovery.recoveryStatus : recovery.status)}</dd></div>
+        <div><dt>Current recovery status</dt><dd role="status">{words(recovery.recoveryStatus)}</dd></div>
         <div><dt>Current attempt</dt><dd>{recovery.attemptOrdinal}</dd></div>
         {recovery.sourceContinuityRisk && <div><dt>Source-Continuity Risk</dt><dd>Recorded</dd></div>}
         {recovery.pauseReason && <div><dt>Pause reason</dt><dd>{words(recovery.pauseReason)}</dd></div>}
@@ -86,7 +86,7 @@ function RecoveryState({ item }: { item: OriginalArchiveSummary }) {
       <EvidenceDisclosure label="Recovery history">
         <DetailHistoryPage<RecoveryHistoryPage>
           url={`/api/disc-intake/history?${new URLSearchParams({ kind: "original-disc-archives", id: item.id })}`}
-          label="Recovery passes" empty="No Recovery passes were recorded.">
+          label="Recovery passes" refreshable empty="No Recovery passes were recorded.">
           {({ items, retainedHistoryStartsAt }) => <>
             {retainedHistoryStartsAt !== null && retainedHistoryStartsAt > 1 && <p>Earlier passes are outside the retained history.</p>}
             <ol className={styles.items}>
@@ -102,6 +102,7 @@ function RecoveryState({ item }: { item: OriginalArchiveSummary }) {
     </>}
     <EvidenceDisclosure label="Source and checkpoint evidence">
       {checkpoint && <p>Recorded checkpoint revision {checkpoint.revision}</p>}
+      {item.checkpointAvailability === "unavailable" && <p>Recorded checkpoint identity is unavailable.</p>}
       {recovery?.verification && <p>DVD Disc Verification {words(recovery.verification.status)} at revision {recovery.verification.checkpointRevision}
         {recovery.verification.outcome && ` · ${words(recovery.verification.outcome)}`}
         {recovery.verification.current ? " · Current source and checkpoint" : " · Previous evidence"}.{" "}

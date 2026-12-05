@@ -9,6 +9,7 @@ import styles from "./disc-intake-details.module.css";
 interface SourceEvidencePage {
   available: boolean;
   unavailableReason: string | null;
+  previousCursor: string | null;
   nextCursor: string | null;
   checkpoint?: { revision: number };
   revision?: { number: number } | null;
@@ -22,8 +23,7 @@ export function ArchiveSourceEvidence({ archiveId, recoveryId, summaryRevision }
   recoveryId?: string;
   summaryRevision?: number;
 }) {
-  const [trail, setTrail] = useState<string[]>([]);
-  const cursor = trail.at(-1);
+  const [cursor, setCursor] = useState<string>();
   const region = useRef<HTMLDivElement>(null);
   const resource = recoveryId
     ? `/api/archive-recoveries/${encodeURIComponent(recoveryId)}/ranges`
@@ -36,7 +36,7 @@ export function ArchiveSourceEvidence({ archiveId, recoveryId, summaryRevision }
   const unresolved = page?.progress?.unresolvedSectorCount ?? page?.evidence?.unresolvedSectorCount;
 
   function firstPage() {
-    if (cursor) setTrail([]);
+    if (cursor) setCursor(undefined);
     else read.reload();
   }
 
@@ -64,11 +64,11 @@ export function ArchiveSourceEvidence({ archiveId, recoveryId, summaryRevision }
       </ul> : <p>No source ranges recorded at this checkpoint.</p>}
     </>}
     {!stale && (cursor || page?.nextCursor) && <div className={styles.controls} role="group" aria-label="Page checkpoint evidence">
-      <button type="button" aria-disabled={!cursor} onClick={() => {
-        if (cursor) setTrail(trail.slice(0, -1));
+      <button type="button" aria-disabled={!page?.previousCursor || !!read.error} onClick={() => {
+        if (page?.previousCursor && !read.error) setCursor(page.previousCursor);
       }}>Previous page</button>
       <button type="button" aria-disabled={!page?.nextCursor || !!read.error} onClick={() => {
-        if (page?.nextCursor && !read.error) setTrail([...trail, page.nextCursor]);
+        if (page?.nextCursor && !read.error) setCursor(page.nextCursor);
       }}>Next page</button>
     </div>}
     {page?.available && <button type="button" onClick={firstPage}>Refresh evidence</button>}

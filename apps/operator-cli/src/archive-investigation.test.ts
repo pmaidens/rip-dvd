@@ -4,7 +4,7 @@ import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 import { expect, it, vi } from "vitest";
 
-import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence } from "./archive-evidence.test-support.js";
+import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 import { startTimingAttempt } from "./archive-job-timing.test-support.js";
 
@@ -137,19 +137,56 @@ it("retains the exact source job and opens a fresh evidence page when the checkp
     const first = await ranges();
     const { nextCursor } = first.result as { nextCursor: string };
     expect(first.result).toMatchObject({ available: true, checkpoint: { revision: 1 }, ranges: [{ startLba: 10 }] });
+    const second = await ranges("--cursor", nextCursor);
+    expect(second.result).toMatchObject({ available: true, ranges: [{ startLba: 20 }], previousCursor: expect.any(String) });
+    const { previousCursor } = second.result as { previousCursor: string };
+    expect(await ranges("--cursor", previousCursor)).toMatchObject({
+      result: { available: true, checkpoint: { revision: 1 }, ranges: [{ startLba: 10 }] },
+    });
+
+    const archiveRanges = (...flags: string[]) => fixture.run(["archive-evidence", archive.id, "--limit", "1", ...flags]);
+    const archiveFirstPage = (await archiveRanges()).result as { nextCursor: string };
+    const archiveSecondPage = (await archiveRanges("--cursor", archiveFirstPage.nextCursor)).result as { previousCursor: string };
+    expect(archiveSecondPage.previousCursor).toEqual(expect.any(String));
+    expect(await archiveRanges("--cursor", archiveSecondPage.previousCursor)).toMatchObject({
+      result: { available: true, revision: { number: 1 }, ranges: [{ startLba: 10 }] },
+    });
     advanceCommittedArchiveEvidence(fixture, manifest, { startLba: 10, outcome: "failed", publishFilesystemCheckpoint: true });
     expect(await history("--cursor", passCursor)).toMatchObject({
       exitCode: 2, result: { error: { code: "STALE_CURSOR" } },
     });
     expect(await history()).toMatchObject({ result: { checkpointRevision: 2, items: [{ passNumber: 2 }] } });
-    expect(await ranges("--cursor", nextCursor)).toMatchObject({ result: {
-      available: false, unavailableReason: "DVD_RECOVERY_RANGE_CURSOR_STALE", checkpoint: { revision: 2 }, ranges: null,
+    for (const cursor of [nextCursor, previousCursor]) {
+      expect(await ranges("--cursor", cursor)).toMatchObject({ result: {
+        available: false, unavailableReason: "DVD_RECOVERY_RANGE_CURSOR_STALE", checkpoint: { revision: 2 }, ranges: null,
+      } });
+    }
+    expect(await archiveRanges("--cursor", archiveSecondPage.previousCursor)).toMatchObject({ result: {
+      available: false, unavailableReason: "DVD_EVIDENCE_CURSOR_STALE", revision: { number: 2 }, ranges: null,
     } });
     expect(await summary()).toMatchObject({ result: { item: {
       checkpoint: { revision: 2 }, initialJob: { id: manifest.sourceArchiveJobId },
     } } });
     expect(await ranges()).toMatchObject({ result: {
       available: true, checkpoint: { revision: 2 }, ranges: [{ startLba: 10, classification: "individually_failed" }],
+    } });
+    const currentHistory = await history();
+    const currentCursor = (currentHistory.result as { nextCursor: string }).nextCursor;
+    withEvidenceGuardsDisabled(fixture.databasePath, (database) => {
+      database.prepare("UPDATE dvd_archive_evidence_headers SET current_manifest_digest = ? WHERE original_disc_archive_id = ?")
+        .run("d".repeat(64), archive.id);
+    });
+    expect(await summary()).toMatchObject({ exitCode: 0, result: { item: {
+      id: archive.id, checkpoint: null, checkpointAvailability: "unavailable", integrity: "unknown", initialJob: null,
+      recovery: { id: recoveryId, availableActions: expect.arrayContaining([expect.objectContaining({
+        name: "resume", eligible: false, expectedInputs: null,
+      })]) },
+    } } });
+    expect(await history("--cursor", currentCursor)).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_CURSOR" } },
+    });
+    expect(await history()).toMatchObject({ exitCode: 0, result: {
+      checkpointRevision: null, checkpointAvailability: "unavailable", items: [{ passNumber: 2 }],
     } });
   } finally {
     fixture.dispose();

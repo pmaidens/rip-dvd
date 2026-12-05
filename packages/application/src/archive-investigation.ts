@@ -1,11 +1,12 @@
-import type {
-  ArchiveJob,
-  ArchiveJobId,
-  ArchiveRequestId,
-  ConsistentReadAccess,
-  DataAccess,
-  DvdArchiveEvidenceHeader,
-  OriginalDiscArchiveId,
+import {
+  DomainInvariantError,
+  type ArchiveJob,
+  type ArchiveJobId,
+  type ArchiveRequestId,
+  type ConsistentReadAccess,
+  type DataAccess,
+  type DvdArchiveEvidenceHeader,
+  type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
 
 import {
@@ -50,6 +51,16 @@ export function describeArchiveAttempt(job: ArchiveJob, observedAt?: Date) {
 }
 
 export type ArchiveAttempt = ReturnType<typeof describeArchiveAttempt>;
+
+export function readRecordedArchiveCheckpoint(access: ConsistentReadAccess, id: OriginalDiscArchiveId) {
+  try {
+    const checkpoint = access.catalog.findDvdArchiveEvidenceHeader(id);
+    return { checkpoint, availability: checkpoint ? "available" as const : "not_recorded" as const };
+  } catch (error) {
+    if (!(error instanceof DomainInvariantError)) throw error;
+    return { checkpoint: null, availability: "unavailable" as const };
+  }
+}
 
 export function findInitialArchiveJob(
   access: ConsistentReadAccess,
@@ -116,16 +127,18 @@ function readRecoveryHistory(access: Pick<DataAccess, "readConsistentSnapshot">,
     }
     const cursor = readCursor(query);
     const recovery = snapshot.catalog.findArchiveRecovery(id);
-    const checkpoint = snapshot.catalog.findDvdArchiveEvidenceHeader(id);
+    const { checkpoint, availability: checkpointAvailability } = readRecordedArchiveCheckpoint(snapshot, id);
     const passes = [...recovery?.passHistory ?? []].reverse();
     const evidence = recovery === null ? null : {
-      binding: evidenceBinding([recovery.id, checkpoint?.currentManifestDigest ?? null, passes]),
+      binding: evidenceBinding([recovery.id, checkpointAvailability, checkpoint?.currentManifestId ?? null,
+        checkpoint?.currentManifestDigest ?? null, passes]),
       count: passes.length,
       page: (offset: number, end: number) => passes.slice(offset, end),
     };
     return {
       schemaVersion: 1, kind: "original-disc-archives", parentId: id, collection: "recovery-passes",
       recoveryId: recovery?.id ?? null, checkpointRevision: checkpoint?.currentManifestRevision ?? null,
+      checkpointAvailability,
       retainedHistoryStartsAt: passes.at(-1)?.passNumber ?? null,
       ...pageBoundEvidence(query, cursor, evidence, "No Archive Recovery was recorded."),
     } as const;

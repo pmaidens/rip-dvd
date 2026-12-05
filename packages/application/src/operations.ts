@@ -2,7 +2,7 @@ import {
   describeCurrentDiscInspectionAttempt,
   describeDiscInspectionCollectionAvailability,
 } from "./disc-inspection-evidence.js";
-import { describeArchiveAttempt, findInitialArchiveJob } from "./archive-investigation.js";
+import { describeArchiveAttempt, findInitialArchiveJob, readRecordedArchiveCheckpoint } from "./archive-investigation.js";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import { describeDetectedDiscRecord, describeInspectionDiscRecord } from "./disc-record.js";
 import {
@@ -843,8 +843,8 @@ function summarizeOriginalArchive(
   options: Pick<OperationInspectionOptions, "originalsLibraryPath" | "archiveImageOwnership"> & { observedAt: Date },
 ) {
   const [disc] = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] });
-  const checkpoint = access.catalog.findDvdArchiveEvidenceHeader(archive.id);
-  const job = findInitialArchiveJob(access, archive.id, checkpoint);
+  const { checkpoint, availability: checkpointAvailability } = readRecordedArchiveCheckpoint(access, archive.id);
+  const job = checkpointAvailability === "unavailable" ? null : findInitialArchiveJob(access, archive.id, checkpoint);
   const recovery = access.catalog.findArchiveRecovery(archive.id);
   const state = recovery ? archiveRecoveryOperation(access, recovery, options, false, archive, checkpoint) : null;
   const latestVerification = state ? access.dvdDiscVerifications.findLatestForRecovery(state.id) : null;
@@ -859,7 +859,8 @@ function summarizeOriginalArchive(
     label: disc?.volumeLabel ?? null,
     savedAt: archive.archivedAt.toISOString(),
     observedAt: options.observedAt.toISOString(),
-    integrity: archiveView.integrity,
+    integrity: checkpointAvailability === "unavailable" ? "unknown" as const : archiveView.integrity,
+    checkpointAvailability,
     initialJob: job ? describeArchiveAttempt(job, options.observedAt) : null,
     checkpoint: checkpoint ? {
       revision: checkpoint.currentManifestRevision,
