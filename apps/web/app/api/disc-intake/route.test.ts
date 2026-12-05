@@ -343,10 +343,16 @@ it("shares Disc Record associations and unresolved reasons between HTTP, SSE and
     const incomparable = inspectSyntheticDvd(access, {
       driveName: "record-http-incomparable", volumeLabel: "DVD_VIDEO", fingerprint: `sha256:${"c".repeat(64)}`,
     });
+    const unreadableLabel = inspectSyntheticDvd(access, { driveName: "record-http-unreadable-label", volumeLabel: "unknown" });
+    const blankLabel = inspectSyntheticDvd(access, {
+      driveName: "record-http-blank-label", volumeLabel: "Title: 01, Length: 00:45:00.000 Chapters: 2",
+    });
     const cli = await workflow.run(["disc-intake", "overview"]);
     expect(cli).toMatchObject({ exitCode: 0, result: { drives: [
       { id: known.drive.id, insertion: { discRecord: { state: "associated", id: expect.any(String) } } },
       { id: incomparable.drive.id, insertion: { label: null, discRecord: { state: "unresolved", reason: "incomparable_fingerprint" } } },
+      { id: unreadableLabel.drive.id, insertion: { label: null, discRecord: { state: "associated", id: expect.any(String) } } },
+      { id: blankLabel.drive.id, insertion: { label: null, discRecord: { state: "associated", id: expect.any(String) } } },
     ] } });
     const { observedAt: _cliTime, ...cliOverview } = cli.result as { observedAt: string };
     const refresh = await createDiscIntakeRoute(() => access);

@@ -77,6 +77,8 @@ function currentReportId(access: ConsistentReadAccess, inspection: DiscInspectio
 
 function usableObservedLabel(value: string | null | undefined): string | null {
   const label = value?.trim() ?? "";
+  // lsdvd can report "unknown" or leave the title line blank before its title list.
+  if (label === "unknown" || /^Title:\s*\d+,\s*Length:/.test(label)) return null;
   const normalized = label.toLowerCase().replace(/[\s_-]+/g, "");
   return /[\p{L}\p{N}]/u.test(label) && !/^(dvd|dvdvideo|videots)$/.test(normalized) ? label : null;
 }

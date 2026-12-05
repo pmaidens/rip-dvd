@@ -98,7 +98,7 @@ and compare both adapters with the same application rule.
 | Browser notification configuration in Settings, visible unavailable and busy opt-in feedback, explicit opt-in and retained opt-out, subscription administration preserved through navigation and worker updates, newly queued tests and safe worker fallback linking directly to Notifications in Settings, legacy payload and committed-request replay compatibility, and retained queued/retrying/accepted/expired/failed delivery inspection with redacted reasons, attempt counts, retry timing and expiry; legacy page redirect and operational target backlinks | `apps/web/app/api/notifications/route.ts`, `/settings#notifications`, `/notifications` redirect, `/notifications/target` | `rip-dvd notifications` status, subscriptions, register, remove, test, deliveries; browser permission feedback is browser-only | `apps/operator-cli/src/notifications.test.ts`, `apps/operator-cli/src/archive-job-notifications.test.ts`, `apps/web/app/api/notifications/route.test.ts`, `apps/web/components/notification-settings.test.tsx`, `apps/web/test/browser/settings.e2e.ts`, `apps/web/test/browser/notifications.e2e.ts`, `apps/web/test/browser/notification-insecure.e2e.ts`, `apps/web/test/browser/notification-updates.e2e.ts` |
 <!-- capability-inventory:end -->
 
-## Enforced web adapter boundaries
+## Disc Record association
 
 Disc Record association uses the versioned DVD metadata fingerprint proved from
 the completed inspection's observed capacity and title map. The Disc Record ID
@@ -108,6 +108,8 @@ migration to [#570](https://github.com/pmaidens/rip-dvd/issues/570). Until then,
 unlinked historical inspections report `association_not_recorded`. Display
 labels and Disc Record links supply descriptive context for intake. The existing
 source-evidence checks continue to govern Archiving and Archive Recovery.
+
+## Enforced web adapter boundaries
 
 The inventory guard treats every exported HTTP method as a separate boundary.
 Adding a method to an existing route therefore requires an explicit mapping,
