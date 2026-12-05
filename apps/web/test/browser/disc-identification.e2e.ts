@@ -228,16 +228,17 @@ test("moves restored action focus to the drive heading when a delayed observatio
     const action = page.getByRole("button", { name: "Identify disc", exact: true });
     await action.click();
 
-    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
-    const replacementLabel = "Synthetic focus replacement";
-    await inspectDvd(access, drive.id, replacementLabel, 1140);
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
     let releaseRefresh!: () => void;
     const held = new Promise<void>((resolveRefresh) => { releaseRefresh = resolveRefresh; });
+    // Hold the replacement observation before the fallback poll can see it.
     await page.route("**/api/disc-intake", async (route) => {
       await held;
       await route.continue();
     });
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    const replacementLabel = "Synthetic focus replacement";
+    await inspectDvd(access, drive.id, replacementLabel, 1140);
 
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
     await expect(action).toBeFocused();
