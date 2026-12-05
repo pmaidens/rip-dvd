@@ -143,14 +143,17 @@ export function createLegacyCatalogMigrationAccess(
         const source: DiscCatalogSource = selection.kind === "dvd_chapters" ? {
           kind: "chapter_range", layoutTitleId, chapterStart: proof.playback.chapterStart, chapterEnd: proof.playback.chapterEnd,
         } : { kind: "whole_title", layoutTitleId };
-        const mappingId = catalogDigest(["legacy-catalog-mapping", discRecordId, source, item.id, proof.path]);
-        mappings.set(mappingId, {
-          value: {
-            action: "map", mappingId, role: target.role, source, mediaItemId: item.id, seasonId: target.seasonId,
-            label: selection.label, evidence: { kind: "legacy" },
-          },
-          subjectId: target.subjectId, kind: target.kind,
-        });
+        const mappingId = catalogDigest(["legacy-catalog-mapping", discRecordId, layoutTitleId, item.id, proof.path]);
+        const equivalent = mappings.get(mappingId);
+        if (!equivalent || (equivalent.value.source.kind === "chapter_range" && source.kind === "whole_title")) {
+          mappings.set(mappingId, {
+            value: {
+              action: "map", mappingId, role: target.role, source, mediaItemId: item.id, seasonId: target.seasonId,
+              label: selection.label, evidence: { kind: "legacy" },
+            },
+            subjectId: target.subjectId, kind: target.kind,
+          });
+        }
         return { ...reference, status: "linked", mappingId, playback: proof.playback };
       });
       const conflicting = new Set<string>();

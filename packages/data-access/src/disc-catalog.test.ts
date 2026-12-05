@@ -656,3 +656,31 @@ it("can remove an automatic dismissal while accepting the rest of a proposal", (
     access.close();
   }
 });
+
+it("coalesces proved whole-title and equivalent full-range legacy Movie selections", () => {
+  const access = createDataAccess({ databasePath: ":memory:" });
+  try {
+    const archived = publishLegacyArchive(access, "Synthetic equivalent ranges", "equivalent");
+    const movie = access.catalog.createMediaItem({ kind: "movie", title: "The Tern Signal" });
+    const bonus = access.catalog.createMediaItem({ kind: "bonus_feature", title: "Behind the Camera", parentId: movie.id });
+    const whole = access.catalog.createDiscSelection({
+      originalDiscArchiveId: archived.archiveId, mediaItemId: bonus.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 },
+    });
+    const range = access.catalog.createDiscSelection({
+      originalDiscArchiveId: archived.archiveId, mediaItemId: bonus.id,
+      sourceIdentity: { kind: "dvd_chapters", titleNumber: 1, chapterStart: 1, chapterEnd: 4 },
+    });
+    const plan = access.legacyCatalogMigration.plan()[0]!;
+    const [first, second] = plan.selections;
+    if (first?.status !== "linked" || second?.status !== "linked") throw new Error("Expected equivalent selections to link");
+    expect(first.mappingId).toBe(second.mappingId);
+    expect(new Set([first.selectionId, second.selectionId])).toEqual(new Set([whole.id, range.id]));
+    access.legacyCatalogMigration.apply(plan);
+    expect(access.discCatalog.read(archived.discRecordId).draft?.dispositions).toMatchObject([
+      { mappingId: first.mappingId, source: { kind: "whole_title" }, mediaItemId: bonus.id },
+    ]);
+  } finally {
+    access.close();
+  }
+});
