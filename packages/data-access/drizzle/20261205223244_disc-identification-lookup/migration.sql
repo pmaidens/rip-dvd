@@ -10,6 +10,7 @@ CREATE TABLE `disc_identification_lookups` (
 	`available_at` integer NOT NULL,
 	`claim_token` text,
 	`provider_paused_until` integer,
+	CONSTRAINT `disc_identification_lookups_id_not_null` CHECK ("id" is not null),
 	CONSTRAINT `fk_disc_identification_lookups_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
 	CONSTRAINT `fk_disc_identification_lookups_disc_inspection_id_disc_inspections_id_fk` FOREIGN KEY (`disc_inspection_id`) REFERENCES `disc_inspections`(`id`) ON DELETE RESTRICT
 );

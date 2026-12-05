@@ -11435,6 +11435,12 @@
       "table": "detected_discs"
     },
     {
+      "value": "\"id\" is not null",
+      "name": "disc_identification_lookups_id_not_null",
+      "entityType": "checks",
+      "table": "disc_identification_lookups"
+    },
+    {
       "value": "\"id\" = 1",
       "name": "disc_identification_signing_key_singleton",
       "entityType": "checks",

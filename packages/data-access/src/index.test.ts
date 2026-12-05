@@ -1357,6 +1357,7 @@ describe("data-access facade", () => {
         "disc_catalog_proposals",
         "disc_catalog_revisions",
         "disc_catalogs",
+        "disc_identification_lookups",
         "disc_identification_signing_key",
         "disc_inspection_attempts",
         "disc_inspection_scans",
@@ -1402,7 +1403,7 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(76);
+    expect(identifierTables).toHaveLength(77);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
       ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],

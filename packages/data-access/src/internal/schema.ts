@@ -446,6 +446,7 @@ export const discIdentificationLookups = sqliteTable("disc_identification_lookup
   claimToken: text("claim_token"),
   providerPausedUntil: integer("provider_paused_until", { mode: "timestamp_ms" }),
 }, (table) => [
+  check("disc_identification_lookups_id_not_null", sql`${table.id} is not null`),
   uniqueIndex("disc_identification_lookups_input").on(table.discRecordId, table.observedLabel),
   uniqueIndex("disc_identification_lookups_current").on(table.discRecordId).where(sql`${table.isCurrent} = 1`),
   index("disc_identification_lookups_ready").on(table.availableAt)
