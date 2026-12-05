@@ -40,6 +40,11 @@ import { readDiscIdentification, resolveDiscIdentificationPreview, saveDiscIdent
 import { readArtworkMedia } from "./artwork-previews.js";
 import { readDefaultArtwork } from "./default-artwork.js";
 export { ArtworkSubjectChangedError, InvalidArtworkInputError, type DefaultArtwork } from "./default-artwork.js";
+export {
+  DISC_CATALOG_UNAVAILABLE, InvalidSeasonWorkspaceQueryError, StaleSeasonWorkspaceCursorError,
+} from "./season-workspace-query.js";
+import { parseSeasonWorkspaceQuery } from "./season-workspace-query.js";
+import { readSeasonWorkspace } from "./season-workspace.js";
 import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
@@ -404,6 +409,10 @@ export function createApplicationOperations(
     readDiscIntakeOverview: (signal?: AbortSignal) => readDiscIntakeOverview(access, dependencies.archiveImageOwnership, signal),
     readDiscIdentification: (id: string | undefined, inspection?: string) =>
       access.readConsistentSnapshot((snapshot) => readDiscIdentification(snapshot, id, inspection)),
+    readSeasonWorkspace: (id: string | undefined, parameters: URLSearchParams) => {
+      const query = parseSeasonWorkspaceQuery(id, parameters);
+      return access.readConsistentSnapshot((snapshot) => readSeasonWorkspace(snapshot, query));
+    },
     searchDiscIdentification: (
       id: string | undefined, input: { query?: string; source?: string },
       getLookup: () => Pick<CatalogMetadataLookup, "search"> | null,

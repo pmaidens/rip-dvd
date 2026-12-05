@@ -11,6 +11,9 @@ import {
   ArtworkSubjectChangedError,
   InvalidArtworkInputError,
   DiscIntakeEvidenceError,
+  DISC_CATALOG_UNAVAILABLE,
+  InvalidSeasonWorkspaceQueryError,
+  StaleSeasonWorkspaceCursorError,
   PreviousDiscsListChangedError,
   InvalidDiscIdentificationInputError,
   readDiscIntakeHistory,
@@ -206,6 +209,16 @@ const commandDefinitions = [
       options: ["--collection", "--title (required for chapters, audio and subtitles)", "--limit (default 20)", "--cursor"],
     },
     example: "rip-dvd disc-intake overview",
+  },
+  {
+    name: "disc-catalog",
+    description: "Read a Disc Catalog and its TV Season workspace.",
+    usage: "rip-dvd disc-catalog show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>]",
+    inputs: {
+      arguments: ["show", "disc-record-id"],
+      options: ["--season-id", "--season-number", "--collection (defaults to roster)", "--limit (defaults to 20)", "--cursor"],
+    },
+    example: "rip-dvd disc-catalog show synthetic-record --season-number 2",
   },
   {
     name: "disc-identification",
@@ -1844,6 +1857,34 @@ async function runArtwork(args: readonly string[], io: CommandIO) {
   }
 }
 
+function runDiscCatalogShow(args: readonly string[], io: CommandIO) {
+  const [action, id, ...flags] = args;
+  if (action !== "show") throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog show.", 2);
+  const names = {
+    "--season-id": "seasonId",
+    "--season-number": "seasonNumber",
+    "--collection": "collection",
+    "--limit": "limit",
+    "--cursor": "cursor",
+  } as const;
+  const options = parseNamedOptions(flags, Object.keys(names), new InvalidSeasonWorkspaceQueryError().message);
+  const parameters = new URLSearchParams();
+  for (const [flag, name] of Object.entries(names)) {
+    const value = options.get(flag);
+    if (value !== undefined) parameters.set(name, value);
+  }
+  try {
+    return withAccess(io.openAccess, (access) => createApplicationOperations(access).readSeasonWorkspace(id, parameters));
+  } catch (error) {
+    if (error instanceof InvalidSeasonWorkspaceQueryError) throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    if (error instanceof RecordNotFoundError) throw new CommandFailure("NOT_FOUND", error.message, 2);
+    if (error instanceof StaleSeasonWorkspaceCursorError) {
+      throw new CommandFailure("STALE_CURSOR", error.message, 2, undefined, { current: error.current });
+    }
+    throw new CommandFailure("DISC_CATALOG_UNAVAILABLE", DISC_CATALOG_UNAVAILABLE, 1);
+  }
+}
+
 async function runDiscIdentification(args: readonly string[], io: CommandIO) {
   const [action, id, ...flags] = args;
   const invalidOptions = "Invalid Disc Identification options.";
@@ -2529,6 +2570,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "archiving-settings") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : runArchivingSettings(rest, io));
+      return 0;
+    }
+    if (name === "disc-catalog") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : runDiscCatalogShow(rest, io));
       return 0;
     }
     if (name === "disc-identification") {

@@ -1,0 +1,235 @@
+import { join } from "node:path";
+
+import { createCleanReadArchiveIntegrityEvidence, type DataAccess, type DiscRecordId } from "@rip-dvd/data-access";
+import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
+import { expect, it } from "vitest";
+
+import { inspectSyntheticDvd } from "./disc-record.test-support.js";
+import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
+
+function identifyShow(access: DataAccess, id: DiscRecordId, title: string, tmdbId: number) {
+  const subject = { source: "tmdb", kind: "tv_show", id: tmdbId } as const;
+  const candidate = { discRecordId: id, expectedDecisionRevision: 0, queryId: "synthetic-query", subject, title };
+  access.discIdentification.save({
+    discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,
+    identity: { subject, kind: "tv_show", title, seasonNumber: 1 },
+    candidateReview: { queryId: candidate.queryId, token: access.discIdentification.signCandidate(candidate) },
+  });
+}
+
+it("opens an unarchived Disc Record with its inspected titles and an unresolved new TV Show", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { drive, inspection } = inspectSyntheticDvd(access, {
+      driveName: "season-workspace", volumeLabel: "SYNTHETIC_LIGHTHOUSE",
+    });
+    const id = inspection.discRecordId!;
+    access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Lighthouse" });
+    expect((await fixture.run(["disc-identification", "save", id, "--key", "synthetic-identification", "--json",
+      JSON.stringify({ expectedDecisionRevision: 0, kind: "tv_show", title: "Synthetic Lighthouse", seasonNumber: 0 }),
+    ])).exitCode).toBe(0);
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+
+    expect(await fixture.run(["disc-catalog", "show", id, "--collection", "titles"], null)).toMatchObject({
+      exitCode: 0,
+      result: {
+        schemaVersion: 1,
+        discRecordId: id,
+        identification: { kind: "tv_show", title: "Synthetic Lighthouse", seasonNumber: 0 },
+        identificationRevision: expect.any(String),
+        resolvedSubjectId: null,
+        state: "not_started",
+        layoutRevision: expect.any(String),
+        draftRevision: null,
+        completedRevisionId: null,
+        savedArchives: [],
+        season: { number: 0, id: null },
+        page: {
+          collection: "titles",
+          count: 1,
+          items: [{ titleNumber: 1, name: "Title 1", durationSeconds: 2700, chapterCount: 2 }],
+        },
+      },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("shows exact cross-disc coverage and gaps before and after a correction completes", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const first = inspectSyntheticDvd(access, { driveName: "workspace-disc-one", durationSeconds: 1500 });
+    const later = inspectSyntheticDvd(access, { driveName: "workspace-disc-two", durationSeconds: 1501 });
+    const firstId = first.inspection.discRecordId!;
+    const laterId = later.inspection.discRecordId!;
+    const title = "Synthetic Lighthouse";
+    const tmdbId = 203;
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
+    identifyShow(access, firstId, title, tmdbId);
+    identifyShow(access, laterId, title, tmdbId);
+
+    const before = access.discCatalog.read(firstId);
+    const source = { kind: "whole_title", layoutTitleId: before.layout!.titles[0]!.layoutTitleId } as const;
+    const snapshotRef = access.discCatalog.recordTmdbRosterSnapshot({
+      tvShowTmdbId: tmdbId, seasonNumber: 1, locale: "en-US",
+      fetchedAt: "2025-01-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z",
+      entries: [{ entryId: "lighthouse-arrival", tmdbEpisodeId: 106, episodeNumber: 1, title: "Arrival", order: 0 }],
+    });
+    const saved = access.discCatalog.save({
+      discRecordId: firstId, mutationKey: "synthetic-first-pass", kind: "tv_show", intent: "complete",
+      expected: before.expected, season: { seasonNumber: 1, create: true },
+      rosterChanges: {
+        snapshot: { snapshotRef, acceptedEntryIds: ["lighthouse-arrival"] },
+        manual: [{ clientRef: "lighthouse-gap", episodeNumber: 4, acceptNumberedPlaceholder: true }],
+      },
+      edits: [{
+        action: "map", role: "episode", source, target: { clientRef: "lighthouse-arrival" }, label: "First episode",
+      }],
+    });
+    const seasonId = saved.seasonId!;
+    const [{ id: arrival }, { id: gap }] = access.discCatalog.readRoster(seasonId).episodes;
+    access.catalog.updateMediaItem(arrival, { title: "At the Lighthouse" });
+
+    const run = (id: DiscRecordId, ...flags: string[]) => fixture.run(["disc-catalog", "show", id, ...flags], {
+      async search() { throw new Error("Synthetic provider outage"); },
+      async getTvDetails() { throw new Error("Synthetic provider outage"); },
+      async getTvSeason() { throw new Error("Synthetic provider outage"); },
+    });
+    const firstPage = await run(laterId, "--limit", "1");
+    expect(firstPage).toMatchObject({ exitCode: 0, result: {
+      proposedSubjectId: show.id,
+      season: { id: seasonId, number: 1, state: "selected" },
+      savedArchives: [],
+      roster: { episodeCount: 2, coveredByOtherDiscs: 1 },
+      page: { count: 2, items: [{
+        id: arrival, code: "S01E01", name: "At the Lighthouse", missingName: false,
+        metadata: {
+          source: "tmdb", confidence: "locally_approved", localOverrides: { name: true, number: false },
+          provider: { snapshotRef, locale: "en-US", entry: { title: "Arrival", tmdbEpisodeId: 106 } },
+        },
+        coverage: {
+          status: "cataloged_elsewhere", otherDiscCount: 1,
+          alternateSources: [{ discRecordId: firstId, completedRevisionId: saved.completed!.id, savedArchiveIds: [] }],
+        },
+      }] },
+    } });
+    const { page: { nextCursor } } = firstPage.result as { page: { nextCursor: string } };
+    expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({ exitCode: 0, result: {
+      page: { items: [{ id: gap, code: "S01E04", missingName: true, coverage: { status: "missing" } }], nextCursor: null },
+    } });
+
+    expect((await fixture.run(["submit-archive-request", "--key", "synthetic-archive-request",
+      "--detected-disc-id", first.disc.id])).exitCode).toBe(0);
+    const claim = access.archiveJobs.startForInspection(first.inspection.id, "synthetic-worker")!;
+    const archived = access.archiveJobs.publish(claim, {
+      archivePath: join(fixture.originalsLibraryPath, "synthetic-catalog-disc.iso"), sizeBytes: 4096,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+    });
+    const archiveId = archived.originalDiscArchiveId!;
+    const archiveTitle = { kind: "dvd_title", titleNumber: 1 } as const;
+    const priorSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: arrival, sourceIdentity: archiveTitle });
+    access.catalog.correctDiscSelection(priorSelection.id, {
+      originalDiscArchiveId: archiveId, mediaItemId: gap, sourceIdentity: archiveTitle,
+      catalogRevision: access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt,
+    });
+    const reopened = access.discCatalog.reopen({
+      discRecordId: firstId, mutationKey: "synthetic-reopen",
+      expected: saved.expected, completedRevisionId: saved.completed!.id,
+    });
+    const { rosterRevision } = access.discCatalog.readRoster(seasonId);
+    const corrected = access.discCatalog.save({
+      discRecordId: firstId, mutationKey: "synthetic-correction-draft", kind: "tv_show", intent: "save_draft",
+      expected: reopened.expected, season: { seasonId, expectedRosterRevision: rosterRevision },
+      edits: [{ action: "map", role: "episode", source, target: { episodeId: gap } }],
+    });
+    expect(await run(firstId)).toMatchObject({ exitCode: 0, result: {
+      draftRevision: corrected.draft!.id, completedRevisionId: saved.completed!.id,
+      savedArchives: [{ id: archiveId }],
+      page: { items: [
+        { id: arrival, coverage: { status: "cataloged_here", currentDisc: { draft: [] } } },
+        { id: gap, coverage: { status: "proposed", currentDisc: { completed: [], draft: [{ mediaItemId: gap }] } } },
+      ] },
+    } });
+    expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({ exitCode: 0 });
+
+    const completed = access.discCatalog.save({
+      discRecordId: firstId, mutationKey: "synthetic-correction-complete", kind: "tv_show", intent: "complete",
+      reviewedCompletedRevisionId: saved.completed!.id,
+      expected: corrected.expected, season: { seasonId, expectedRosterRevision: rosterRevision },
+      edits: [],
+    });
+    expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { seasonId } } },
+    });
+    expect(await run(laterId)).toMatchObject({ exitCode: 0, result: {
+      page: { items: [
+        { id: arrival, coverage: { status: "missing", alternateSources: [] } },
+        { id: gap, coverage: { status: "cataloged_elsewhere", alternateSources: [{
+          completedRevisionId: completed.completed!.id, savedArchiveIds: [archiveId],
+        }] } },
+      ] },
+    } });
+
+    const identified = access.discIdentification.find(firstId)!;
+    access.discIdentification.save({
+      discRecordId: firstId, mutationKey: "synthetic-subject-correction", expectedDecisionRevision: identified.decisionRevision,
+      identity: { kind: "tv_show", title: "Synthetic Ridge", seasonNumber: 1 },
+    });
+    expect(await run(firstId, "--collection", "dispositions")).toMatchObject({ exitCode: 0, result: {
+      state: "needs_mapping_review", completedRevisionId: completed.completed!.id,
+      season: { state: "subject_unresolved" },
+      page: { items: [{ titleNumber: 1, state: "needs_mapping_review",
+        completedDispositions: [{ action: "map", mediaItemId: gap }] }] },
+    } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("pages a large Season in Episode number order and keeps the exact count", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "large-season" });
+    const id = inspection.discRecordId!;
+    const title = "Synthetic Observatory";
+    const tmdbId = 204;
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
+    const season = access.catalog.createMediaItem({
+      kind: "season", parentId: show.id, title: "Season 1", seasonNumber: 1,
+    });
+    for (let episodeNumber = 103; episodeNumber >= 1; episodeNumber--) {
+      access.catalog.createMediaItem({ kind: "episode", parentId: season.id, episodeNumber, title: `Episode ${episodeNumber}` });
+    }
+    identifyShow(access, id, title, tmdbId);
+    const run = (...flags: string[]) => fixture.run(["disc-catalog", "show", id, ...flags], null);
+    type Result = { page: { items: { episodeNumber: number }[]; nextCursor: string; previousCursor: string } };
+    const first = await run("--limit", "100");
+    expect(first).toMatchObject({ exitCode: 0, result: {
+      roster: { episodeCount: 103, coveredByOtherDiscs: 0 },
+      page: { count: 103, previousCursor: null, nextCursor: expect.any(String) },
+    } });
+    const { page } = first.result as Result;
+    expect(page.items.map(({ episodeNumber }) => episodeNumber)).toEqual(Array.from({ length: 100 }, (_, index) => index + 1));
+    const next = await run("--season-id", season.id, "--limit", "100", "--cursor", page.nextCursor);
+    expect(next).toMatchObject({ exitCode: 0, result: { page: { count: 103, nextCursor: null } } });
+    const tail = (next.result as Result).page;
+    expect(tail.items.map(({ episodeNumber }) => episodeNumber)).toEqual([101, 102, 103]);
+    expect(await run("--limit", "100", "--cursor", tail.previousCursor)).toEqual(first);
+    expect(await run("--collection", "titles", "--cursor", page.nextCursor)).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { collection: "titles" } } },
+    });
+    expect(await run("--season-id", season.id, "--season-number", "1")).toMatchObject({
+      exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});

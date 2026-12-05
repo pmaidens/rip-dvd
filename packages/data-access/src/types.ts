@@ -3243,6 +3243,7 @@ export type SnapshotCatalogAccess = Pick<
   | "findDvdSourceSampleManifest"
   | "listCatalogReviewArchives"
   | "listMediaItems"
+  | "findMediaItemByTmdbIdentity"
   | "listMediaItemMaintenance"
   | "previewMediaItemUpdate"
   | "inspectMediaItemImpact"
@@ -3262,6 +3263,7 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
+  readonly seasonWorkspace: import("./internal/season-workspace-read.js").SeasonWorkspaceReadAccess;
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
   readonly discCatalog: DiscCatalogReadAccess;
   readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findLookup" | "findCatalogSeason" | "findObservation" | "findArchiveAttempt">;
@@ -3363,6 +3365,7 @@ export interface DvdCheckpointReadOptions {
 }
 
 export interface DataAccess {
+  readonly seasonWorkspace: ConsistentReadAccess["seasonWorkspace"];
   readonly encodeOutputKeeps: import("./encode-output-keep.js").EncodeOutputKeepAccess;
   readonly browserRenditions: import("./browser-rendition.js").BrowserRenditionAccess;
   readonly encodeOutputInspectionReceipts: import("./encode-output-inspection-receipt.js").EncodeOutputInspectionReceiptAccess;

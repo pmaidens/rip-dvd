@@ -24,6 +24,7 @@ import {
   assertDvdEvidenceRangeTransition,
 } from "../dvd-evidence-transition.js";
 import { createNotificationAccess, createNotificationEventWriter } from "./notifications.js";
+import { createSeasonWorkspaceReads } from "./season-workspace-read.js";
 import { recordNotificationOutcome } from "../notification-policy.js";
 import {
   closeSync,
@@ -12283,8 +12284,9 @@ export function createDataAccessInternal(
     checkStagedSources: legacyCatalogMigration.stagedSourcesCurrent,
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
   });
-
+  const seasonWorkspace = createSeasonWorkspaceReads(database);
   const access: LegacySidecarDataAccess = {
+    seasonWorkspace,
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
     encodeOutputInspectionReceipts: createEncodeOutputInspectionReceiptAccess(sqlite, now),
@@ -15879,6 +15881,7 @@ export function createDataAccessInternal(
     },
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
+        seasonWorkspace,
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
         discCatalog: discCatalog.snapshot,
         discIdentification: {
@@ -15949,6 +15952,7 @@ export function createDataAccessInternal(
           listCatalogReviewArchives: (options) =>
             access.catalog.listCatalogReviewArchives(options),
           listMediaItems: (options) => access.catalog.listMediaItems(options),
+          findMediaItemByTmdbIdentity: (identity) => access.catalog.findMediaItemByTmdbIdentity(identity),
           listMediaItemMaintenance: (options) =>
             access.catalog.listMediaItemMaintenance(options),
           previewMediaItemUpdate: (id, input) =>

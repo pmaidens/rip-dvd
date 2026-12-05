@@ -41,21 +41,22 @@ export function encodeCursor(query: CursorQuery, cursor: PageCursor) {
   ])).toString("base64url");
 }
 
-export function readCursor(query: CursorQuery): PageCursor | null {
+export function readCursor(query: CursorQuery, invalid: "STALE_CURSOR" | "INVALID_ARGUMENTS" = "STALE_CURSOR"): PageCursor | null {
   if (query.cursor === undefined) return null;
+  let cursor: PageCursor;
   try {
     if (query.cursor.length > 2048) throw new Error();
-    const decoded: unknown = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
-    if (!Array.isArray(decoded) || decoded.length !== 7) throw new Error();
-    const [, , , , binding, position, direction] = decoded;
-    if (typeof binding !== "string" || !Number.isSafeInteger(position) || position < 0 ||
+    const input: unknown = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
+    if (!Array.isArray(input) || input.length !== 7) throw new Error();
+    const [, , , , binding, position, direction] = input;
+    if (typeof binding !== "string" || typeof position !== "number" || !Number.isSafeInteger(position) || position < 0 ||
       (direction !== "next" && direction !== "previous")) throw new Error();
-    const cursor: PageCursor = { binding, position, direction };
-    if (encodeCursor(query, cursor) !== query.cursor) throw new Error();
-    return cursor;
+    cursor = { binding, position, direction };
   } catch {
-    throw new DiscIntakeEvidenceError("STALE_CURSOR");
+    throw new DiscIntakeEvidenceError(invalid);
   }
+  if (encodeCursor(query, cursor) !== query.cursor) throw new DiscIntakeEvidenceError("STALE_CURSOR");
+  return cursor;
 }
 
 
