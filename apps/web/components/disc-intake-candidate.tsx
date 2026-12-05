@@ -76,7 +76,7 @@ function DriveObservation({ drive, lastKnown }: { drive: DiscIntakeDrive; lastKn
         </span>
         {metricText && <span className={styles.percent}>{metricText}</span>}
       </p>
-      {insertion.state === "inserted" && <h3>{insertion.label ?? "Unlabeled disc"}</h3>}
+      {insertion.state === "inserted" && <h3>{insertion.label ?? "Unidentified disc"}</h3>}
       <dl className={styles.driveFacts}>
         <div><dt>Configuration</dt><dd>{drive.configuration.enabled ? "Enabled" : "Disabled"}</dd></div>
         <div><dt>Connection</dt><dd>{drive.connection.state === "connected" ? "Connected" : "Disconnected"}</dd></div>

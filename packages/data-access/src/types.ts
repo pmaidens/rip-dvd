@@ -215,6 +215,7 @@ export type OpticalDriveId = DomainId<"OpticalDrive">;
 export type DiscInspectionId = DomainId<"DiscInspection">;
 export type DiscInspectionAttemptId = DomainId<"DiscInspectionAttempt">;
 export type DetectedDiscId = DomainId<"DetectedDisc">;
+export type DiscRecordId = DomainId<"DiscRecord">;
 export type ArchiveRequestId = DomainId<"ArchiveRequest">;
 export type OriginalDiscArchiveId = DomainId<"OriginalDiscArchive">;
 export type CatalogReviewChoiceId = DomainId<"CatalogReviewChoice">;
@@ -323,6 +324,7 @@ export interface OpticalDrive {
 
 export interface DetectedDisc {
   id: DetectedDiscId;
+  discRecordId: DiscRecordId | null;
   opticalDriveId: OpticalDriveId;
   discKind: DiscKind;
   fingerprint: string;
@@ -342,6 +344,8 @@ export interface DiscInspection {
   id: DiscInspectionId;
   opticalDriveId: OpticalDriveId;
   detectedDiscId: DetectedDiscId | null;
+  discRecordId: DiscRecordId | null;
+  discRecordUnresolvedReason: "incomparable_fingerprint" | "unsupported_disc_kind" | null;
   mediaGeneration: string;
   mediaCapacityBytes: number | null;
   readPathNotice?: DiscInspectionReadPathNotice | null;

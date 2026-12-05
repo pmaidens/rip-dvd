@@ -166,9 +166,46 @@ it("upgrades only Disc Inspection attempt progress still attributable to that at
   }
 });
 
+it("preserves historical DVD observations and archives when adding Disc Record links", () => {
+  const databasePath = createDatabasePath("rip-dvd-pre-disc-records-");
+  createLegacySidecarDataAccess({ databasePath,
+    migrationsFolder: createMigrationsThrough("20261205154553_disc-inspection-evidence"),
+  }).close();
+  const key = "synthetic-historical-layout";
+  const rawFingerprint = `sha256:${"c".repeat(64)}`;
+  seedEncodeJob(databasePath, key, rawFingerprint);
+  const detectedDiscId = `${key}-disc` as DetectedDiscId;
+  const sqlite = new DatabaseSync(databasePath);
+  try {
+    sqlite.prepare(`INSERT INTO disc_inspections (
+      id, optical_drive_id, detected_disc_id, media_generation, status, phase,
+      phase_started_at, attempt_started_at, started_at, completed_at, created_at, updated_at
+    ) VALUES (?, ?, ?, 'synthetic-historical-insertion', 'completed', 'confirming_media', 1, 1, 1, 2, 1, 2)`)
+      .run(`${key}-inspection`, `${key}-drive`, detectedDiscId);
+  } finally {
+    sqlite.close();
+  }
+
+  const upgraded = createDataAccess({ databasePath });
+  try {
+    expect(upgraded.discInspections.list({ detectedDiscId })).toMatchObject([{
+      id: `${key}-inspection`, status: "completed", discRecordId: null, discRecordUnresolvedReason: null,
+    }]);
+    expect(upgraded.catalog.listDetectedDiscs(undefined, { ids: [detectedDiscId] })).toMatchObject([{
+      id: detectedDiscId, fingerprint: rawFingerprint, discRecordId: null,
+    }]);
+    expect(upgraded.catalog.listOriginalDiscArchives({ detectedDiscId })).toMatchObject([{
+      id: `${key}-archive`, detectedDiscId, fingerprint: rawFingerprint,
+    }]);
+  } finally {
+    upgraded.close();
+  }
+});
+
 function seedEncodeJob(
   databasePath: string,
   key: string,
+  fingerprint = `${key}-fingerprint`,
 ) {
   const sqlite = new DatabaseSync(databasePath);
   const ids = {
@@ -190,7 +227,7 @@ function seedEncodeJob(
       id, optical_drive_id, disc_kind, fingerprint, status, detected_at,
       created_at, updated_at
     ) VALUES (?, ?, 'dvd', ?, 'archived', 1, 1, 1)
-  `).run(ids.disc, ids.drive, `${key}-fingerprint`);
+  `).run(ids.disc, ids.drive, fingerprint);
   sqlite.prepare(`
     INSERT INTO original_disc_archives (
       id, detected_disc_id, disc_kind, archive_format, archive_path,
@@ -206,7 +243,7 @@ function seedEncodeJob(
     ids.archive,
     ids.disc,
     `/originals/${key}.iso`,
-    `${key}-fingerprint`,
+    fingerprint,
   );
   sqlite.prepare(`
     INSERT INTO media_items (id, kind, title, created_at, updated_at)

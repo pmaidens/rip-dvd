@@ -4,7 +4,10 @@ import { expect, it, vi } from "vitest";
 import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-support";
 import type { DiscIntakeOverview } from "@rip-dvd/application";
 
+import { inspectSyntheticDvd } from "../../../../operator-cli/src/disc-record.test-support";
+import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
 import { useDataAccessFixture } from "../../../test/data-access-fixture";
+import { createOperationsResponse } from "../operations/route";
 import { createDiscIntakeRoute } from "./route";
 import { createDiscIntakeEventRoute } from "./events/route";
 import { saveTimingArchive } from "../../../../operator-cli/src/archive-job-timing.test-support.js";
@@ -330,3 +333,61 @@ it("publishes the observation even if checkpoint verification cannot finish", as
     recoveryFixture.dispose();
   }
 }, 15_000);
+
+it("shares Disc Record associations and unresolved reasons between HTTP, SSE and the JSON CLI", async () => {
+  const workflow = createOperatorWorkflowFixture();
+  const access = workflow.openAccess();
+  const stream = new AbortController();
+  try {
+    const known = inspectSyntheticDvd(access, { driveName: "record-http-known" });
+    const incomparable = inspectSyntheticDvd(access, {
+      driveName: "record-http-incomparable", volumeLabel: "DVD_VIDEO", fingerprint: `sha256:${"c".repeat(64)}`,
+    });
+    const cli = await workflow.run(["disc-intake", "overview"]);
+    expect(cli).toMatchObject({ exitCode: 0, result: { drives: [
+      { id: known.drive.id, insertion: { discRecord: { state: "associated", id: expect.any(String) } } },
+      { id: incomparable.drive.id, insertion: { label: null, discRecord: { state: "unresolved", reason: "incomparable_fingerprint" } } },
+    ] } });
+    const { observedAt: _cliTime, ...cliOverview } = cli.result as { observedAt: string };
+    const refresh = await createDiscIntakeRoute(() => access);
+    expect(refresh.status).toBe(200);
+    const { observedAt: _httpTime, ...httpOverview } = await refresh.json();
+    expect(httpOverview).toEqual(cliOverview);
+
+    const events = await createDiscIntakeEventRoute(eventRequest(stream.signal), () => access);
+    const reader = events.body!.getReader();
+    try {
+      const { observedAt: _sseTime, ...sseOverview } = await readEvent(reader);
+      expect(sseOverview).toEqual(cliOverview);
+    } finally {
+      stream.abort();
+      await reader.cancel();
+    }
+
+    for (const [kind, id] of [
+      ["disc-inspections", known.inspection.id],
+      ["disc-inspections", incomparable.inspection.id],
+      ["detected-discs", known.disc.id],
+      ["detected-discs", incomparable.disc.id],
+    ] as const) {
+      const result = await workflow.run(["inspect", kind, id]);
+      const http = await createOperationsResponse(access, new Request(`http://rip-dvd.test/api/operations?kind=${kind}&id=${id}`));
+      expect(http.status).toBe(200);
+      expect(result.exitCode).toBe(0);
+      const detail = await http.json();
+      expect(detail).toEqual(result.result);
+      if (kind === "disc-inspections") {
+        const summary = await workflow.run(["inspect", kind, id, "--view", "summary"]);
+        const summaryHttp = await createOperationsResponse(access,
+          new Request(`http://rip-dvd.test/api/operations?kind=${kind}&id=${id}&view=summary`));
+        expect(summaryHttp.status).toBe(200);
+        const association = { item: { discRecord: detail.item.discRecord } };
+        expect(summary).toMatchObject({ exitCode: 0, result: association });
+        expect(await summaryHttp.json()).toMatchObject(association);
+      }
+    }
+  } finally {
+    access.close();
+    workflow.dispose();
+  }
+});
