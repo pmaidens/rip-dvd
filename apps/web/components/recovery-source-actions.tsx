@@ -4,7 +4,6 @@ import type { createApplicationOperations } from "@rip-dvd/application";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-import { inspectionHref } from "../lib/disc-inspection-navigation";
 import { useDiscIntakeRead, type IntakeRead } from "../lib/use-disc-intake-read";
 import { useRecoverySourceSubmission, type Reconciliation, type Verification } from "../lib/use-recovery-source-submission";
 import { ReadStatus, words } from "./disc-intake-detail-evidence";
@@ -38,13 +37,17 @@ function SpecialistReadStatus({ read, label, heading }: {
     retry={read.reload} focusTarget={heading} />;
 }
 
-function VerificationResult({ verification, lastKnown }: { verification: Verification; lastKnown: boolean }) {
+function VerificationResult({ verification, lastKnown, inspectionDetails }: {
+  verification: Verification;
+  lastKnown: boolean;
+  inspectionDetails(id: string): string;
+}) {
   return <>
     <p className={styles.outcome} role="status">
       {lastKnown && "Last known · "}{words(verification.status)}{verification.outcome && ` · ${verification.outcome}`}
       {!lastKnown && ` · ${verificationCurrentness[verification.currentness]}`}
     </p>
-    <p>Checkpoint revision {verification.checkpointRevision} · <Link href={inspectionHref(verification.discInspectionId)}>Verified Disc Inspection</Link></p>
+    <p>Checkpoint revision {verification.checkpointRevision} · <Link href={inspectionDetails(verification.discInspectionId)}>Verified Disc Inspection</Link></p>
     <details className={styles.disclosure}>
       <summary>Verification evidence</summary>
       <dl className={`${styles.facts} ${styles.sourceFacts}`}>
@@ -229,12 +232,13 @@ function OperationFeedback({ operation, mutation }: { operation: Operation; muta
   </>;
 }
 
-export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRevision, onSettled }: {
+export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRevision, onSettled, inspectionDetails }: {
   archiveId: string;
   recoveryId: string;
   label: string;
   refreshRevision: number;
   onSettled(): void;
+  inspectionDetails(id: string): string;
 }) {
   const url = `/api/archive-recoveries/${encodeURIComponent(recoveryId)}`;
   const polling = { intervalMs: 3000, binding: String(refreshRevision) };
@@ -289,9 +293,10 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
     <section className={styles.sourceSection} aria-labelledby="disc-verification-heading">
       <h3 id="disc-verification-heading" ref={verificationHeading} tabIndex={-1}>DVD Disc Verification</h3>
       <SpecialistReadStatus read={verification} heading={verificationHeading} label="DVD Disc Verification" />
-      {lastVerification ? <VerificationResult verification={lastVerification} lastKnown={!!newVerification || !current(verification)} /> : verification.value && <p>No DVD Disc Verification recorded.</p>}
+      {lastVerification ? <VerificationResult verification={lastVerification} lastKnown={!!newVerification || !current(verification)}
+        inspectionDetails={inspectionDetails} /> : verification.value && <p>No DVD Disc Verification recorded.</p>}
       {verifyAction?.expectedInputs && <p>Verification target for checkpoint revision {verifyAction.expectedInputs.checkpointRevision}.{" "}
-        <Link href={inspectionHref(verifyAction.expectedInputs.discInspectionId)}>Intended Disc Inspection {verifyAction.expectedInputs.discInspectionId}</Link>
+        <Link href={inspectionDetails(verifyAction.expectedInputs.discInspectionId)}>Intended Disc Inspection {verifyAction.expectedInputs.discInspectionId}</Link>
       </p>}
       <button type="button" aria-disabled={!verifyInputs || mutation.blocked} onClick={() => {
         if (verifyInputs) mutation.submit("verification", verifyInputs);
@@ -307,7 +312,7 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
         {!current(confirmation) ? "Last known Operator Disc Confirmation" : lastConfirmation.current ? "Current Operator Disc Confirmation" :
           confirmationUnchecked ? "Recorded Operator Disc Confirmation" : "Previous Operator Disc Confirmation"}
         {` · ${lastConfirmation.verificationOutcome} · Checkpoint revision ${lastConfirmation.checkpointRevision}. `}
-        <Link href={inspectionHref(lastConfirmation.discInspectionId)}>Confirmed Disc Inspection</Link>
+        <Link href={inspectionDetails(lastConfirmation.discInspectionId)}>Confirmed Disc Inspection</Link>
       </p>}
       {confirmation.value?.provenance.imageUsesConfirmedSource &&
         <p>Source-Continuity Risk. Recovered sectors include bytes from a disc admitted by Operator Disc Confirmation.</p>}

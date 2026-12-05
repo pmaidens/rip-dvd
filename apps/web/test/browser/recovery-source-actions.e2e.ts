@@ -40,6 +40,12 @@ test("reads Recovery source availability on the installed saved archive route", 
     for (const reason of action.blockingReasons) await expect(verification).toContainText(reason.message);
   }
   await expect(page.getByRole("region", { name: "Checkpoint reconciliation" })).toBeVisible();
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  const reads = ["verification", "confirmation", "reconciliation"].map((operation) =>
+    page.waitForResponse(`${archive.apiUrl}/${operation}`));
+  await refresh.click();
+  for (const result of await Promise.all(reads)) expect(result.ok()).toBeTruthy();
+  await expect(refresh).toBeFocused();
 });
 
 test("verifies the reviewed insertion and requires fresh acknowledgement when confirmation evidence changes", async ({ page }, info) => {
@@ -129,9 +135,10 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
     } });
   });
 
-  await page.goto(pageUrl);
+  const returnContext = "?drive=synthetic-drive&focus=synthetic-previous-row&previousCursor=synthetic-page";
+  await page.goto(pageUrl + returnContext);
   const verification = page.getByRole("region", { name: "DVD Disc Verification" });
-  await expect(verification.getByRole("link", { name: `Intended Disc Inspection ${firstInspection}` })).toHaveAttribute("href", `/discs/inspections/${firstInspection}`);
+  await expect(verification.getByRole("link", { name: `Intended Disc Inspection ${firstInspection}` })).toHaveAttribute("href", `/discs/inspections/${firstInspection}${returnContext}`);
   await verification.getByRole("button", { name: "Run DVD Disc Verification" }).click();
   await expect(verification).toContainText("queued · Current insertion and checkpoint");
   status = "running";

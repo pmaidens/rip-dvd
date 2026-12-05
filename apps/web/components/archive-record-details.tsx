@@ -73,13 +73,14 @@ function ArchiveState({ item }: { item: OriginalArchiveSummary }) {
   </section>;
 }
 
-function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, href }: {
+function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, href, inspectionDetails }: {
   item: OriginalArchiveSummary;
   lastKnown: boolean;
   refreshRevision: number;
   onSettled(): void;
   refresh(): void;
   href: string;
+  inspectionDetails(id: string): string;
 }) {
   const { recovery, checkpoint } = item;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -102,7 +103,8 @@ function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, h
       <ActionAvailability actions={recovery.availableActions.filter(({ name }) =>
         name !== "reconcile" && !recovery.controls[name].applicable)} lastKnown={lastKnown} />
       <RecoverySourceActions key={recovery.id} archiveId={item.id} recoveryId={recovery.id}
-        label={item.label || "Unlabelled disc"} refreshRevision={refreshRevision} onSettled={onSettled} />
+        label={item.label || "Unlabelled disc"} refreshRevision={refreshRevision} onSettled={onSettled}
+        inspectionDetails={inspectionDetails} />
       <EvidenceDisclosure label="Recovery history">
         <DetailHistoryPage<RecoveryHistoryPage>
           url={`/api/disc-intake/history?${new URLSearchParams({ kind: "original-disc-archives", id: item.id })}`}
@@ -223,7 +225,7 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
         </> : <p>The initial Archive Job is unavailable.</p>}
       </section>
       <RecoveryState key={item.id} item={item} lastKnown={lastKnown} refreshRevision={refreshRevision} onSettled={read.reload}
-        refresh={refreshRecovery} href={archiveDetailHref(kind, id, routeOptions)} />
+        refresh={refreshRecovery} href={archiveDetailHref(kind, id, routeOptions)} inspectionDetails={inspectionDetails} />
     </>}
   </main>;
 }
