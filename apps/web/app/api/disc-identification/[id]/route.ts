@@ -47,6 +47,15 @@ export async function createDiscIdentificationRoute(
     const parameters = new URL(request.url).searchParams;
     return respond(() => {
       const operations = createApplicationOperations(getAccess());
+      if (parameters.has("preview") || parameters.has("queryId")) {
+        if ([...parameters.keys()].some((name) => name !== "preview" && name !== "queryId") ||
+            parameters.getAll("preview").length !== 1 || parameters.getAll("queryId").length !== 1) {
+          throw new InvalidDiscIdentificationInputError("Provide one preview handle and one query ID.");
+        }
+        return operations.resolveDiscIdentificationPreview(id, {
+          queryId: parameters.get("queryId") ?? undefined, handle: parameters.get("preview") ?? undefined,
+        });
+      }
       if (parameters.has("query") || parameters.has("source")) {
         if ([...parameters.keys()].some((name) => name !== "query" && name !== "source") ||
             parameters.getAll("query").length > 1 || parameters.getAll("source").length > 1) {

@@ -2776,6 +2776,28 @@ export interface DiscIdentificationCandidateInput {
   title: string;
 }
 
+export type ArtworkImageContentType = "image/jpeg" | "image/png" | "image/webp";
+
+export type ArtworkVersionInput = TmdbIdentity & {
+  provider: "tmdb";
+  kind: "poster";
+  providerAssetId: string;
+  rendition: string;
+  contentType: ArtworkImageContentType;
+  width: number;
+  height: number;
+};
+
+export type ArtworkVersion = ArtworkVersionInput & { versionId: string };
+
+export interface ArtworkCacheAccess {
+  findPreview(subject: TmdbIdentity): { checkedAt: number; version: ArtworkVersion | null } | null;
+  hasFile(versionId: string): Promise<boolean>;
+  readFile(versionId: string): Promise<{ bytes: Buffer; contentType: ArtworkImageContentType } | null>;
+  recordPreviewDiscovery(subject: TmdbIdentity, checkedAt: number, versionId: string | null): void;
+  publishVersion(input: ArtworkVersionInput, bytes: Uint8Array): Promise<ArtworkVersion>;
+}
+
 export interface DiscIdentificationDecision {
   discRecordId: DiscRecordId;
   identity: DiscIdentificationIdentity | null;
@@ -2792,6 +2814,7 @@ export interface DiscIdentificationAccess {
   } | null;
   findArchiveAttempt(id: DiscRecordId): { job: ArchiveJob; requestStatus: ArchiveRequestStatus } | null;
   signCandidate(input: DiscIdentificationCandidateInput): string;
+  signPreview(discRecordId: DiscRecordId, queryId: string, subject: TmdbIdentity): string;
   save(input: {
     discRecordId: DiscRecordId;
     mutationKey: string;
@@ -3407,6 +3430,7 @@ export interface DataAccess {
   };
   readonly opticalDriveOrder: OpticalDriveOrderAccess;
   readonly discIdentification: DiscIdentificationAccess;
+  readonly artworkCache: ArtworkCacheAccess;
   readonly archiveJobs: ArchiveJobAccess;
   readonly archiveRecoveryWork: ArchiveRecoveryWorkAccess;
   readonly encodeJobs: EncodeJobAccess;

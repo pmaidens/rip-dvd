@@ -20,6 +20,7 @@ export COMPOSE_PROJECT_NAME="$project_name"
 export COMPOSE_FILE="$repository_root/compose.yaml"
 export RIP_DVD_MEDIA_LIBRARY_HOST_PATH=rip-dvd-media
 export RIP_DVD_ORIGINALS_LIBRARY_HOST_PATH=rip-dvd-originals
+export TMDB_ARTWORK_PERMISSION=
 ./install.sh --bin-dir "$temporary_directory/bin" >/dev/null
 installed_cli="$temporary_directory/bin/rip-dvd"
 
@@ -181,10 +182,15 @@ printf '%s\n' "$(invoke disc-identification mark-unidentified "$record_id" --key
   --json '{"expectedDecisionRevision":1}')" | assert_json_fields 'decisionRevision=2' 'identity=null' 'provenance.kind=operator'
 [ "$identified" = "$(invoke disc-identification save "$record_id" --key synthetic-installed-identify --json "$decision")" ]
 printf '%s\n' "$(invoke disc-identification show "$record_id")" | assert_json_fields 'decisionRevision=2' 'identity=null'
-invoke media-item create --key synthetic-installed-candidate --kind movie --title "The Tern Signal" --year 2020 >/dev/null
+invoke media-item create --key synthetic-installed-candidate --kind movie --title "The Tern Signal" --year 2020 \
+  --tmdb-id 17 --tmdb-type movie >/dev/null
 search_result="$(invoke disc-identification search "$record_id" --query "Tern Signal" --source local)"
 printf '%s\n' "$search_result" | assert_json_fields \
   'local.state=results' 'local.candidates.0.title=The Tern Signal' 'provider.state=not_requested'
+query_id="$(printf '%s\n' "$search_result" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).queryId')"
+preview_handle="$(printf '%s\n' "$search_result" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).local.candidates[0].previewHandle')"
+printf '%s\n' "$(invoke disc-identification preview "$record_id" --query-id "$query_id" --handle "$preview_handle")" |
+  assert_json_fields 'state=permission_unavailable' "discRecordId=$record_id" "queryId=$query_id"
 candidate_decision="$(printf '%s\n' "$search_result" | node -e '
   const result = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   process.stdout.write(JSON.stringify({expectedDecisionRevision: 2, candidate: result.local.candidates[0].selection}));

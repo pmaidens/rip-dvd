@@ -2,6 +2,7 @@ import { StaleArchivingReviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
+import { createArtworkCache } from "./artwork-cache.js";
 import { matchesEncodeOutputFilesystemIdentity } from "../encode-output-filesystem-identity.js";
 import type { EncodeJobClaimOptions } from "../encode-claim-snapshot.js";
 import { ArchiveRecoveryPreviewPauseError } from "../archive-recovery-work.js";
@@ -6305,15 +6306,19 @@ export function createDataAccessInternal(
     return outcome;
   }
 
-  function signDiscIdentificationCandidate({
-    discRecordId, expectedDecisionRevision, queryId, subject, title,
-  }: DiscIdentificationCandidateInput, reader: Pick<typeof database, "select"> = database): string {
+  function signDiscIdentificationInput(input: unknown[], reader: Pick<typeof database, "select">): string {
     const { secret } = requireRow(reader.select({ secret: discIdentificationSigningKey.secret })
       .from(discIdentificationSigningKey).where(eq(discIdentificationSigningKey.id, 1)).get(),
     "Disc Identification signing key", "1");
-    return createHmac("sha256", secret).update(JSON.stringify([
+    return createHmac("sha256", secret).update(JSON.stringify(input)).digest("hex");
+  }
+
+  function signDiscIdentificationCandidate({
+    discRecordId, expectedDecisionRevision, queryId, subject, title,
+  }: DiscIdentificationCandidateInput, reader: Pick<typeof database, "select"> = database): string {
+    return signDiscIdentificationInput([
       discRecordId, expectedDecisionRevision, queryId, subject.kind, subject.source, subject.id, title,
-    ])).digest("hex");
+    ], reader);
   }
 
   function findDiscIdentification(
@@ -12289,9 +12294,13 @@ export function createDataAccessInternal(
       }
     },
     notifications: createNotificationAccess(database, now),
+    artworkCache: createArtworkCache(database, normalizedDatabasePath),
     discIdentification: {
       find: findDiscIdentification,
       signCandidate: signDiscIdentificationCandidate,
+      signPreview(discRecordId, queryId, { mediaType, tmdbId }) {
+        return signDiscIdentificationInput(["artwork_preview", discRecordId, queryId, mediaType, tmdbId], database);
+      },
       findObservation(id, inspectionId) {
         return database.select({
           volumeLabel: discInspections.volumeLabel,

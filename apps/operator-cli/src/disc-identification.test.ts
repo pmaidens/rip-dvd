@@ -6,6 +6,75 @@ import { expect, it, vi } from "vitest";
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
+const syntheticPoster = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mMwqiwEAAH9AR1GV+5fAAAAAElFTkSuQmCC", "base64",
+);
+
+it("resolves signed search previews through a shared persistent cache under affirmative permission", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-read-token");
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "");
+  const fetcher = vi.fn(async (input: URL | string) => {
+    const url = new URL(input);
+    if (url.pathname === "/3/configuration") return Response.json({ images: {
+      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w500", "w92", "original", "w154"],
+    } });
+    if (url.pathname === "/3/movie/17") return Response.json({ poster_path: "/synthetic.png" });
+    if (url.href === "https://image.tmdb.org/t/p/w154/synthetic.png") {
+      return new Response(new Uint8Array(syntheticPoster), { headers: { "Content-Type": "image/png" } });
+    }
+    throw new Error("Unexpected provider URL");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const first = inspectSyntheticDvd(access, { driveName: "preview-first", volumeLabel: "TERN SIGNAL" });
+    const second = inspectSyntheticDvd(access, { driveName: "preview-second", volumeLabel: "PAPER OBSERVATORY" });
+    const lookup = { search: async () => [{ id: 17, kind: "movie" as const, title: "Tern Signal", year: 2020 }],
+      getTvDetails: vi.fn(), getTvSeason: vi.fn() };
+    async function search(id: string, query: string) {
+      return (await fixture.run(["disc-identification", "search", id, "--query", query], lookup)).result as {
+        queryId: string;
+        local: { candidates: { previewHandle: string }[] };
+        provider: { candidates: { previewHandle: string }[] };
+      };
+    }
+    const firstId = first.inspection.discRecordId!;
+    const secondId = second.inspection.discRecordId!;
+    access.catalog.createMediaItem({ kind: "movie", title: "Tern Signal", tmdbIdentity: { mediaType: "movie", tmdbId: 17 } });
+    const result = await search(firstId, "Tern Signal");
+    const other = await search(secondId, "Tern");
+    expect(result.local.candidates[0]?.previewHandle).toBe(result.provider.candidates[0]?.previewHandle);
+    const preview = (id: string, searchResult = result, queryId = searchResult.queryId) => fixture.run([
+      "disc-identification", "preview", id, "--query-id", queryId,
+      "--handle", searchResult.provider.candidates[0]!.previewHandle,
+    ]);
+    expect(await preview(firstId)).toMatchObject({ exitCode: 0, result: { state: "permission_unavailable" } });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+    expect(await preview(secondId)).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
+    expect(await preview(firstId, result, other.queryId)).toMatchObject({ exitCode: 2 });
+    const downloaded = await preview(firstId);
+    expect(downloaded).toMatchObject({ exitCode: 0, result: {
+      state: "available", discRecordId: firstId, queryId: result.queryId,
+      provenance: { provider: "tmdb", subject: { mediaType: "movie", tmdbId: 17 }, kind: "poster", rendition: "w154" },
+      media: { versionId: expect.stringMatching(/^[0-9a-f]{64}$/), contentType: "image/png", width: 1, height: 1 },
+    } });
+    const { media } = downloaded.result as { media: { versionId: string; url: string } };
+    expect(media.url).toBe(`/api/artwork/media/${media.versionId}`);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(await preview(secondId, other)).toMatchObject({ exitCode: 0, result: { state: "available", media } });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(downloaded.stdout).not.toMatch(/synthetic-read-token|synthetic\.png|image\.tmdb\.org|catalog\.sqlite/u);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("searches local and provider titles independently and saves the reviewed typed candidate", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();

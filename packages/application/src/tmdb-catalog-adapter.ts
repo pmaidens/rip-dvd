@@ -137,11 +137,17 @@ export function configuredTmdbCatalogLookup(): CatalogMetadataLookup | null {
   return credential ? createTmdbCatalogLookup(credential) : null;
 }
 
-export function createTmdbCatalogLookup(
+export class TmdbRequestError extends Error {
+  constructor(readonly status: number) {
+    super(`TMDB request failed with status ${status}`);
+  }
+}
+
+export function createTmdbRequest(
   credential: TmdbCredential,
   fetcher: CatalogMetadataFetch = fetch,
-): CatalogMetadataLookup {
-  async function request(path: string, parameters?: Record<string, string>) {
+) {
+  return async (path: string, parameters?: Record<string, string>) => {
     const url = new URL(path, "https://api.themoviedb.org/3/");
     url.searchParams.set("language", "en-US");
     for (const [name, value] of Object.entries(parameters ?? {})) {
@@ -159,12 +165,16 @@ export function createTmdbCatalogLookup(
       },
       signal: AbortSignal.timeout(5_000),
     });
-    if (!response.ok) {
-      throw new Error(`TMDB request failed with status ${response.status}`);
-    }
+    if (!response.ok) throw new TmdbRequestError(response.status);
     return response.json() as Promise<unknown>;
-  }
+  };
+}
 
+export function createTmdbCatalogLookup(
+  credential: TmdbCredential,
+  fetcher: CatalogMetadataFetch = fetch,
+): CatalogMetadataLookup {
+  const request = createTmdbRequest(credential, fetcher);
   return {
     async search(query) {
       const result = record(await request("search/multi", {

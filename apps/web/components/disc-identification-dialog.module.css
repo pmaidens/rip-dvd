@@ -52,6 +52,15 @@
 .candidate:has(input:checked) { border-color: #efca84; }
 .candidate input { accent-color: #efca84; }
 .candidate small { display: block; margin-top: .15rem; color: #c8d9cf; }
+.posterFrame {
+  position: relative;
+  flex: 0 0 48px;
+  height: 72px;
+  border-radius: .25rem;
+  background: radial-gradient(circle, #14251e 0 3px, #506c5f 4px 5px, #334a3e 6px 17px, transparent 18px), #14251e;
+}
+.posterFrame[data-poster="available"] { background: #14251e; }
+.poster { width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
 .selection { margin: .8rem 0; color: #f2d095; }
 .error { color: #ffb6a9; }
 .saveStatus:empty, .driveMessage:empty, .archiveStatus:empty { margin: 0; }
@@ -62,6 +71,10 @@
 .save:hover { background: #f8dfae; color: #1b241e; }
 .dialog [aria-disabled="true"] { opacity: .65; cursor: default; }
 .dialog :focus-visible { outline: 2px solid #f2d095; outline-offset: 2px; }
+.credits { margin-top: 1rem; padding-top: .7rem; border-top: 1px solid #334a3e; color: #c8d9cf; font-size: .85rem; }
+.credits a { color: #cae7d7; }
+.credits h3 { margin-bottom: .6rem; }
+.credits p { margin-bottom: 0; }
 
 @media (max-width: 36rem) {
   .dialog { width: calc(100% - 1rem); height: calc(100dvh - 1rem); max-height: calc(100dvh - 1rem); margin: auto; }
