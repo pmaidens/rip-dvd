@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export type InspectionRead<T> = {
   value?: T;
@@ -8,15 +8,18 @@ export type InspectionRead<T> = {
 
 export function useDiscInspectionRead<T>(
   url: string,
-  pollMs?: number,
-): InspectionRead<T> & { reload: () => void } {
-  const [revision, setRevision] = useState(0);
+  polling?: { intervalMs: number; pinUrl?: (url: string, result: T) => string },
+): InspectionRead<T> & { reload: (options?: { refreshHead: boolean }) => void } {
+  const { intervalMs, pinUrl } = polling ?? {};
+  const pinned = useRef<{ url: string; nextUrl: string } | null>(null);
+  const [revision, setRevision] = useState({ count: 0, refreshHead: false });
   const [read, setRead] = useState<InspectionRead<T> & { url: string }>({ url, pending: true });
 
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let loading = false;
+    if (revision.refreshHead || pinned.current?.url !== url) pinned.current = null;
     const { signal } = controller;
 
     const load = async (showPending: boolean) => {
@@ -27,10 +30,13 @@ export function useDiscInspectionRead<T>(
         setRead((previous) => ({ url, value: previous.url === url ? previous.value : undefined, pending: true }));
       }
       try {
-        const response = await fetch(url, { cache: "no-store", signal });
+        const response = await fetch(pinned.current?.nextUrl ?? url, { cache: "no-store", signal });
         if (response.ok) {
           const value: T = await response.json();
-          if (!signal.aborted) setRead({ url, value, pending: false });
+          if (!signal.aborted) {
+            if (pinUrl) pinned.current = { url, nextUrl: pinUrl(url, value) };
+            setRead({ url, value, pending: false });
+          }
         } else if (!signal.aborted) {
           if (response.status === 404 || response.status === 409) {
             setRead({ url, error: response.status === 404 ? "missing" : "stale", pending: false });
@@ -44,24 +50,26 @@ export function useDiscInspectionRead<T>(
         }));
       } finally {
         loading = false;
-        if (!signal.aborted && pollMs !== undefined) timer = setTimeout(() => void load(false), pollMs);
+        if (!signal.aborted && intervalMs !== undefined) timer = setTimeout(() => void load(false), intervalMs);
       }
     };
 
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted) void load(true);
     };
-    if (pollMs !== undefined) window.addEventListener("pageshow", restore);
+    if (intervalMs !== undefined) window.addEventListener("pageshow", restore);
     void load(true);
     return () => {
       controller.abort();
       clearTimeout(timer);
       window.removeEventListener("pageshow", restore);
     };
-  }, [url, revision, pollMs]);
+  }, [url, revision, intervalMs, pinUrl]);
 
   return {
     ...(read.url === url ? read : { pending: true }),
-    reload: () => setRevision((current) => current + 1),
+    reload: (options) => setRevision((current) => ({
+      count: current.count + 1, refreshHead: options?.refreshHead ?? false,
+    })),
   };
 }

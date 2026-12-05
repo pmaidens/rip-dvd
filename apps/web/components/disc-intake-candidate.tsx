@@ -152,11 +152,14 @@ export function DiscIntakeCandidate() {
       }
     };
     readLocation();
+    const cancelFocusRestore = () => { focusToRestore.current = null; };
     const restoreCachedLocation = (event: PageTransitionEvent) => {
       if (event.persisted) readLocation();
     };
     window.addEventListener("popstate", readLocation);
     window.addEventListener("pageshow", restoreCachedLocation);
+    window.addEventListener("pointerdown", cancelFocusRestore, true);
+    window.addEventListener("keydown", cancelFocusRestore, true);
     watcher.current = watchDiscIntake({
       onOverview(snapshot) {
         const focused = document.activeElement;
@@ -172,6 +175,8 @@ export function DiscIntakeCandidate() {
       watcher.current?.dispose();
       window.removeEventListener("popstate", readLocation);
       window.removeEventListener("pageshow", restoreCachedLocation);
+      window.removeEventListener("pointerdown", cancelFocusRestore, true);
+      window.removeEventListener("keydown", cancelFocusRestore, true);
     };
   }, []);
 
@@ -269,6 +274,7 @@ export function DiscIntakeCandidate() {
   }
 
   const inspection = selected?.insertion.state === "empty" ? null : selected?.insertion.inspection;
+  const reportAttemptId = inspection?.reportAttemptId;
   function rememberFocus(key: string) {
     window.history.replaceState({ ...window.history.state, [focusKey]: key }, "");
   }
@@ -357,13 +363,15 @@ export function DiscIntakeCandidate() {
           <DriveObservation drive={selected} lastKnown={lastKnown} />
           {inspection && (
             <div className={styles.inspectionLinks}>
-              <Link href={inspectionHref(inspection.id, selected.id)}
+              <Link href={inspectionHref(inspection.id, { driveId: selected.id })}
                 onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id))}
                 data-intake-focus={inspectionReturnFocus(inspection.id)}>View details</Link>
-              {inspection.reportAttemptId && (
-                <Link href={inspectionHref(inspection.id, selected.id, inspection.reportAttemptId)}
-                  onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id, inspection.reportAttemptId ?? undefined))}
-                  data-intake-focus={inspectionReturnFocus(inspection.id, inspection.reportAttemptId)}>Investigate problem</Link>
+              {reportAttemptId && (
+                <Link href={inspectionHref(inspection.id, {
+                  driveId: selected.id, attemptId: reportAttemptId, triggeringAttemptId: reportAttemptId,
+                })}
+                  onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id, reportAttemptId))}
+                  data-intake-focus={inspectionReturnFocus(inspection.id, reportAttemptId)}>Investigate problem</Link>
               )}
             </div>
           )}

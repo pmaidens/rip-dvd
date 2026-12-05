@@ -165,6 +165,7 @@ export type DiscInspectionHistoryPage<C extends Collection = Collection> = {
   previousCursor: string | null;
   currentAttemptId?: string;
   headAttemptId?: string;
+  pageCursor?: string;
 };
 
 function attemptPage(
@@ -177,13 +178,15 @@ function attemptPage(
   const headId = cursor?.binding ?? current.id;
   const head = headId === current.id ? current.attemptNumber :
     access.discInspections.findAttempt(inspection.id, headId as DiscInspectionAttemptId)?.attemptNumber;
-  if (head === undefined || (cursor && (cursor.position < 1 || cursor.position > head))) {
+  if (head === undefined || (cursor && (cursor.position > head ||
+    (cursor.position === 0 && cursor.direction === "previous")))) {
     throw new DiscInspectionEvidenceError("STALE_CURSOR");
   }
 
+  const fromHead = cursor === null || cursor.position === 0;
   const newer = cursor?.direction === "previous";
   const after = newer ? cursor.position : 0;
-  const through = newer || cursor === null ? head : cursor.position - 1;
+  const through = newer || fromHead ? head : cursor.position - 1;
   const persisted = access.discInspections.pageAttempts(inspection.id, {
     after, through, order: newer ? "oldest" : "newest", limit: query.limit + 1,
   });
@@ -202,8 +205,9 @@ function attemptPage(
   return {
     schemaVersion: 1, inspectionId: inspection.id, collection: "attempts", title: null,
     binding: headId, headAttemptId: headId, currentAttemptId: current.id,
+    pageCursor: query.cursor ?? encodeCursor(query, { binding: headId, position: 0, direction: "next" }),
     availability: "available", reason: null, items,
-    previousCursor: (newer ? hasMore : cursor !== null) && first
+    previousCursor: (newer ? hasMore : !fromHead) && first
       ? encodeCursor(query, { binding: headId, position: first.attemptNumber, direction: "previous" }) : null,
     nextCursor: (newer ? cursor !== null : hasMore) && last
       ? encodeCursor(query, { binding: headId, position: last.attemptNumber, direction: "next" }) : null,

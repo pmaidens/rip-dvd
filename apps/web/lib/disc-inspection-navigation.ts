@@ -1,7 +1,10 @@
-export function inspectionHref(id: string, driveId?: string, attemptId?: string) {
+export function inspectionHref(id: string, {
+  driveId, attemptId, triggeringAttemptId,
+}: { driveId?: string; attemptId?: string; triggeringAttemptId?: string } = {}) {
   const params = new URLSearchParams();
   if (driveId) params.set("drive", driveId);
   if (attemptId) params.set("attempt", attemptId);
+  if (triggeringAttemptId) params.set("fromAttempt", triggeringAttemptId);
   return `/discs/inspections/${encodeURIComponent(id)}${params.size ? `?${params}` : ""}`;
 }
 

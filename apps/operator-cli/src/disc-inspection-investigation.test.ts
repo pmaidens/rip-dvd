@@ -41,7 +41,7 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
     expect(firstPage).toMatchObject({ exitCode: 0, result: {
       items: [{ attemptNumber: 2, outcome: "running" }], nextCursor: expect.any(String), previousCursor: null,
     } });
-    const page = firstPage.result as { currentAttemptId: string; items: { id: string }[]; nextCursor: string };
+    const page = firstPage.result as { currentAttemptId: string; items: { id: string }[]; nextCursor: string; pageCursor: string };
     expect(page.currentAttemptId).toBe(page.items[0]!.id);
     expect(await report(page.currentAttemptId)).toMatchObject({ exitCode: 0, result: {
       availability: "unavailable", text: null,
@@ -57,6 +57,9 @@ it("keeps attempt pages and reports anchored through retries and replacement", a
     } });
     const { previousCursor } = secondPage.result as { previousCursor: string };
     expect(await history(["--limit", "1", "--cursor", previousCursor])).toMatchObject({
+      result: { items: [{ id: page.currentAttemptId, outcome: "failed" }], previousCursor: null },
+    });
+    expect(await history(["--limit", "1", "--cursor", page.pageCursor])).toMatchObject({
       result: { items: [{ id: page.currentAttemptId, outcome: "failed" }], previousCursor: null },
     });
     expect(await history(["--limit", "1"])).toMatchObject({ result: { items: [{ attemptNumber: 3 }] } });

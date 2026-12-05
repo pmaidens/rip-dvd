@@ -32,6 +32,13 @@ function historyUrl(id: string, collection: HistoryCollection, title?: number, c
   return `/api/disc-intake/history?${params}`;
 }
 
+function pinAttemptPage(url: string, { pageCursor }: DiscInspectionHistoryPage) {
+  if (!pageCursor) return url;
+  const params = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  params.set("cursor", pageCursor);
+  return `/api/disc-intake/history?${params}`;
+}
+
 function words(code: string) {
   return code.replaceAll("_", " ");
 }
@@ -54,35 +61,37 @@ function ReadStatus({ read, missing, stale, unavailable, retry, startOver }: {
   return read.pending && !read.value ? <p role="status">Loading…</p> : null;
 }
 
-function HistoryPage<C extends HistoryCollection>({ id, collection, title, currentAttemptId, children }: {
+function HistoryPage<C extends HistoryCollection>({ id, collection, title, children }: {
   id: string;
   collection: C;
   title?: number;
-  currentAttemptId?: string;
-  children: (items: DiscInspectionHistoryItem<C>[]) => ReactNode;
+  children: (page: DiscInspectionHistoryPage<C>) => ReactNode;
 }) {
   const [cursor, setCursor] = useState<string>();
-  const read = useDiscInspectionRead<DiscInspectionHistoryPage<C>>(historyUrl(id, collection, title, cursor));
+  const read = useDiscInspectionRead<DiscInspectionHistoryPage<C>>(
+    historyUrl(id, collection, title, cursor),
+    collection === "attempts" ? { intervalMs: 3000, pinUrl: pinAttemptPage } : undefined,
+  );
   const page = read.value;
 
   function firstPage() {
-    if (cursor === undefined) read.reload();
+    if (cursor === undefined) read.reload({ refreshHead: true });
     else setCursor(undefined);
   }
 
   return (
     <div className={styles.collection}>
       <ReadStatus read={read} missing="The requested record or title is unavailable."
-        stale="This page no longer matches the recorded evidence." retry={read.reload} startOver={firstPage} />
+        stale="This page no longer matches the recorded evidence." retry={() => read.reload()} startOver={firstPage} />
       {collection === "attempts" && page && (
         <div className={styles.controls}>
           <button type="button" onClick={firstPage}>Refresh history</button>
-          {currentAttemptId && page.headAttemptId !== currentAttemptId &&
+          {page.headAttemptId !== page.currentAttemptId &&
             <p role="status">A newer attempt is available. Refresh history to see it.</p>}
         </div>
       )}
       {page?.reason && <p>{page.reason}</p>}
-      {page?.availability === "available" && (page.items.length > 0 ? children(page.items) :
+      {page?.availability === "available" && (page.items.length > 0 ? children(page) :
         <p>No {labels[collection].toLowerCase()} recorded.</p>)}
       {(page?.previousCursor || page?.nextCursor || cursor) && (
         <div className={styles.controls} role="group" aria-label={`Page ${labels[collection].toLowerCase()}`}>
@@ -117,7 +126,7 @@ function TitleEvidence({ id, title }: { id: string; title: DiscInspectionHistory
       {(["chapters", "audio", "subtitles"] as const).map((collection) => (
         <EvidenceDisclosure key={collection} label={labels[collection]}>
           <HistoryPage id={id} collection={collection} title={title.number}>
-            {(items) => (
+            {({ items }) => (
               <ul className={styles.evidenceItems}>
                 {items.map((entry) => "number" in entry ? (
                   <li key={entry.number}>Chapter {entry.number}</li>
@@ -143,7 +152,7 @@ function TechnicalEvidence({ id }: { id: string }) {
   return (
     <EvidenceDisclosure label="Technical evidence">
       <HistoryPage id={id} collection="titles">
-        {(titles) => (
+        {({ items: titles }) => (
           <ul className={styles.items}>
             {titles.map((title) => (
               <li key={title.number}><TitleEvidence id={id} title={title} /></li>
@@ -188,7 +197,7 @@ function DisplayedReport({ id, attemptId, currentAttemptId, closeHref }: {
   return (
     <>
       <Link href={closeHref} scroll={false}>Close report</Link>
-      <ReadStatus read={read} missing="This attempt is unavailable for the Disc Inspection." retry={read.reload} />
+      <ReadStatus read={read} missing="This attempt is unavailable for the Disc Inspection." retry={() => read.reload()} />
       {report && (
         <>
           <p>
@@ -231,8 +240,9 @@ function InspectionState({ item }: { item: DiscInspectionSummary }) {
 export function DiscInspectionDetails({ id }: { id: string }) {
   const params = useSearchParams();
   const attemptId = params.get("attempt");
+  const triggeringAttemptId = params.get("fromAttempt") ?? undefined;
   const summaryQuery = new URLSearchParams({ kind: "disc-inspections", id, view: "summary" });
-  const read = useDiscInspectionRead<{ item: DiscInspectionSummary }>(`/api/operations?${summaryQuery}`, 3000);
+  const read = useDiscInspectionRead<{ item: DiscInspectionSummary }>(`/api/operations?${summaryQuery}`, { intervalMs: 3000 });
   const item = read.value?.item;
   const driveId = params.get("drive") || item?.opticalDriveId;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -246,13 +256,13 @@ export function DiscInspectionDetails({ id }: { id: string }) {
     <main className={styles.details}>
       <header className={styles.header}>
         <div>
-          <Link href={candidateHref(driveId, inspectionReturnFocus(id, attemptId ?? undefined))}>Back to Disc intake</Link>
+          <Link href={candidateHref(driveId, inspectionReturnFocus(id, triggeringAttemptId))}>Back to Disc intake</Link>
           <h1 ref={heading} tabIndex={-1}>Disc Inspection</h1>
         </div>
-        <button type="button" onClick={read.reload}>Refresh</button>
+        <button type="button" onClick={() => read.reload()}>Refresh</button>
       </header>
 
-      <ReadStatus read={read} missing="This Disc Inspection is unavailable." retry={read.reload}
+      <ReadStatus read={read} missing="This Disc Inspection is unavailable." retry={() => read.reload()}
         unavailable={item ? "Current state is temporarily unavailable. Showing the last known state." : undefined} />
       {item && <InspectionState item={item} />}
 
@@ -260,7 +270,7 @@ export function DiscInspectionDetails({ id }: { id: string }) {
         <section className={styles.panel} aria-labelledby="inspection-report-heading">
           <h2 id="inspection-report-heading" ref={reportHeading} tabIndex={-1}>Attempt report</h2>
           <DisplayedReport key={attemptId} id={id} attemptId={attemptId}
-            currentAttemptId={item?.currentAttemptId} closeHref={inspectionHref(id, driveId)} />
+            currentAttemptId={item?.currentAttemptId} closeHref={inspectionHref(id, { driveId, triggeringAttemptId })} />
         </section>
       )}
 
@@ -268,25 +278,28 @@ export function DiscInspectionDetails({ id }: { id: string }) {
         <>
           <section className={styles.panel} aria-labelledby="inspection-history-heading">
             <h2 id="inspection-history-heading">Attempt history</h2>
-            <HistoryPage id={id} collection="attempts" currentAttemptId={item?.currentAttemptId}>
-              {(attempts) => (
+            <HistoryPage id={id} collection="attempts">
+              {({ items: attempts, currentAttemptId }) => (
                 <ol className={styles.items}>
                   {attempts.map((attempt) => {
-                    const current = item && attempt.id === item.currentAttemptId;
-                    const currentRunning = current && item.status === "running" && item.phase !== "retry_wait";
+                    const current = attempt.id === currentAttemptId;
                     return (
                       <li className={styles.attempt} key={attempt.id}>
                         <div>
                           <strong>Attempt {attempt.attemptNumber}</strong>
                           {current && <span className={styles.current}>Current attempt</span>}
                         </div>
-                        <p className={styles.outcome}>{words(currentRunning ? item.status : attempt.outcome)}
-                          {" · "}{words(currentRunning ? item.phase : attempt.phase)}</p>
+                        <p className={styles.outcome}>{words(attempt.outcome)}
+                          {" · "}{words(attempt.phase)}</p>
                         <time dateTime={attempt.startedAt}>{new Date(attempt.startedAt).toLocaleString()}</time>
-                        {attempt.hasReport && <Link href={inspectionHref(id, driveId, attempt.id)} scroll={false}
-                          aria-current={attemptId === attempt.id ? "true" : undefined}>
-                          View report for attempt {attempt.attemptNumber}
-                        </Link>}
+                        {attempt.hasReport ? (
+                          <Link href={inspectionHref(id, { driveId, attemptId: attempt.id, triggeringAttemptId })} scroll={false}
+                            aria-current={attemptId === attempt.id ? "true" : undefined}>
+                            View report for attempt {attempt.attemptNumber}
+                          </Link>
+                        ) : (attempt.outcome === "failed" || attempt.outcome === "aborted" || attempt.outcome === "interrupted") && (
+                          <p>Report unavailable</p>
+                        )}
                       </li>
                     );
                   })}

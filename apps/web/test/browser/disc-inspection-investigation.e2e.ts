@@ -2,7 +2,6 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { createDataAccess } from "@rip-dvd/data-access";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 const candidate = "/discs/candidate";
@@ -10,7 +9,8 @@ const reviewDirectory = process.env.RIP_DVD_INSPECTION_REVIEW_DIR;
 
 test.use({ video: reviewDirectory ? "on" : "retain-on-failure" });
 
-function openAccess() {
+async function openAccess() {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
   return createDataAccess({ databasePath: resolve(browserDataRoot, "rip-dvd.sqlite") });
 }
 
@@ -21,7 +21,7 @@ async function capture(page: Page, name: string) {
 }
 
 test("keeps an open report through retry, reload and navigation, and restores intake focus", async ({ page }, info) => {
-  const access = openAccess();
+  const access = await openAccess();
   try {
     const drive = access.catalog.upsertOpticalDrive({
       devicePath: `/dev/synthetic-browser-report-${info.project.name}`,
@@ -96,6 +96,10 @@ test("keeps an open report through retry, reload and navigation, and restores in
     await expect(page.getByText("Attempt 2", { exact: true })).toBeVisible();
     await expect(page.getByText("Current attempt", { exact: true })).toBeVisible();
     await expect(report).toHaveText(displayed!);
+    access.discInspections.record(later.claim!, { type: "fail", reasonCode: "invalid_metadata" });
+    await expect(page.getByRole("link", { name: "View report for attempt 2" })).toBeVisible();
+    await expect(page.getByText("A newer attempt is available.", { exact: false })).toHaveCount(0);
+    await expect(report).toHaveText(displayed!);
     if (info.project.name === "narrow-mobile") await capture(page, "inspection-report-phone-after-retry");
 
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
@@ -125,8 +129,57 @@ test("keeps an open report through retry, reload and navigation, and restores in
   }
 });
 
+test("returns focus to the original carousel link after opening or closing a report", async ({ page }, info) => {
+  const access = await openAccess();
+  try {
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-browser-focus-${info.project.name}`, isPresent: true, isEnabled: true,
+    });
+    const { claim } = access.discInspections.beginOrResume({
+      opticalDriveId: drive.id, mediaGeneration: "synthetic-focus", mediaCapacityBytes: 2048,
+    });
+    access.discInspections.record(claim!, { type: "fail", reasonCode: "metadata_read_failed" });
+
+    await page.goto(`${candidate}?drive=${drive.id}`);
+    const view = page.getByRole("link", { name: "View details" });
+    const investigate = page.getByRole("link", { name: "Investigate problem" });
+    const back = page.getByRole("link", { name: "Back to Disc intake" });
+    const heading = page.getByRole("heading", { name: "Disc Inspection", exact: true });
+    const reportHeading = page.getByRole("heading", { name: "Attempt report", exact: true });
+
+    await view.click();
+    await page.getByRole("link", { name: "View report for attempt 1" }).click();
+    await expect(reportHeading).toBeFocused();
+    await back.click();
+    await expect(view).toBeFocused();
+
+    await investigate.click();
+    await page.getByRole("link", { name: "Close report" }).click();
+    await expect(heading).toBeFocused();
+    await back.click();
+    await expect(investigate).toBeFocused();
+
+    await view.click();
+    let releaseObservation!: () => void;
+    const held = new Promise<void>((resolveHeld) => { releaseObservation = resolveHeld; });
+    await page.route((url) => url.pathname === "/api/disc-intake", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await back.click();
+    const refresh = page.getByRole("button", { name: "Refresh" });
+    await refresh.press("Tab");
+    const destination = await page.evaluate(() => document.activeElement?.textContent);
+    releaseObservation();
+    await expect(view).toBeVisible();
+    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe(destination);
+  } finally {
+    access.close();
+  }
+});
+
 test("loads technical evidence on demand and recovers a failed or stale section locally", async ({ page }, info) => {
-  const access = openAccess();
+  const access = await openAccess();
   try {
     const drive = access.catalog.upsertOpticalDrive({
       devicePath: `/dev/synthetic-browser-evidence-${info.project.name}`, displayName: "Synthetic technical evidence drive",
@@ -195,7 +248,7 @@ test("distinguishes missing records and attempts with no retained report", async
   await expect(page.getByText("This Disc Inspection is unavailable.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to Disc intake" })).toBeVisible();
 
-  const access = openAccess();
+  const access = await openAccess();
   try {
     const drive = access.catalog.upsertOpticalDrive({
       devicePath: `/dev/synthetic-browser-unrecorded-${info.project.name}`, isEnabled: true, isPresent: true,
