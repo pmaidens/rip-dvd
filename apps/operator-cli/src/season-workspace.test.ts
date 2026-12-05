@@ -152,10 +152,11 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
       outputPath: join(fixture.mediaLibraryPath, "synthetic-legacy-episode.mkv"),
     });
     access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-legacy-worker")!);
-    access.catalog.correctDiscSelection(priorSelection.id, {
-      originalDiscArchiveId: archiveId, mediaItemId: gap, sourceIdentity: archiveTitle,
+    const correctedLegacy = access.catalog.correctDiscSelection(priorSelection.id, {
+      originalDiscArchiveId: archiveId, mediaItemId: gap,
+      sourceIdentity: { kind: "dvd_chapters", titleNumber: 1, chapterStart: 1, chapterEnd: 1 },
       catalogRevision: archiveRevision(),
-    });
+    }).discSelection;
     const reopened = access.discCatalog.reopen({
       discRecordId: firstId, mutationKey: "synthetic-reopen",
       expected: saved.expected, completedRevisionId: saved.completed!.id,
@@ -176,6 +177,27 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
     } });
     expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({ exitCode: 0 });
 
+    const legacyReadback = new DatabaseSync(fixture.databasePath);
+    try {
+      legacyReadback.prepare("INSERT INTO legacy_catalog_associations (archive_id, disc_record_id) VALUES (?, ?)")
+        .run(archiveId, firstId);
+      legacyReadback.prepare("INSERT INTO legacy_catalog_selection_links (selection_id, archive_id, outcome) VALUES (?, ?, ?)")
+        .run(correctedLegacy.id, archiveId, JSON.stringify({
+          selectionId: correctedLegacy.id, mediaItemId: gap, archiveId, status: "unresolved", reason: "unsupported_tv_chapters",
+        }));
+    } finally {
+      legacyReadback.close();
+    }
+    expect(await run(laterId)).toMatchObject({ exitCode: 0, result: {
+      roster: { episodeCount: 2, coveredByOtherDiscs: 1 },
+      page: { items: [
+        { id: arrival, coverage: { status: "cataloged_elsewhere", uncertainSources: [] } },
+        { id: gap, coverage: { status: "missing", uncertainSources: [{
+          discRecordId: firstId, archiveId, selectionId: correctedLegacy.id, reason: "unsupported_tv_chapters",
+        }] } },
+      ] },
+    } });
+
     const completed = access.discCatalog.save({
       discRecordId: firstId, mutationKey: "synthetic-correction-complete", kind: "tv_show", intent: "complete",
       reviewedCompletedRevisionId: saved.completed!.id,
@@ -192,6 +214,10 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
           completedRevisionId: completed.completed!.id, savedArchiveIds: [archiveId],
         }] } },
       ] },
+    } });
+    expect(await run(firstId, "--collection", "dispositions")).toMatchObject({ exitCode: 0, result: {
+      state: "completed",
+      page: { items: [{ kind: "title" }, { kind: "legacy_issue", reason: "unsupported_tv_chapters" }] },
     } });
 
     const identified = access.discIdentification.find(firstId)!;
@@ -259,8 +285,10 @@ it("projects reviewed proposals and keeps metadata confidence when a draft's sou
   try {
     const { inspection: earlier } = inspectSyntheticDvd(access, { driveName: "proposal-earlier" });
     const { inspection: later } = inspectSyntheticDvd(access, { driveName: "proposal-later", titleCount: 2 });
+    const { inspection: pending } = inspectSyntheticDvd(access, { driveName: "proposal-pending", durationSeconds: 2300 });
     const earlierId = earlier.discRecordId!;
     const id = later.discRecordId!;
+    const pendingId = pending.discRecordId!;
     const title = "Synthetic Signal";
     const tmdbId = 251;
     const show = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
@@ -270,6 +298,7 @@ it("projects reviewed proposals and keeps metadata confidence when a draft's sou
     });
     identifyShow(access, earlierId, title, tmdbId);
     identifyShow(access, id, title, tmdbId);
+    identifyShow(access, pendingId, title, tmdbId);
     const observed = access.discCatalog.read(id);
     const [feature, menu] = observed.layout!.titles;
     const { rosterRevision } = access.discCatalog.readRoster(season.id);
@@ -294,6 +323,13 @@ it("projects reviewed proposals and keeps metadata confidence when a draft's sou
       id: episode.id, coverage: { status: "proposed", currentDisc: { completed: [], draft: null, proposed: [{ action: "map" }] } },
     }] } } });
     access.discCatalog.save({ ...candidate, proposalRef, mutationKey: "synthetic-save-proposal", edits: [] });
+    const pendingCatalog = access.discCatalog.read(pendingId);
+    const pendingRef = access.discCatalog.recordProposal({
+      ...candidate, discRecordId: pendingId, expected: pendingCatalog.expected,
+      edits: [{
+        ...candidate.edits[0], source: { kind: "whole_title", layoutTitleId: pendingCatalog.layout!.titles[0]!.layoutTitleId },
+      }],
+    });
 
     const older = access.discCatalog.read(earlierId);
     access.discCatalog.save({
@@ -312,6 +348,88 @@ it("projects reviewed proposals and keeps metadata confidence when a draft's sou
           status: "conflicting", otherDiscCount: 1, conflicts: [{ code: "ALTERNATE_SOURCES_CHANGED" }],
           currentDisc: { proposed: [], draft: [{ evidence: { kind: "proposal", proposalRef } }] },
         },
+      }] },
+    } });
+    expect(await fixture.run(["disc-catalog", "show", pendingId], null)).toMatchObject({ exitCode: 0, result: {
+      draftRevision: null,
+      proposal: { proposalRef: pendingRef, status: "needs_review" },
+      page: { items: [{
+        id: episode.id, metadata: { confidence: "locally_approved" },
+        coverage: { status: "conflicting", conflicts: [{ code: "ALTERNATE_SOURCES_CHANGED" }] },
+      }] },
+    } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("names proposed roster entries and matches adopted Episodes by provider identity", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "proposed-roster" });
+    const id = inspection.discRecordId!;
+    const title = "Synthetic Weather Station";
+    const tmdbId = 252;
+    identifyShow(access, id, title, tmdbId);
+    const observed = access.discCatalog.read(id);
+    const layoutTitleId = observed.layout!.titles[0]!.layoutTitleId;
+    const snapshot = {
+      tvShowTmdbId: tmdbId, seasonNumber: 1, locale: "en-US",
+      fetchedAt: "2025-01-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z",
+      entries: [{ entryId: "synthetic-storm", tmdbEpisodeId: 713, episodeNumber: 2, title: "Storm Warning", order: 0 }],
+    };
+    const snapshotRef = access.discCatalog.recordTmdbRosterSnapshot(snapshot);
+    const input = {
+      discRecordId: id, expected: observed.expected, kind: "tv_show", intent: "save_draft",
+      season: { seasonNumber: 1, create: true }, subject: { create: { title } },
+      rosterChanges: { snapshot: { snapshotRef, acceptedEntryIds: ["synthetic-storm"] } },
+      edits: [{
+        action: "map", role: "episode", source: { kind: "whole_title", layoutTitleId }, target: { clientRef: "synthetic-storm" },
+      }],
+    } as const;
+    const ref = access.discCatalog.recordProposal(input);
+    const run = (...flags: string[]) => fixture.run(["disc-catalog", "show", id, ...flags], null);
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      roster: null,
+      proposal: { proposalRef: ref, status: "proposed", episodeCount: 1 },
+      page: { availability: "available", count: 1, items: [{
+        kind: "proposed_episode", id: null, clientRef: "synthetic-storm", name: "Storm Warning", code: "S01E02",
+        provider: { snapshotRef, entry: { tmdbEpisodeId: 713 } },
+      }] },
+    } });
+    expect(await run("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+      page: { items: [{ titleNumber: 1, proposedDispositions: [{
+        targetEpisode: { id: null, name: "Storm Warning", episodeNumber: 2, provider: { snapshotRef } },
+      }] }] },
+    } });
+    const adopted = access.discCatalog.save({ ...input, mutationKey: "synthetic-adopt-storm", edits: [] });
+    const { episodes: [episode], rosterRevision } = access.discCatalog.readRoster(adopted.seasonId!);
+    const continuing = {
+      ...input, expected: adopted.expected, subject: undefined,
+      season: { seasonId: adopted.seasonId!, expectedRosterRevision: rosterRevision },
+    };
+    const existingRef = access.discCatalog.recordProposal(continuing);
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      roster: { episodeCount: 1 },
+      proposal: { proposalRef: existingRef, episodeCount: 0 },
+      page: { count: 1, items: [{
+        id: episode!.id, coverage: { status: "proposed", currentDisc: { proposed: [{
+          targetEpisode: { id: episode!.id, name: "Storm Warning" },
+        }] } },
+      }] },
+    } });
+
+    const expiredRef = access.discCatalog.recordTmdbRosterSnapshot({ ...snapshot, expiresAt: "2025-02-01T00:00:00.000Z" });
+    access.discCatalog.recordProposal({
+      ...continuing, rosterChanges: { snapshot: { snapshotRef: expiredRef, acceptedEntryIds: ["synthetic-storm"] } },
+    });
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      proposal: { status: "needs_review", snapshotState: "expired" },
+      page: { items: [{
+        id: episode!.id, name: "Storm Warning", metadata: { confidence: "locally_approved", provider: { snapshotRef } },
+        coverage: { status: "conflicting", conflicts: [{ code: "PROPOSAL_ROSTER_EVIDENCE_UNAVAILABLE" }] },
       }] },
     } });
   } finally {

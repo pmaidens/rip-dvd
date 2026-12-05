@@ -1,0 +1,122 @@
+import type {
+  ConsistentReadAccess, DiscCatalogChanges, DiscCatalogState, EpisodeSourceCoverage, MediaItemId, SeasonRoster,
+} from "@rip-dvd/data-access";
+
+type ProviderEntry = NonNullable<ReturnType<ConsistentReadAccess["seasonWorkspace"]["readProposedRoster"]>>;
+type ProposalEdit = DiscCatalogChanges["edits"][number];
+
+interface ProposedEpisode {
+  clientRef: string;
+  id: MediaItemId | null;
+  name: string;
+  episodeNumber: number | null;
+  missingName: boolean;
+  source: "local" | "tmdb";
+  provider: (Omit<ProviderEntry, "entries"> & { entry: ProviderEntry["entries"][number] }) | null;
+}
+
+export type WorkspaceProposalEdit = ProposalEdit & { targetEpisode: ProposedEpisode | null };
+
+export function sameEpisodeSources(left: readonly EpisodeSourceCoverage[], right: readonly EpisodeSourceCoverage[]) {
+  const keys = (sources: readonly EpisodeSourceCoverage[]) => sources.map(({ discRecordId, completedRevisionId, mappingId }) =>
+    JSON.stringify([discRecordId, completedRevisionId, mappingId])).sort();
+  if (left.length !== right.length) return false;
+  const current = keys(right);
+  return keys(left).every((reference, index) => reference === current[index]);
+}
+
+export function readWorkspaceProposal(
+  access: ConsistentReadAccess,
+  state: DiscCatalogState,
+  seasonNumber: number | null,
+  roster: SeasonRoster | null,
+) {
+  const identification = state.identification.identity;
+  if (!identification || !state.layout) return null;
+  const recorded = access.seasonWorkspace.findCurrentProposal({
+    discRecordId: state.discRecordId,
+    expected: state.expected,
+    kind: identification.kind,
+    season: roster ? { id: roster.season.id, rosterRevision: roster.rosterRevision }
+      : seasonNumber === null ? null : { number: seasonNumber },
+  });
+  if (!recorded) return null;
+
+  const changes = recorded.input;
+  const rosterChanges = changes.kind === "tv_show" ? changes.rosterChanges : undefined;
+  const snapshotInput = rosterChanges?.snapshot;
+  const snapshot = snapshotInput
+    ? access.seasonWorkspace.readProposedRoster(snapshotInput.snapshotRef, snapshotInput.acceptedEntryIds) : null;
+  const snapshotState = !snapshotInput ? "not_used" as const
+    : !snapshot || snapshotInput.acceptedEntryIds.length !== snapshot.entries.length ? "unavailable" as const
+    : Date.parse(snapshot.expiresAt) <= Date.now() ? "expired" as const : "available" as const;
+  const snapshotNeedsReview = snapshotState === "expired" || snapshotState === "unavailable";
+
+  const episodesById = new Map(roster?.episodes.map((episode) => [episode.id, episode]));
+  const episodesByProviderId = new Map(roster?.episodes.flatMap((episode) =>
+    episode.provider ? [[episode.provider.tmdbEpisodeId, episode] as const] : []));
+  const proposedEpisodes = new Map<string, ProposedEpisode>();
+  for (const { clientRef, title, episodeNumber } of rosterChanges?.manual ?? []) {
+    const name = title?.trim();
+    proposedEpisodes.set(clientRef, {
+      clientRef, id: null, name: name || `Episode ${episodeNumber}`, episodeNumber,
+      missingName: !name, source: "local", provider: null,
+    });
+  }
+  if (snapshot) {
+    const { entries, ...provenance } = snapshot;
+    for (const entry of entries) {
+      const existing = episodesByProviderId.get(entry.tmdbEpisodeId);
+      proposedEpisodes.set(entry.entryId, {
+        clientRef: entry.entryId, id: existing?.id ?? null, name: existing?.title ?? entry.title,
+        episodeNumber: existing?.episodeNumber ?? entry.episodeNumber, missingName: existing?.missingName ?? false,
+        source: "tmdb", provider: { ...provenance, entry },
+      });
+    }
+  }
+
+  const inspectedIds = new Set(state.layout.titles.map(({ layoutTitleId }) => layoutTitleId));
+  const edits = changes.edits.flatMap<WorkspaceProposalEdit>((edit) => {
+    if (!inspectedIds.has(edit.action === "map" ? edit.source.layoutTitleId : edit.layoutTitleId)) return [];
+    if (edit.action !== "map" || edit.role !== "episode") return [{ ...edit, targetEpisode: null }];
+    const target = edit.target;
+    if ("clientRef" in target) return [{ ...edit, targetEpisode: proposedEpisodes.get(target.clientRef) ?? null }];
+    const existing = episodesById.get(target.episodeId);
+    return [{ ...edit, targetEpisode: existing ? {
+      clientRef: existing.id, id: existing.id, name: existing.title, episodeNumber: existing.episodeNumber,
+      missingName: existing.missingName, source: existing.provider ? "tmdb" : "local", provider: null,
+    } : null }];
+  });
+  const mappedEpisodeIds = new Set(edits.flatMap(({ targetEpisode }) =>
+    targetEpisode?.id ? [targetEpisode.id] : []));
+  const otherSources = new Map<MediaItemId, EpisodeSourceCoverage[]>();
+  for (const source of access.discCatalog.readEpisodeCoverage([...mappedEpisodeIds])) {
+    if (source.discRecordId === state.discRecordId) continue;
+    const members = otherSources.get(source.episodeId) ?? [];
+    members.push(source);
+    otherSources.set(source.episodeId, members);
+  }
+
+  const needsOverlapReview = new Set<MediaItemId>();
+  for (const id of mappedEpisodeIds) {
+    const reviewed = changes.reviewedOtherSources?.filter(({ episodeId }) => episodeId === id) ?? [];
+    if (!sameEpisodeSources(reviewed, otherSources.get(id) ?? [])) needsOverlapReview.add(id);
+  }
+  const entries = [...proposedEpisodes.values()].filter(({ id }) => id === null)
+    .sort((left, right) => (left.episodeNumber ?? 0) - (right.episodeNumber ?? 0) || left.clientRef.localeCompare(right.clientRef));
+  const status = needsOverlapReview.size || snapshotNeedsReview ? "needs_review" as const : "proposed" as const;
+
+  return {
+    header: {
+      proposalRef: recorded.id, status, snapshotState, rosterSnapshotRef: snapshotInput?.snapshotRef ?? null,
+      subject: changes.subject ?? null, season: changes.kind === "tv_show" ? changes.season : null,
+      episodeCount: entries.length,
+    },
+    edits,
+    entries,
+    needsOverlapReview,
+    snapshotNeedsReview,
+  };
+}
+
+export type WorkspaceProposal = ReturnType<typeof readWorkspaceProposal>;

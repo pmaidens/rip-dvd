@@ -6,10 +6,25 @@ import type { DiscCatalogExpected, DiscCatalogKind, TmdbRosterSnapshot } from ".
 import type { DiscRecordId, MediaItemId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import {
-  discCatalogDispositions, discCatalogProposals, discCatalogs, episodeRosterMetadata, mediaItems, tmdbRosterSnapshots,
+  discCatalogDispositions, discCatalogProposals, discCatalogs, discSelections, episodeRosterMetadata,
+  legacyCatalogAssociation, legacyCatalogSelectionLinks, mediaItems, tmdbRosterSnapshots,
 } from "./schema.js";
 
 type Reader = Pick<ReturnType<typeof drizzle>, "select">;
+
+const unresolvedLegacySource = and(
+  eq(discSelections.isCatalogActive, true),
+  sql`json_extract(${legacyCatalogSelectionLinks.outcome}, '$.status') = 'unresolved'`,
+);
+
+function legacySelectionSources(reader: Reader) {
+  return reader.select({
+    discRecordId: legacyCatalogAssociation.discRecordId,
+    outcome: legacyCatalogSelectionLinks.outcome,
+  }).from(legacyCatalogSelectionLinks)
+    .innerJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, legacyCatalogSelectionLinks.archiveId))
+    .innerJoin(discSelections, eq(discSelections.id, legacyCatalogSelectionLinks.selectionId));
+}
 
 export function createSeasonWorkspaceReads(reader: Reader) {
   return {
@@ -43,7 +58,18 @@ export function createSeasonWorkspaceReads(reader: Reader) {
         revision.update(JSON.stringify([episodeId, references]));
         if (otherDiscs !== 0) coveredByOtherDiscs++;
       }
+      const uncertain = legacySelectionSources(reader)
+        .innerJoin(mediaItems, eq(mediaItems.id, discSelections.mediaItemId))
+        .where(and(eq(mediaItems.parentId, seasonId), eq(mediaItems.kind, "episode"), unresolvedLegacySource))
+        .orderBy(asc(legacyCatalogSelectionLinks.selectionId)).all();
+      revision.update(JSON.stringify(uncertain));
       return { revision: revision.digest("hex"), coveredByOtherDiscs };
+    },
+    readUncertainSources(episodeIds: readonly MediaItemId[]) {
+      return legacySelectionSources(reader)
+        .where(and(inArray(discSelections.mediaItemId, [...episodeIds]), unresolvedLegacySource))
+        .orderBy(asc(legacyCatalogSelectionLinks.selectionId)).all()
+        .flatMap(({ discRecordId, outcome }) => outcome.status === "unresolved" ? [{ discRecordId, ...outcome }] : []);
     },
     findCurrentProposal(input: {
       discRecordId: DiscRecordId;
@@ -66,6 +92,14 @@ export function createSeasonWorkspaceReads(reader: Reader) {
         sql`json_extract(${changes}, '$.expected.draftRevision') is ${expected.draftRevision}`,
         seasonFilter ?? undefined,
       )).orderBy(desc(sql`rowid`)).limit(1).get() ?? null;
+    },
+    readProposedRoster(snapshotRef: string, entryIds: readonly string[]) {
+      const row = reader.select({ value: tmdbRosterSnapshots.value }).from(tmdbRosterSnapshots)
+        .where(eq(tmdbRosterSnapshots.id, snapshotRef)).get();
+      if (!row) return null;
+      const { entries, ...provenance } = row.value;
+      const accepted = new Set(entryIds);
+      return { ...provenance, snapshotRef, entries: entries.filter(({ entryId }) => accepted.has(entryId)) };
     },
     readEpisodeProviderEvidence(episodeIds: readonly MediaItemId[]) {
       const value = tmdbRosterSnapshots.value;
