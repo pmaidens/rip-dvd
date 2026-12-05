@@ -126,7 +126,7 @@ it("initializes the shared drive order from existing registrations on upgrade", 
 it("upgrades only Disc Inspection attempt progress still attributable to that attempt", () => {
   const databasePath = createDatabasePath("rip-dvd-pre-disc-inspection-evidence-");
   createLegacySidecarDataAccess({ databasePath,
-    migrationsFolder: createMigrationsThrough("20261205055113_optical-drive-order"),
+    migrationsFolder: createMigrationsThrough("20261205145819_archive-job-copy-extent"),
   }).close();
   const sqlite = new DatabaseSync(databasePath);
   try {

@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ccea2418-53fa-47a2-977b-47b29344aac4",
+  "id": "e2f910b2-692f-45b5-83fd-133009049327",
   "prevIds": [
-    "f1450b20-618a-4ec0-872b-30df5bed4dbb"
+    "fc5b83f2-9d54-4b38-aa1c-c8196d7d900f"
   ],
   "ddl": [
     {
@@ -583,6 +583,16 @@
       "default": "0",
       "generated": null,
       "name": "progress_bytes",
+      "entityType": "columns",
+      "table": "archive_jobs"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "copy_extent",
       "entityType": "columns",
       "table": "archive_jobs"
     },
