@@ -525,8 +525,8 @@ test.describe("automatic Disc Identification", () => {
           phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 },
         });
 
-        const url = `/discs/candidate?drive=${drive.id}`;
-        await page.goto(url);
+        const url = new URL(`/discs/candidate?drive=${drive.id}`, info.config.metadata.identificationBaseURL);
+        await page.goto(url.href);
         await expect(page.getByRole("heading", { name: observed })).toBeVisible();
         await expect(page.getByText("Automatic lookup queued.")).toBeVisible();
         const action = page.getByRole("button", { name: /^(Identify disc|Edit identification)$/ });

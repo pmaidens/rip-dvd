@@ -440,3 +440,16 @@ it("does not let a different explicit part number supply the only title match", 
     } });
   } finally { w.close(); }
 });
+
+it("does not let a differently numbered Season supply the only title match", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("TERN_SIGNAL_S02", "season-mismatch", 40 * 60);
+    const tmdb = provider(async () => [{ id: 65, kind: "tv_show", title: "Tern Signal Season 1", year: null }],
+      async () => ({ aliases: [], runtimeMinutes: null, seasonNumbers: [1] }));
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: null, lookup: { state: "no_match", reason: "no_plausible_match" },
+    } });
+  } finally { w.close(); }
+});

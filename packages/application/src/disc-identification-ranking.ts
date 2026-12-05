@@ -83,7 +83,7 @@ function candidateAliases(candidate: MatchCandidate) {
     const forms = new Set([normalize(title)]);
     if (discNumber !== null || seasonNumber !== null) forms.add(normalize(query));
     return [...forms].filter((form) => form && form.length <= 256)
-      .map((normalized) => ({ title, normalized, discNumber, discCount }));
+      .map((normalized) => ({ title, normalized, discNumber, discCount, seasonNumber }));
   });
 }
 
@@ -119,7 +119,8 @@ function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
       Math.max(b.wordSimilarity, b.spellingSimilarity) - Math.max(a.wordSimilarity, a.spellingSimilarity));
   // Stripping a part number aids title comparison without turning an
   // explicitly different part into evidence for this disc.
-  const match = matches.find(({ discFit }) => discFit !== "contradictory");
+  const match = matches.find(({ discFit, seasonNumber }) =>
+    discFit !== "contradictory" && compareFit(observed.seasonNumber, seasonNumber) !== "contradictory");
   if (!match?.titleMatch) return null;
 
   const tv = candidate.subject.kind === "tv_show";
@@ -205,7 +206,6 @@ export function rankDiscIdentification(input: MatchInput, candidates: MatchCandi
   }
   if (leaders.length === 1) {
     const winner = leaders[0]!;
-    const evidence = winner.evidence;
     return { winner, decisive, clearExact: titleBand === "exact" && fitsDisc(winner), uniqueExact: exact.length === 1 };
   }
 
