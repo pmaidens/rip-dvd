@@ -1,4 +1,5 @@
 import { canonicalJson } from "../canonical-json.js";
+import { sameEpisodeSourceCoverage } from "../disc-catalog.js";
 import type {
   DiscCatalogChanges, DiscCatalogEvidence, DiscCatalogLayout, DiscCatalogSource,
   EpisodeOverlapReview, EpisodeSourceCoverage, MovieCatalogEdit, ReviewedMovieOverlap, TitleDisposition, TvCatalogEdit,
@@ -151,8 +152,7 @@ export function reviewAlternateSources(input: {
       completed.has(item.mappingId) || (!input.complete && previous.has(item.mappingId))) return item;
     const current = input.coverage.filter((other) => other.episodeId === item.mediaItemId);
     const reviewed = submittedByEpisode.get(item.mediaItemId) ?? item.reviewedOtherSources ?? [];
-    const ordered = (set: readonly EpisodeSourceCoverage[]) => set.map(canonicalJson).sort();
-    if (canonicalJson(ordered(current)) !== canonicalJson(ordered(reviewed))) {
+    if (!sameEpisodeSourceCoverage(current, reviewed)) {
       throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Review the current other-disc sources before mapping this Episode.",
         { episodeId: item.mediaItemId, coverage: current });
     }

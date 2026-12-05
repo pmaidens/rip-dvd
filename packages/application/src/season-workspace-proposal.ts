@@ -1,3 +1,4 @@
+import { sameEpisodeSourceCoverage } from "@rip-dvd/data-access";
 import type {
   ConsistentReadAccess, DiscCatalogChanges, DiscCatalogState, EpisodeSourceCoverage, MediaItemId, SeasonRoster,
 } from "@rip-dvd/data-access";
@@ -13,17 +14,10 @@ interface ProposedEpisode {
   missingName: boolean;
   source: "local" | "tmdb";
   provider: (Omit<ProviderEntry, "entries"> & { entry: ProviderEntry["entries"][number] }) | null;
+  conflicts: { code: string; affectedIds: MediaItemId[] }[];
 }
 
 export type WorkspaceProposalEdit = ProposalEdit & { targetEpisode: ProposedEpisode | null };
-
-export function sameEpisodeSources(left: readonly EpisodeSourceCoverage[], right: readonly EpisodeSourceCoverage[]) {
-  const keys = (sources: readonly EpisodeSourceCoverage[]) => sources.map(({ discRecordId, completedRevisionId, mappingId }) =>
-    JSON.stringify([discRecordId, completedRevisionId, mappingId])).sort();
-  if (left.length !== right.length) return false;
-  const current = keys(right);
-  return keys(left).every((reference, index) => reference === current[index]);
-}
 
 export function readWorkspaceProposal(
   access: ConsistentReadAccess,
@@ -32,7 +26,7 @@ export function readWorkspaceProposal(
   roster: SeasonRoster | null,
 ) {
   const identification = state.identification.identity;
-  if (!identification || !state.layout) return null;
+  if (!identification || !state.layout || (state.completed && !state.draft)) return null;
   const recorded = access.seasonWorkspace.findCurrentProposal({
     discRecordId: state.discRecordId,
     expected: state.expected,
@@ -65,18 +59,40 @@ export function readWorkspaceProposal(
     const name = title?.trim();
     proposedEpisodes.set(clientRef, {
       clientRef, id: null, name: name || `Episode ${episodeNumber}`, episodeNumber,
-      missingName: !name, source: "local", provider: null,
+      missingName: !name, source: "local", provider: null, conflicts: [],
     });
   }
   if (snapshot) {
     const { entries, ...provenance } = snapshot;
+    const adoptedByProviderId = new Map(access.seasonWorkspace.findProviderEpisodes(
+      entries.map(({ tmdbEpisodeId }) => tmdbEpisodeId),
+    ).map(({ id, tmdbId }) => [tmdbId, id]));
     for (const entry of entries) {
       const existing = episodesByProviderId.get(entry.tmdbEpisodeId);
+      const adoptedId = adoptedByProviderId.get(entry.tmdbEpisodeId);
       proposedEpisodes.set(entry.entryId, {
         clientRef: entry.entryId, id: existing?.id ?? null, name: existing?.title ?? entry.title,
         episodeNumber: existing?.episodeNumber ?? entry.episodeNumber, missingName: existing?.missingName ?? false,
         source: "tmdb", provider: { ...provenance, entry },
+        conflicts: !existing && adoptedId ? [{ code: "EPISODE_PROVIDER_IDENTITY_CONFLICT", affectedIds: [adoptedId] }] : [],
       });
+    }
+  }
+  const entries = [...proposedEpisodes.values()].filter(({ id }) => id === null)
+    .sort((left, right) => (left.episodeNumber ?? 0) - (right.episodeNumber ?? 0) || left.clientRef.localeCompare(right.clientRef));
+  const approvedByNumber = new Map<number, MediaItemId[]>();
+  for (const { id, episodeNumber } of roster?.episodes ?? []) {
+    if (episodeNumber === null) continue;
+    const approved = approvedByNumber.get(episodeNumber) ?? [];
+    approved.push(id);
+    approvedByNumber.set(episodeNumber, approved);
+  }
+  for (const [index, entry] of entries.entries()) {
+    if (entry.episodeNumber === null) continue;
+    const approved = approvedByNumber.get(entry.episodeNumber) ?? [];
+    if (approved.length || entries[index - 1]?.episodeNumber === entry.episodeNumber ||
+      entries[index + 1]?.episodeNumber === entry.episodeNumber) {
+      entry.conflicts.push({ code: "EPISODE_NUMBER_CONFLICT", affectedIds: approved });
     }
   }
 
@@ -89,7 +105,7 @@ export function readWorkspaceProposal(
     const existing = episodesById.get(target.episodeId);
     return [{ ...edit, targetEpisode: existing ? {
       clientRef: existing.id, id: existing.id, name: existing.title, episodeNumber: existing.episodeNumber,
-      missingName: existing.missingName, source: existing.provider ? "tmdb" : "local", provider: null,
+      missingName: existing.missingName, source: existing.provider ? "tmdb" : "local", provider: null, conflicts: [],
     } : null }];
   });
   const mappedEpisodeIds = new Set(edits.flatMap(({ targetEpisode }) =>
@@ -116,11 +132,11 @@ export function readWorkspaceProposal(
       !reviewMappingIds.has(item.mappingId));
     if (previous?.action === "map" && completedMappingIds.has(previous.mappingId)) continue;
     const reviewed = reviewedByEpisode.get(id) ?? (previous?.action === "map" ? previous.reviewedOtherSources : undefined) ?? [];
-    if (!sameEpisodeSources(reviewed, otherSources.get(id) ?? [])) needsOverlapReview.add(id);
+    if (!sameEpisodeSourceCoverage(reviewed, otherSources.get(id) ?? [])) needsOverlapReview.add(id);
   }
-  const entries = [...proposedEpisodes.values()].filter(({ id }) => id === null)
-    .sort((left, right) => (left.episodeNumber ?? 0) - (right.episodeNumber ?? 0) || left.clientRef.localeCompare(right.clientRef));
-  const status = needsOverlapReview.size || snapshotNeedsReview ? "needs_review" as const : "proposed" as const;
+  const unresolvedTargets = edits.some((edit) => edit.action === "map" && edit.role === "episode" && !edit.targetEpisode);
+  const status = needsOverlapReview.size || snapshotNeedsReview || unresolvedTargets || entries.some(({ conflicts }) => conflicts.length)
+    ? "needs_review" as const : "proposed" as const;
 
   return {
     header: {
