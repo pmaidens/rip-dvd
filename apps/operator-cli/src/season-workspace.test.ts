@@ -595,6 +595,20 @@ it("checks pending edits against the current draft and names proposed extras", a
         { action: "map", role: "bonus_feature", targetName: "Behind the Synthetic Storm" },
       ] }, { titleNumber: 2 }] },
     } });
+    const withdrawn = access.catalog.createMediaItem({
+      kind: "bonus_feature", parentId: season.id, title: "Withdrawn Synthetic Extra",
+    });
+    const withdrawnRef = access.discCatalog.recordProposal({
+      ...move, edits: [move.edits[0], move.edits[1], { ...move.edits[2], target: { mediaItemId: withdrawn.id } }],
+    });
+    access.catalog.deleteMediaItem(withdrawn.id);
+    expect(await run("--collection", "dispositions")).toMatchObject({ exitCode: 0, result: {
+      proposal: { proposalRef: withdrawnRef, status: "needs_review" },
+      page: { items: [{ titleNumber: 1, state: "needs_mapping_review", proposedDispositions: [
+        { action: "remove_disposition" },
+        { action: "map", targetName: null, targetNeedsReview: true },
+      ] }, { titleNumber: 2 }] },
+    } });
     expect(access.discCatalog.save({ ...move, proposalRef, mutationKey: "synthetic-move-episode", edits: [] }))
       .toMatchObject({ draft: { dispositions: [
         { role: "bonus_feature", mediaItemId: extra.id }, { role: "episode", mediaItemId: episode.id },

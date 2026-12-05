@@ -84,6 +84,27 @@ it("uses the same revision and stale cursor response after a Season Roster chang
     const stale = get(parameters);
     expect(stale.status).toBe(409);
     expect(await stale.json()).toEqual((await run("--cursor", first.page.nextCursor)).result);
+
+    parameters.delete("cursor");
+    const current = await get(parameters).json();
+    const replacement = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Tramway" });
+    const newSubject = { source: "catalog", kind: "tv_show", id: replacement.id } as const;
+    const correction = {
+      discRecordId: id, expectedDecisionRevision: 1, queryId: "synthetic-correction-query",
+      subject: newSubject, title: replacement.title,
+    };
+    access.discIdentification.save({
+      discRecordId: id, mutationKey: "synthetic-correct-identification", expectedDecisionRevision: 1,
+      identity: { subject: newSubject, kind: "tv_show", title: replacement.title, seasonNumber: 1 },
+      candidateReview: { queryId: correction.queryId, token: access.discIdentification.signCandidate(correction) },
+    });
+    expect(get(parameters).status).toBe(404);
+    parameters.set("cursor", current.page.nextCursor);
+    const changedSubject = get(parameters);
+    expect(changedSubject.status).toBe(409);
+    expect(await changedSubject.json()).toEqual(
+      (await run("--season-id", season.id, "--cursor", current.page.nextCursor)).result,
+    );
   } finally {
     access.close();
     fixture.dispose();

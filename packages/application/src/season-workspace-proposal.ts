@@ -1,4 +1,4 @@
-import { sameEpisodeSourceCoverage } from "@rip-dvd/data-access";
+import { isDiscCatalogExtraTarget, sameEpisodeSourceCoverage } from "@rip-dvd/data-access";
 import type {
   ConsistentReadAccess, DiscCatalogChanges, DiscCatalogState, EpisodeSourceCoverage, MediaItemId, SeasonRoster,
 } from "@rip-dvd/data-access";
@@ -17,7 +17,11 @@ interface ProposedEpisode {
   conflicts: { code: string; affectedIds: MediaItemId[] }[];
 }
 
-export type WorkspaceProposalEdit = ProposalEdit & { targetEpisode: ProposedEpisode | null };
+export type WorkspaceProposalEdit = ProposalEdit & {
+  targetEpisode: ProposedEpisode | null;
+  targetName: string | null;
+  targetNeedsReview: boolean;
+};
 
 export function readWorkspaceProposal(
   access: ConsistentReadAccess,
@@ -103,16 +107,38 @@ export function readWorkspaceProposal(
   }
 
   const inspectedIds = new Set(state.layout.titles.map(({ layoutTitleId }) => layoutTitleId));
+  const extraTargets = new Map(access.catalog.listMediaItems({ ids: changes.edits.flatMap((edit) =>
+    edit.action === "map" && "mediaItemId" in edit.target ? [edit.target.mediaItemId] : []),
+  }).map((item) => [item.id, item]));
   const edits = changes.edits.flatMap<WorkspaceProposalEdit>((edit) => {
     if (!inspectedIds.has(edit.action === "map" ? edit.source.layoutTitleId : edit.layoutTitleId)) return [];
-    if (edit.action !== "map" || edit.role !== "episode") return [{ ...edit, targetEpisode: null }];
+    if (edit.action !== "map") return [{ ...edit, targetEpisode: null, targetName: null, targetNeedsReview: false }];
+    if (edit.role === "main_feature") {
+      return [{ ...edit, targetEpisode: null, targetName: identification.title, targetNeedsReview: false }];
+    }
+    if (edit.role !== "episode") {
+      if ("mediaItemId" in edit.target) {
+        const extra = extraTargets.get(edit.target.mediaItemId);
+        return [{
+          ...edit,
+          targetEpisode: null,
+          targetName: extra?.title ?? null,
+          targetNeedsReview: !extra || !isDiscCatalogExtraTarget(extra, edit.role, selectedSubjectId, roster?.season.id ?? null),
+        }];
+      }
+      return [{ ...edit, targetEpisode: null, targetName: edit.target.createExtra.title, targetNeedsReview: false }];
+    }
     const target = edit.target;
-    if ("clientRef" in target) return [{ ...edit, targetEpisode: proposedEpisodes.get(target.clientRef) ?? null }];
+    if ("clientRef" in target) {
+      const targetEpisode = proposedEpisodes.get(target.clientRef) ?? null;
+      return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null, targetNeedsReview: !targetEpisode }];
+    }
     const existing = episodesById.get(target.episodeId);
-    return [{ ...edit, targetEpisode: existing ? {
+    const targetEpisode = existing ? {
       clientRef: existing.id, id: existing.id, name: existing.title, episodeNumber: existing.episodeNumber,
-      missingName: existing.missingName, source: existing.provider ? "tmdb" : "local", provider: null, conflicts: [],
-    } : null }];
+      missingName: existing.missingName, source: existing.provider ? "tmdb" as const : "local" as const, provider: null, conflicts: [],
+    } : null;
+    return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null, targetNeedsReview: !targetEpisode }];
   });
   const mappedEpisodeIds = new Set(edits.flatMap(({ targetEpisode }) =>
     targetEpisode?.id ? [targetEpisode.id] : []));
@@ -140,7 +166,7 @@ export function readWorkspaceProposal(
     const reviewed = reviewedByEpisode.get(id) ?? (previous?.action === "map" ? previous.reviewedOtherSources : undefined) ?? [];
     if (!sameEpisodeSourceCoverage(reviewed, otherSources.get(id) ?? [])) needsOverlapReview.add(id);
   }
-  const unresolvedTargets = edits.some((edit) => edit.action === "map" && edit.role === "episode" && !edit.targetEpisode);
+  const unresolvedTargets = edits.some(({ targetNeedsReview }) => targetNeedsReview);
   const sourceIssue = changes.kind === "tv_show" ? access.seasonWorkspace.checkProposedTvSources({
     layout: state.layout,
     seasonId: roster?.season.id ?? null,

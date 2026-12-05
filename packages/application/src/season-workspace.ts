@@ -10,7 +10,7 @@ import {
 } from "@rip-dvd/data-access";
 
 import {
-  DiscIntakeEvidenceError, evidenceBinding, pageBoundEvidence, readCursor,
+  DiscIntakeEvidenceError, evidenceBinding, pageBoundEvidence, readCursor, type PageCursor,
 } from "./disc-intake-pagination.js";
 import {
   InvalidSeasonWorkspaceQueryError, StaleSeasonWorkspaceCursorError, type SeasonWorkspaceQuery,
@@ -133,7 +133,7 @@ function titleRows(state: DiscCatalogState, proposal: WorkspaceProposal) {
       catalogCandidate: title !== undefined,
       state: reviewRequiredDispositions.length || proposal?.header.sourceIssue?.layoutTitleIds.includes(id) ||
         proposedDispositions.some((edit) =>
-        proposal?.evidenceNeedsReview || (edit.action === "map" && edit.role === "episode" && !edit.targetEpisode) ||
+        proposal?.evidenceNeedsReview || edit.targetNeedsReview ||
         edit.targetEpisode?.conflicts.length || (edit.targetEpisode?.id && proposal?.needsOverlapReview.has(edit.targetEpisode.id)))
         ? "needs_mapping_review" as const
         : unresolved.has(id) || effective.length === 0
@@ -155,9 +155,6 @@ function nameDispositions(access: ConsistentReadAccess, rows: ReturnType<typeof 
       ids.add(disposition.mediaItemId);
       if (disposition.seasonId) ids.add(disposition.seasonId);
     }
-    for (const edit of row.proposedDispositions) {
-      if (edit.action === "map" && "mediaItemId" in edit.target) ids.add(edit.target.mediaItemId);
-    }
   }
   const items = new Map(access.catalog.listMediaItems({ ids: [...ids] }).map((item) => [item.id, item]));
   const nameTarget = (disposition: TitleDisposition) => {
@@ -171,42 +168,51 @@ function nameDispositions(access: ConsistentReadAccess, rows: ReturnType<typeof 
       episodeNumber: item?.episodeNumber ?? null,
     };
   };
-  const nameProposedTarget = (edit: WorkspaceProposalEdit) => {
-    if (edit.action !== "map") return edit;
-    const targetName = edit.targetEpisode?.name ??
-      ("mediaItemId" in edit.target ? items.get(edit.target.mediaItemId)?.title : undefined) ??
-      ("createExtra" in edit.target ? edit.target.createExtra.title : null);
-    return { ...edit, targetName };
-  };
   return rows.map((row) => ({
     ...row,
     draftDispositions: row.draftDispositions?.map(nameTarget) ?? null,
     completedDispositions: row.completedDispositions.map(nameTarget),
     reviewRequiredDispositions: row.reviewRequiredDispositions.map(nameTarget),
-    proposedDispositions: row.proposedDispositions.map(nameProposedTarget),
   }));
+}
+
+function workspaceCoordinates(query: SeasonWorkspaceQuery) {
+  return { ...query, id: query.discRecordId, title: null };
+}
+
+function workspaceCursor(query: SeasonWorkspaceQuery): PageCursor | "different_target" | null {
+  try {
+    return readCursor(workspaceCoordinates(query), "INVALID_ARGUMENTS");
+  } catch (error) {
+    if (!(error instanceof DiscIntakeEvidenceError)) throw error;
+    if (error.code === "INVALID_ARGUMENTS") throw new InvalidSeasonWorkspaceQueryError();
+    return "different_target";
+  }
+}
+
+function staleWorkspaceCursor(query: SeasonWorkspaceQuery, seasonId: MediaItemId | null, revision: string | null) {
+  return new StaleSeasonWorkspaceCursorError({
+    discRecordId: query.discRecordId, seasonId, collection: query.collection, revision,
+  });
 }
 
 function pageCollection<T>(
   query: SeasonWorkspaceQuery,
+  cursor: ReturnType<typeof workspaceCursor>,
   seasonId: MediaItemId | null,
   revision: string | null,
   count: number,
   read: (offset: number, end: number) => T[],
   unavailableReason: string,
 ) {
-  const coordinates = { ...query, id: query.discRecordId, title: null };
+  if (cursor === "different_target") throw staleWorkspaceCursor(query, seasonId, revision);
   try {
-    const cursor = readCursor(coordinates, "INVALID_ARGUMENTS");
     const evidence = revision === null ? null : { binding: revision, count, page: read };
-    const { binding, ...page } = pageBoundEvidence(coordinates, cursor, evidence, unavailableReason);
+    const { binding, ...page } = pageBoundEvidence(workspaceCoordinates(query), cursor, evidence, unavailableReason);
     return { collection: query.collection, revision: binding, count, ...page };
   } catch (error) {
     if (!(error instanceof DiscIntakeEvidenceError)) throw error;
-    if (error.code === "INVALID_ARGUMENTS") throw new InvalidSeasonWorkspaceQueryError();
-    throw new StaleSeasonWorkspaceCursorError({
-      discRecordId: query.discRecordId, seasonId, collection: query.collection, revision,
-    });
+    throw staleWorkspaceCursor(query, seasonId, revision);
   }
 }
 
@@ -349,6 +355,7 @@ function proposedEpisodeRows(proposal: NonNullable<WorkspaceProposal>, seasonNum
 }
 
 export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonWorkspaceQuery) {
+  const cursor = workspaceCursor(query);
   const state = access.discCatalog.read(query.discRecordId);
   const identification = state.identification.identity;
   const subject = readSubject(access, state);
@@ -357,7 +364,15 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   const selected = query.seasonId === undefined && query.seasonNumber === undefined && context
     ? { ...query, seasonId: context.seasonId ?? undefined, seasonNumber: context.seasonNumber ?? undefined }
     : query;
-  const season = selectSeason(access.seasonWorkspace, identification, subject.resolved ?? proposedSubjectId, selected);
+  let season: ReturnType<typeof selectSeason>;
+  try {
+    season = selectSeason(access.seasonWorkspace, identification, subject.resolved ?? proposedSubjectId, selected);
+  } catch (error) {
+    if (cursor && (error instanceof RecordNotFoundError || error instanceof InvalidSeasonWorkspaceQueryError)) {
+      throw staleWorkspaceCursor(query, null, null);
+    }
+    throw error;
+  }
   const seasonId = season?.id ?? null;
   const roster = seasonId ? context?.roster?.season.id === seasonId ? context.roster : access.discCatalog.readRoster(seasonId) : null;
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
@@ -374,7 +389,7 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   const approvedCount = roster?.episodes.length ?? 0;
   const proposedCount = proposal?.entries.length ?? 0;
   const page = query.collection === "roster"
-    ? pageCollection(query, seasonId, roster || proposedCount ? evidenceBinding([
+    ? pageCollection(query, cursor, seasonId, roster || proposedCount ? evidenceBinding([
       ...revisionValues, roster?.rosterRevision, coverage?.revision,
     ]) : null, approvedCount + proposedCount, (offset, end) => [
       ...(roster ? readEpisodePage(access, state, roster, roster.episodes.slice(offset, end), proposal) : []),
@@ -382,13 +397,13 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
         ? proposedEpisodeRows(proposal, seasonNumber, Math.max(0, offset - approvedCount), end - approvedCount) : []),
     ], "SEASON_ROSTER_UNAVAILABLE")
     : query.collection === "dispositions"
-      ? pageCollection(query, seasonId, state.layout || titles.length || migrationIssues.length ? evidenceBinding(revisionValues) : null,
+      ? pageCollection(query, cursor, seasonId, state.layout || titles.length || migrationIssues.length ? evidenceBinding(revisionValues) : null,
         titles.length + migrationIssues.length, (offset, end) => [
           ...nameDispositions(access, titles.slice(offset, end))
             .map(({ durationSeconds, chapterCount, audioStreams, subtitles, ...disposition }) => disposition),
           ...migrationIssues.slice(Math.max(0, offset - titles.length), Math.max(0, end - titles.length)),
         ], "INSPECTION_LAYOUT_UNAVAILABLE")
-      : pageCollection(query, seasonId, state.layout || titles.length ? evidenceBinding(revisionValues) : null,
+      : pageCollection(query, cursor, seasonId, state.layout || titles.length ? evidenceBinding(revisionValues) : null,
         titles.length, (offset, end) => nameDispositions(access, titles.slice(offset, end)), "INSPECTION_LAYOUT_UNAVAILABLE");
   const observation = access.discIdentification.findObservation(state.discRecordId);
   return {

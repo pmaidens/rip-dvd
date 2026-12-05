@@ -7,6 +7,14 @@ import type {
 export type DiscCatalogKind = "movie" | "tv_show";
 export type CatalogExtraRole = "trailer" | "bonus_feature" | "other";
 
+export function isDiscCatalogExtraTarget(
+  item: Pick<MediaItem, "kind" | "parentId">, role: CatalogExtraRole,
+  subjectId: MediaItemId | null, seasonId: MediaItemId | null,
+) {
+  return item.kind === role && ((subjectId !== null && item.parentId === subjectId) ||
+    (seasonId !== null && item.parentId === seasonId));
+}
+
 export type DiscCatalogSource =
   | { kind: "whole_title"; layoutTitleId: string }
   | { kind: "chapter_range"; layoutTitleId: string; chapterStart: number; chapterEnd: number };

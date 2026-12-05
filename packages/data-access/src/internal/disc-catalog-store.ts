@@ -3,6 +3,7 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { ACTIVE_ENCODE_WORK_STATUSES } from "../archive-recovery-work.js";
 import { canonicalJson } from "../canonical-json.js";
+import { isDiscCatalogExtraTarget } from "../disc-catalog.js";
 import type {
   DiscCatalogAccess, DiscCatalogChanges, DiscCatalogCompletionPreview, DiscCatalogExpected, DiscCatalogLayout, DiscCatalogReadAccess,
   DiscCatalogRevision, DiscCatalogState, EpisodeSourceCoverage, LegacyCatalogMigrationUnit, PreviewDiscCatalogInput, TitleDisposition,
@@ -470,7 +471,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
               dependencies.insertItem(transaction, {
                 ...edit.target.createExtra, id: newId<MediaItemId>(), kind: edit.role, parentId: seasonId ?? subject.id,
               }, timestamp);
-            if (extra.kind !== edit.role || (extra.parentId !== subject.id && (seasonId === null || extra.parentId !== seasonId))) {
+            if (!isDiscCatalogExtraTarget(extra, edit.role, subject.id, seasonId)) {
               throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Select an extra with the declared role under the identified work or selected Season.",
                 { mediaItemId: extra.id, subjectId: subject.id, seasonId });
             }
