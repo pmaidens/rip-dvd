@@ -6263,9 +6263,13 @@ export function createDataAccessInternal(
     return createHmac("sha256", secret).update(JSON.stringify([revision, [...driveIds].sort()])).digest("hex");
   }
 
+  function describeOpticalDriveOrder(secret: string, revision: number, driveIds: string[]): OpticalDriveOrder {
+    return { revision, driveIds, membershipToken: opticalDriveMembershipToken(secret, revision, driveIds) };
+  }
+
   function readOpticalDriveOrder(reader: Pick<typeof database, "select">) {
     const { setting: { revision, membershipSecret }, registrations, driveIds } = readOpticalDriveOrderState(reader);
-    return { revision, membershipToken: opticalDriveMembershipToken(membershipSecret, revision, driveIds), driveIds, registrations };
+    return { ...describeOpticalDriveOrder(membershipSecret, revision, driveIds), registrations };
   }
 
   function decodeMappingProposalOutcome<T>(stored: string): T {
@@ -12102,8 +12106,10 @@ export function createDataAccessInternal(
           if (previous !== undefined) return previous;
 
           const { setting, driveIds: currentIds } = readOpticalDriveOrderState(transaction);
+          const currentOrder = () => describeOpticalDriveOrder(setting.membershipSecret, setting.revision, currentIds);
           if (expectedRevision !== setting.revision) {
-            throw new OpticalDriveOrderSaveError("DRIVE_ORDER_REVISION_CHANGED", "The saved Optical Drive order changed. Reload the order to review it again.");
+            throw new OpticalDriveOrderSaveError("DRIVE_ORDER_REVISION_CHANGED",
+              "The saved Optical Drive order changed. Reload the order to review it again.", currentOrder());
           }
           const reviewedIds = new Set(driveIds);
           if (reviewedIds.size !== driveIds.length) {
@@ -12119,18 +12125,16 @@ export function createDataAccessInternal(
             throw new OpticalDriveOrderSaveError("INVALID_ARGUMENTS", "The order contains an unknown Optical Drive.");
           }
           if (!matchesReview || missing) {
-            throw new OpticalDriveOrderSaveError("DRIVE_ORDER_MEMBERSHIP_CHANGED", "The drive IDs do not match the reviewed Optical Drives. Reload the order to review them again.");
+            throw new OpticalDriveOrderSaveError("DRIVE_ORDER_MEMBERSHIP_CHANGED",
+              "The drive IDs do not match the reviewed Optical Drives. Reload the order to review them again.", currentOrder());
           }
 
           const savedIds = [...driveIds, ...currentIds.filter((id) => !reviewedIds.has(id))];
           const revision = setting.revision + 1;
           transaction.update(opticalDriveOrder).set({ revision, driveIds: savedIds })
             .where(eq(opticalDriveOrder.id, 1)).run();
-          return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, {
-            revision,
-            driveIds: savedIds,
-            membershipToken: opticalDriveMembershipToken(setting.membershipSecret, revision, savedIds),
-          }, now());
+          return recordMutationInvocation(transaction, mutationKey, operation, semanticInput,
+            describeOpticalDriveOrder(setting.membershipSecret, revision, savedIds), now());
         }, { behavior: "immediate" });
       },
     },

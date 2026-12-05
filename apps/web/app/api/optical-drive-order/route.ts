@@ -35,7 +35,7 @@ export async function createOpticalDriveOrderRoute(
         return noStoreJsonResponse({ error: { code: "INVALID_MUTATION_KEY", message: error.message } }, 400);
       }
       if (error instanceof OpticalDriveOrderSaveError) {
-        return noStoreJsonResponse({ error: { code: error.code, message: error.message } },
+        return noStoreJsonResponse({ error: { code: error.code, message: error.message, current: error.current } },
           error.code === "INVALID_ARGUMENTS" ? 400 : 409);
       }
       if (error instanceof MutationKeyConflictError) {

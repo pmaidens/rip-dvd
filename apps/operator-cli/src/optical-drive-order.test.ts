@@ -40,6 +40,17 @@ it("saves a reviewed order and appends drives registered by another connection a
       drives: [{ id: second.id, configuration: { enabled: false }, connection: { state: "disconnected" } },
         { id: first.id }, ...appended.map((id) => ({ id }))],
     } });
+
+    vi.setSystemTime(new Date("2026-01-04T00:00:00Z"));
+    const disconnected = registry.catalog.upsertOpticalDrive({ devicePath: "/dev/synthetic-disconnected", isPresent: false });
+    expect(await fixture.run(["optical-drive-order", "get"])).toMatchObject({ result: {
+      revision: 1, driveIds: [second.id, first.id, ...appended, disconnected.id],
+    } });
+    vi.setSystemTime(new Date("2026-01-03T00:00:00Z"));
+    const afterClockChange = registry.catalog.upsertOpticalDrive({ devicePath: "/dev/synthetic-clock-change", isPresent: true });
+    expect(await fixture.run(["optical-drive-order", "get"])).toMatchObject({ result: {
+      revision: 1, driveIds: [second.id, first.id, ...appended, disconnected.id, afterClockChange.id],
+    } });
   } finally {
     vi.useRealTimers();
     registry.close();
@@ -75,7 +86,10 @@ it("rejects changes to the reviewed set and returns the original result on exact
     const valid = { ...initial, driveIds: [second, first] };
     const committed = await write(key, valid);
     expect(committed).toMatchObject({ exitCode: 0, result: { revision: 1, driveIds: [second, first, added.id] } });
-    expect(await write("synthetic-stale-revision", valid)).toMatchObject(failure("DRIVE_ORDER_REVISION_CHANGED"));
+    const { revision, membershipToken, driveIds } = committed.result as Review;
+    expect(await write("synthetic-stale-revision", valid)).toMatchObject({ exitCode: 2, result: {
+      error: { code: "DRIVE_ORDER_REVISION_CHANGED", current: { revision, membershipToken, driveIds } },
+    } });
     expect(await write(key, initial)).toMatchObject(failure("MUTATION_KEY_CONFLICT"));
 
     const next = await read();
@@ -88,7 +102,9 @@ it("rejects changes to the reviewed set and returns the original result on exact
     } finally {
       sqlite.close();
     }
-    expect(await write("synthetic-removed-member", beforeRemoval)).toMatchObject(failure("DRIVE_ORDER_MEMBERSHIP_CHANGED"));
+    expect(await write("synthetic-removed-member", beforeRemoval)).toMatchObject({ exitCode: 2, result: {
+      error: { code: "DRIVE_ORDER_MEMBERSHIP_CHANGED", current: { revision: 2, driveIds: [first, second] } },
+    } });
     expect(await write(key, valid)).toMatchObject({ exitCode: 0, result: committed.result });
     expect(await read()).toMatchObject({ revision: 2, driveIds: [first, second] });
   } finally {

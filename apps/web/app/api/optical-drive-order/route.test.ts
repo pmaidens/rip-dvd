@@ -47,11 +47,12 @@ it("shares the complete order, guarded save and keyed replay with the JSON CLI",
 
     const stale = await post({ ...input, mutationKey: "synthetic-stale-order-http" });
     expect(stale.status).toBe(409);
-    expect(await stale.json()).toMatchObject({ error: { code: "DRIVE_ORDER_REVISION_CHANGED" } });
+    const current = { revision: saved.revision, membershipToken: saved.membershipToken, driveIds: saved.driveIds };
+    expect(await stale.json()).toMatchObject({ error: { code: "DRIVE_ORDER_REVISION_CHANGED", current } });
     const missing = await post({ expectedRevision: saved.revision, membershipToken: saved.membershipToken,
       driveIds: [driveIds[0]], mutationKey: "synthetic-missing-member-http" });
     expect(missing.status).toBe(409);
-    expect(await missing.json()).toMatchObject({ error: { code: "DRIVE_ORDER_MEMBERSHIP_CHANGED" } });
+    expect(await missing.json()).toMatchObject({ error: { code: "DRIVE_ORDER_MEMBERSHIP_CHANGED", current } });
     const conflict = await post({ ...input, driveIds, mutationKey });
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toMatchObject({ error: { code: "MUTATION_KEY_CONFLICT" } });

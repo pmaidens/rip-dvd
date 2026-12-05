@@ -40,8 +40,12 @@ export function OpticalDriveOrderSettings() {
   }, [loadAttempt]);
 
   useLayoutEffect(() => {
-    movedControl.current?.focus({ preventScroll: true });
+    const control = movedControl.current;
     movedControl.current = null;
+    if (control) {
+      control.focus({ preventScroll: true });
+      control.scrollIntoView({ block: "nearest" });
+    }
   }, [draft]);
 
   const drives = draft ?? review?.drives ?? [];
@@ -117,7 +121,7 @@ export function OpticalDriveOrderSettings() {
     {drives.length > 1 && <button type="button" aria-disabled={!canSave} onClick={() => void save()}>
       {status === "uncertain" ? "Retry save" : "Save"}
     </button>}
-    <p role="status" aria-atomic="true">{message}</p>
+    <p aria-live="polite" aria-atomic="true">{message}</p>
     {drives.length > 0 && <ol className="optical-drive-order-list" aria-label="Registered Optical Drives">
       {drives.map((drive, index) => <li key={drive.id}>
         <div className="optical-drive-order-row">

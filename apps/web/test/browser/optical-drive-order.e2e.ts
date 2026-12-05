@@ -50,8 +50,10 @@ test("saves with keyboard or touch and preserves another live client's selection
     if (mobile) await up.tap();
     else {
       await up.focus();
+      await page.setViewportSize({ width: 1440, height: 520 });
       await page.keyboard.press("Enter");
       await expect(up).toBeFocused();
+      await expect(up).toBeInViewport();
     }
     await expect(rows.first()).toContainText(selected.name);
     await expect(up).toBeDisabled();
@@ -60,12 +62,18 @@ test("saves with keyboard or touch and preserves another live client's selection
       await up.tap();
       await save.tap();
     } else {
-      await down.press("Space");
+      await down.focus();
+      await page.keyboard.press("Space");
       await expect(save).toBeDisabled();
+      await page.keyboard.press("Space");
+      await expect(down).toBeFocused();
+      await expect(down).toBeInViewport();
+      await up.press("Enter");
       await up.press("Enter");
       await save.press("Enter");
+      await page.setViewportSize({ width: 1440, height: 1_000 });
     }
-    await expect(settings.getByRole("status")).toHaveText("Optical Drive order saved.");
+    await expect(settings.getByText("Optical Drive order saved.", { exact: true })).toBeVisible();
     await settings.evaluate((section) => section.scrollIntoView({ block: "start" }));
     await capture(page, `optical-drive-order-${info.project.name}`);
     if (!mobile) {

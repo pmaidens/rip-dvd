@@ -180,9 +180,22 @@ export function DiscIntakeCandidate() {
   }, [selection, selectedId]);
 
   useEffect(() => {
+    if (!overview || !selection || !focusToRestore.current) return;
+    const key = focusToRestore.current;
+    focusToRestore.current = null;
+    const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
+      .find((element) => element.dataset.intakeFocus === key);
+    if (!document.activeElement || document.activeElement === document.body) control?.focus({ preventScroll: true });
+  }, [overview, selection]);
+
+  const driveOrderRevision = overview?.driveOrderRevision;
+  useEffect(() => {
     const strip = driveStrip.current;
-    const chip = selectedId && document.getElementById(`intake-drive-${selectedId}`);
-    if (!strip || !chip) return;
+    if (!strip) return;
+    const focused = document.activeElement;
+    const chip = focused instanceof HTMLButtonElement && strip.contains(focused)
+      ? focused : selectedId ? document.getElementById(`intake-drive-${selectedId}`) : null;
+    if (!chip) return;
     const railBounds = strip.getBoundingClientRect();
     const chipBounds = chip.getBoundingClientRect();
     const padding = 5;
@@ -191,16 +204,7 @@ export function DiscIntakeCandidate() {
     } else if (chipBounds.right > railBounds.right - padding) {
       strip.scrollLeft += chipBounds.right - railBounds.right + padding;
     }
-  }, [selectedId, selectedIndex]);
-
-  useEffect(() => {
-    if (!overview || !selection || !focusToRestore.current) return;
-    const key = focusToRestore.current;
-    focusToRestore.current = null;
-    const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
-      .find((element) => element.dataset.intakeFocus === key);
-    if (!document.activeElement || document.activeElement === document.body) control?.focus({ preventScroll: true });
-  }, [overview, selection]);
+  }, [selectedId, selectedIndex, driveOrderRevision]);
 
   function adjacent(id: string, shift: number) {
     const index = drives.findIndex((drive) => drive.id === id);

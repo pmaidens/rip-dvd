@@ -1756,7 +1756,10 @@ function runOpticalDriveOrder(args: readonly string[], io: CommandIO) {
     return withAccess(io.openAccess, (access) => createApplicationOperations(access).setOpticalDriveOrder({ ...review, mutationKey }));
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
-    if (error instanceof OpticalDriveOrderSaveError || error instanceof StructuredInputError) {
+    if (error instanceof OpticalDriveOrderSaveError) {
+      throw new CommandFailure(error.code, error.message, 2, undefined, { current: error.current });
+    }
+    if (error instanceof StructuredInputError) {
       throw new CommandFailure(error.code, error.message, 2);
     }
     if (error instanceof MutationKeyConflictError) {

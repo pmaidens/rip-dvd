@@ -2020,6 +2020,7 @@ it("discovers commands and rejects unsupported invocations without opening SQLit
       "encode-readiness",
       "damage-preview",
       "disc-intake",
+      "optical-drive-order",
       "archiving-settings",
       "notifications",
       "generate-key",

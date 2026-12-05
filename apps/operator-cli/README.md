@@ -934,7 +934,8 @@ Use `--json` or `--stdin` for the same JSON object. Include each reviewed drive
 exactly once, including disabled and disconnected drives. Registrations added
 since the review are appended automatically.
 
-Read the order again if its revision changed or a reviewed drive disappeared.
+If the revision changed or a reviewed drive disappeared, the conflict includes
+the current revision, membership token and drive IDs under `error.current`.
 If the save response was lost, retry the same input and key. A replay returns
 the original result, so use `get` to check the current order.
 

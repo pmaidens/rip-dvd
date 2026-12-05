@@ -1,4 +1,5 @@
 import type { DvdRecoveryStorageReasonCode } from "./dvd-recovery-storage-preflight.js";
+import type { OpticalDriveOrder } from "./types.js";
 
 export class RecordNotFoundError extends Error {
   constructor(recordType: string, id: string) {
@@ -32,6 +33,7 @@ export class OpticalDriveOrderSaveError extends DomainInvariantError {
   constructor(
     readonly code: "INVALID_ARGUMENTS" | "DRIVE_ORDER_REVISION_CHANGED" | "DRIVE_ORDER_MEMBERSHIP_CHANGED",
     message: string,
+    readonly current?: OpticalDriveOrder,
   ) {
     super(message);
     this.name = "OpticalDriveOrderSaveError";
