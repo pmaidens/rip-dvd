@@ -362,7 +362,8 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
     } : null,
     candidateCount: state.layout?.titles.length ?? 0,
     unresolvedCandidateCount: state.unresolvedLayoutTitleIds.length,
-    reviewRequiredMappingCount: state.reviewRequiredDispositions.filter(({ action }) => action === "map").length + state.migrationIssues.length,
+    reviewRequiredMappingCount: state.reviewRequiredDispositions.filter(({ action }) => action === "map").length,
+    unresolvedLegacySelectionCount: migrationIssues.length,
     page,
   };
 }

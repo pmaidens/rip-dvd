@@ -47,8 +47,13 @@ export function readWorkspaceProposal(
   const snapshotInput = rosterChanges?.snapshot;
   const snapshot = snapshotInput
     ? access.seasonWorkspace.readProposedRoster(snapshotInput.snapshotRef, snapshotInput.acceptedEntryIds) : null;
+  const selectedSubjectId = state.resolvedSubjectId ??
+    (changes.subject && "mediaItemId" in changes.subject ? changes.subject.mediaItemId : null);
+  const tmdbId = identification.subject?.source === "tmdb" ? identification.subject.id
+    : snapshot && selectedSubjectId ? access.catalog.findTmdbIdentityByMediaItemId(selectedSubjectId)?.tmdbId : null;
   const snapshotState = !snapshotInput ? "not_used" as const
-    : !snapshot || snapshotInput.acceptedEntryIds.length !== snapshot.entries.length ? "unavailable" as const
+    : !snapshot || snapshotInput.acceptedEntryIds.length !== snapshot.entries.length ||
+      snapshot.tvShowTmdbId !== tmdbId || snapshot.seasonNumber !== seasonNumber ? "unavailable" as const
     : Date.parse(snapshot.expiresAt) <= Date.now() ? "expired" as const : "available" as const;
   const snapshotNeedsReview = snapshotState === "expired" || snapshotState === "unavailable";
 
@@ -98,8 +103,19 @@ export function readWorkspaceProposal(
   }
 
   const needsOverlapReview = new Set<MediaItemId>();
-  for (const id of mappedEpisodeIds) {
-    const reviewed = changes.reviewedOtherSources?.filter(({ episodeId }) => episodeId === id) ?? [];
+  const reviewedByEpisode = new Map(changes.reviewedOtherSources?.map(({ episodeId, sources }) => [episodeId, sources]));
+  const completedMappingIds = new Set(state.completed?.dispositions.flatMap((item) =>
+    item.action === "map" ? [item.mappingId] : []));
+  const reviewMappingIds = new Set(state.reviewRequiredDispositions.flatMap((item) =>
+    item.action === "map" ? [item.mappingId] : []));
+  for (const edit of edits) {
+    if (edit.action !== "map" || edit.role !== "episode" || !edit.targetEpisode?.id) continue;
+    const id = edit.targetEpisode.id;
+    const previous = state.draft?.dispositions.find((item) => item.action === "map" &&
+      item.role === "episode" && item.mediaItemId === id && item.source.layoutTitleId === edit.source.layoutTitleId &&
+      !reviewMappingIds.has(item.mappingId));
+    if (previous?.action === "map" && completedMappingIds.has(previous.mappingId)) continue;
+    const reviewed = reviewedByEpisode.get(id) ?? (previous?.action === "map" ? previous.reviewedOtherSources : undefined) ?? [];
     if (!sameEpisodeSources(reviewed, otherSources.get(id) ?? [])) needsOverlapReview.add(id);
   }
   const entries = [...proposedEpisodes.values()].filter(({ id }) => id === null)

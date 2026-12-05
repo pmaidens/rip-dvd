@@ -198,11 +198,14 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
       ] },
     } });
 
-    const completed = access.discCatalog.save({
-      discRecordId: firstId, mutationKey: "synthetic-correction-complete", kind: "tv_show", intent: "complete",
-      reviewedCompletedRevisionId: saved.completed!.id,
+    const completion = {
+      discRecordId: firstId, kind: "tv_show", intent: "complete",
       expected: corrected.expected, season: { seasonId, expectedRosterRevision: rosterRevision },
       edits: [],
+    } as const;
+    const { previewToken } = access.discCatalog.previewCompletion(completion);
+    const completed = access.discCatalog.save({
+      ...completion, mutationKey: "synthetic-correction-complete", previewToken, acknowledge: true,
     });
     expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({
       exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { seasonId } } },
@@ -228,8 +231,10 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
     expect(await run(firstId, "--collection", "dispositions")).toMatchObject({ exitCode: 0, result: {
       state: "needs_mapping_review", completedRevisionId: completed.completed!.id,
       season: { state: "subject_unresolved" },
-      page: { items: [{ titleNumber: 1, state: "needs_mapping_review",
-        completedDispositions: [{ action: "map", mediaItemId: gap }] }] },
+      page: { items: [
+        { titleNumber: 1, state: "needs_mapping_review", completedDispositions: [{ action: "map", mediaItemId: gap }] },
+        { kind: "legacy_issue", reason: "unsupported_tv_chapters" },
+      ] },
     } });
   } finally {
     access.close();
