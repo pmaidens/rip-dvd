@@ -156,6 +156,7 @@ export interface DiscCatalogCompletionPreview {
     sourceKey: string | null;
     targetId: MediaItemId | null;
     titleObservationId: string | null;
+    bindingState: "mapped" | "needs_mapping_review" | null;
     archiveTitleNumber: number | null;
     chapterStart: number | null;
     chapterEnd: number | null;
@@ -223,7 +224,7 @@ export type LegacyCatalogSelectionOutcome = {
       | "conflicting_mapping" | "conflicting_subject" | "operator_catalog_exists" | "association_changed";
   }
   | {
-    status: "linked"; mappingId: string;
+    status: "linked"; mappingId: string; inputRevision: string;
     playback: { titleNumber: number; chapterStart: number; chapterEnd: number; effectiveAngle: 1; proofId: string };
   }
 );

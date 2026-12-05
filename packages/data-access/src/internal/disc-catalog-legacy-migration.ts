@@ -9,7 +9,7 @@ import type {
 import { DiscCatalogError } from "../errors.js";
 import type { DiscRecordId, DvdTitleDamageDecisionInspection, MediaItem, MediaItemId, OriginalDiscArchiveId } from "../types.js";
 import { sourcesOverlap, unresolvedTitles } from "./disc-catalog-dispositions.js";
-import { legacyArchiveLayout, readLegacyPlayback } from "./disc-catalog-legacy-evidence.js";
+import { legacyArchiveLayout, legacySelectionInputRevision, readLegacyPlayback } from "./disc-catalog-legacy-evidence.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
 import { catalogLayout, insertCatalogRevision, readDiscCatalogLayout } from "./disc-catalog-store.js";
 import { validateTvMediaItem } from "./media-item-validation.js";
@@ -128,9 +128,10 @@ export function createLegacyCatalogMigrationAccess(
         if (operatorCatalog) return unresolved("operator_catalog_exists");
         if (acceptedSubject && acceptedSubject !== target.subjectId) return unresolved("conflicting_subject");
         if (!layout) return unresolved("layout_unavailable");
-        const original = byArchive.get(selection.originalDiscArchiveId)?.layout;
+        const member = byArchive.get(selection.originalDiscArchiveId);
+        const original = member?.layout;
         const proof = original?.originalInspection ? readLegacyPlayback(reader, selection.originalDiscArchiveId, selection, original, inspectTitleDamageDecision) : null;
-        if (!proof) return unresolved(selection.kind === "main_feature" ? "unproved_main_feature" : "unproved_playback");
+        if (!proof || !member) return unresolved(selection.kind === "main_feature" ? "unproved_main_feature" : "unproved_playback");
         const title = layout.titles.find((candidate) => candidate.number === proof.inspectedTitleNumber);
         const observed = original?.titles.find((candidate) => candidate.number === proof.inspectedTitleNumber);
         if (!title || !observed || title.chapters !== observed.chapters ||
@@ -148,7 +149,10 @@ export function createLegacyCatalogMigrationAccess(
           },
           subjectId: target.subjectId, kind: target.kind,
         });
-        return { ...reference, status: "linked", mappingId, playback: proof.playback };
+        return {
+          ...reference, status: "linked", mappingId, playback: proof.playback,
+          inputRevision: legacySelectionInputRevision(selection, member.archive, proof.checkpointDigest),
+        };
       });
       const conflicting = new Set<string>();
       const possible = [...mappings.values()];

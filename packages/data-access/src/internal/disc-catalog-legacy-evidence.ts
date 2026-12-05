@@ -17,6 +17,14 @@ type Archive = typeof originalDiscArchives.$inferSelect;
 type Selection = typeof discSelections.$inferSelect;
 type Playback = Extract<LegacyCatalogSelectionOutcome, { status: "linked" }>["playback"];
 
+export function legacySelectionInputRevision(selection: Selection, archive: Archive, checkpoint: string | null): string {
+  return catalogDigest([
+    selection.id, selection.mediaItemId, selection.sourceKey, selection.kind, selection.titleNumber,
+    selection.chapterStart, selection.chapterEnd, selection.label, selection.updatedAt,
+    archive.fingerprint, archive.updatedAt, checkpoint,
+  ]);
+}
+
 export function legacyArchiveLayout(reader: Reader, archive: Archive) {
   if (archive.discKind !== "dvd" || archive.archiveFormat !== "iso") return null;
   const original = reader.select({ jobId: archiveJobs.id, inspection: discInspections, scan: discInspectionScans.scanData })
@@ -63,7 +71,7 @@ export function readLegacyPlayback(
   reader: Reader, archiveId: OriginalDiscArchiveId, selection: Selection,
   original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
   inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
-): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string } | null {
+): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string; checkpointDigest: string | null } | null {
   const checkpoint = reader.select().from(dvdArchiveEvidenceHeaders)
     .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
   if (!checkpoint) {
@@ -80,7 +88,7 @@ export function readLegacyPlayback(
       inspectedTitleNumber: selection.titleNumber, observedChapterCount: title.chapters,
       playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
         proofId: original.originalJobId },
-      path: catalogDigest([original.originalJobId, title, chapterStart, chapterEnd, 1]),
+      path: catalogDigest([original.originalJobId, title, chapterStart, chapterEnd, 1]), checkpointDigest: null,
     };
   }
   if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;
@@ -145,5 +153,6 @@ export function readLegacyPlayback(
       titleNumber: evidence.displayTitleNumber, chapterStart, chapterEnd, effectiveAngle: 1, proofId: evidence.id,
     },
     path: catalogDigest([evidence.contentDigest, chapterStart, chapterEnd, evidence.angleNumber]),
+    checkpointDigest: checkpoint.currentManifestDigest,
   };
 }

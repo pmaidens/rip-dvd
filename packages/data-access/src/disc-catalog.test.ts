@@ -360,6 +360,9 @@ it("stages proved Movie chapters without turning unsupported TV chapters or lega
     expect(access.catalog.listDiscSelections({ originalDiscArchiveId: second.archiveId })).toContainEqual(tvSlice);
 
     expect(access.catalog.deleteDiscSelection(movieSlice.id)).toMatchObject({ deletionComplete: true });
+    expect(access.discCatalog.read(first.discRecordId)).toMatchObject({
+      reviewRequired: true, unresolvedLayoutTitleIds: [expect.any(String), expect.any(String)],
+    });
     expect(access.catalog.deleteDiscSelection(oldFeature.id)).toMatchObject({ deletionComplete: true });
     expect(access.catalog.deleteMediaItem(movie.id)).toMatchObject({ id: movie.id });
     expect(access.discCatalog.read(first.discRecordId)).toMatchObject({
@@ -533,13 +536,14 @@ it("maps intentionally overlapping Movie chapter ranges to named extras in the s
       edits: [
         { action: "map", role: "bonus_feature", source: first, target: { createExtra: { title: "Sound Design" } } },
         { action: "map", role: "bonus_feature", source: second, target: { createExtra: { title: "Commentary" } } },
+        { action: "map", role: "bonus_feature", source: first, target: { createExtra: { title: "Costume Design" } } },
       ],
     } as const;
     expect(() => access.discCatalog.save(input)).toThrow(expect.objectContaining({ code: "CATALOG_SOURCE_OVERLAP" }));
     const outcome = access.discCatalog.save({ ...input, reviewedMovieOverlaps: input.edits.map((edit) => ({
       source: edit.source, target: { ...edit.target, role: edit.role },
     })) });
-    expect(outcome.completed?.dispositions).toMatchObject([{ source: first }, { source: second }]);
+    expect(outcome.completed?.dispositions).toMatchObject([{ source: first }, { source: second }, { source: first }]);
   } finally {
     access.close();
   }

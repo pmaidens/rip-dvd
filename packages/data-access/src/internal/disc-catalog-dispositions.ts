@@ -53,8 +53,9 @@ export function applyDispositions(input: {
         { layoutTitleId });
     }
     const matching = dispositions.filter((item) => dispositionTitleId(item) === layoutTitleId);
-    const coordinate = edit.action === "map" ? canonicalJson(edit.source) : edit;
-    const editKey = typeof coordinate === "string" ? coordinate : canonicalJson([layoutTitleId, edit.action, "mappingId" in edit ? edit.mappingId : null]);
+    const editKey = edit.action === "map"
+      ? canonicalJson(kind === "movie" ? [edit.source, edit.role, edit.target] : edit.source)
+      : canonicalJson([layoutTitleId, edit.action, "mappingId" in edit ? edit.mappingId : null]);
     if (edited.has(editKey)) {
       throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "The same title or source slice appears twice in this pass.", { layoutTitleId });
     }
@@ -92,7 +93,8 @@ export function applyDispositions(input: {
       proposedTargets.set(mediaItemId, { createExtra: edit.target.createExtra, role: edit.role });
     }
     const existing = matching.find((item): item is Mapping =>
-      item.action === "map" && matchesSource(item.source, source));
+      item.action === "map" && matchesSource(item.source, source) &&
+      (kind !== "movie" || (item.mediaItemId === mediaItemId && item.role === edit.role)));
     const conflicts = matching.filter((item): item is Mapping => item.action === "map" &&
       item !== existing && sourcesOverlap(item.source, source));
     if (conflicts.length) {
