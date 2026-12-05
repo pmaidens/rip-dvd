@@ -248,9 +248,9 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
       <p role="status" className={styles.driveMessage}>{driveMessage}</p>
       {!review && <p role="status">{readFailed ? "Disc Identification is unavailable. Retrying…" : "Loading identification…"}</p>}
       {review && <>
-        <DiscIdentificationSearchFields url={url} query={query} onQueryChange={setQueryDraft} selected={candidate}
+        <DiscIdentificationSearchFields url={url} query={query} onQueryChange={setQueryDraft} selected={manual ? null : candidate}
           choose={(choice) => { setCandidate(choice); setManual(false); }} disabled={saving} />
-        {candidate && <p className={styles.selection} role="status">Selected candidate · {candidate.title} · {candidate.subject.kind === "movie" ? "Movie" : "TV Show"}
+        {!manual && candidate && <p className={styles.selection} role="status">Selected candidate · {candidate.title} · {candidate.subject.kind === "movie" ? "Movie" : "TV Show"}
           {candidate.year !== null && ` · ${candidate.year}`}</p>}
         <button type="button" aria-expanded={manual} aria-controls="manual-disc-identification"
           disabled={saving} onClick={() => setManual(!manual)}>{manual ? "Use search results" : "Enter a title manually"}</button>

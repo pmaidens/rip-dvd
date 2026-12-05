@@ -45,11 +45,21 @@ function archiveStatus(attempt: ReturnType<DiscIdentificationAccess["findArchive
   }
 }
 
+function titleQueryProblem(query: string, normalized: string) {
+  if (query.length > queryLengthLimit || !normalized) {
+    return "Enter a title query of at most 256 characters containing a letter or number.";
+  }
+  if (controlCharacters.test(query)) return "Remove control characters from the title query.";
+  return null;
+}
+
 function suggestedTitleQuery(label: string | null) {
   if (!label) return "";
   const { query } = catalogDiscLabelHints(label);
-  const words = normalizeMediaItemSearchTitle(query).replace(genericLabelPhrase, "generic");
-  return query.length <= queryLengthLimit && /\p{L}/u.test(words) &&
+  const normalized = normalizeMediaItemSearchTitle(query);
+  if (titleQueryProblem(query, normalized)) return "";
+  const words = normalized.replace(genericLabelPhrase, "generic");
+  return /\p{L}/u.test(words) &&
     !words.split(" ").every((word) => genericLabelWord.test(word)) ? query : "";
 }
 
@@ -96,11 +106,9 @@ export async function searchDiscIdentification(
   if (source !== "both" && source !== "local" && source !== "provider") {
     throw new InvalidDiscIdentificationInputError("Choose local, provider, or both for the search source.");
   }
-  const query = input.query?.trim();
-  if (!query || query.length > queryLengthLimit || !normalizeMediaItemSearchTitle(query)) {
-    throw new InvalidDiscIdentificationInputError("Enter a title query of at most 256 characters containing a letter or number.");
-  }
-  if (controlCharacters.test(query)) throw new InvalidDiscIdentificationInputError("Remove control characters from the title query.");
+  const query = input.query?.trim() ?? "";
+  const problem = titleQueryProblem(query, normalizeMediaItemSearchTitle(query));
+  if (problem) throw new InvalidDiscIdentificationInputError(problem);
   const { decision, matches } = access.readConsistentSnapshot((snapshot) => {
     const decision = snapshot.discIdentification.find(discRecordId);
     if (!decision) throw new RecordNotFoundError("Disc Record", discRecordId);

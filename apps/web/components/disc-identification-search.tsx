@@ -116,7 +116,7 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
       const candidates = "candidates" in outcome ? outcome.candidates : [];
       const idle = outcome.state === "idle";
       return <fieldset key={source} className={idle ? styles.idleResults : styles.results} disabled={disabled}>
-        <legend hidden={idle}>{source === "local" ? "Local Catalog" : "TMDB"}</legend>
+        {!idle && <legend>{source === "local" ? "Local Catalog" : "TMDB"}</legend>}
         <p className={styles.searchStatus} role="status">{statusMessage(source, outcome)}</p>
         {candidates.map((candidate) => {
           const key = candidateKey(candidate);

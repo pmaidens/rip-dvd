@@ -318,7 +318,9 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
 
     await manual.click();
     await manualTitle.fill("Synthetic preserved draft");
-    await dialog.getByRole("button", { name: "Use search results" }).click();
+    await expect(providerMatch).not.toBeChecked();
+    await providerMatch.check();
+    await expect(manualTitle).toBeHidden();
     failProvider = true;
     await search.click();
     await expect(provider.getByText("TMDB search failed.")).toBeVisible();
