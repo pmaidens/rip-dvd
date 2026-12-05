@@ -133,8 +133,9 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
   const attemptId = params.get("attempt") || undefined;
   const driveId = params.get("drive") || undefined;
   const origin = archiveDetailOrigin(params.get("from"));
+  const previousCursor = params.get("previousCursor") ?? undefined;
   const focus = params.get("focus") || undefined;
-  const routeOptions = { driveId, origin, focus };
+  const routeOptions = { driveId, origin, focus, previousCursor };
   const subject = kind === "archive-requests" ? "Archive Request" : "Original Disc Archive";
   const read = useDiscIntakeRead<{ item: ArchiveRequestSummary | OriginalArchiveSummary }>(
     `/api/operations?${new URLSearchParams({ kind, id, view: "summary" })}`, { intervalMs: 3000 },
@@ -153,7 +154,7 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
   const dashboard = origin === "overview" || origin === "discs";
   const returnPath = origin === "overview" ? "/" : "/discs";
   const returnHref = dashboard ? `${returnPath}${focus ? `?${new URLSearchParams({ focus })}` : ""}`
-    : candidateHref(driveId, focus ?? `archive:${id}`);
+    : candidateHref(driveId, focus ?? `archive:${id}`, previousCursor);
   const returnLabel = origin === "overview" ? "Back to Overview" : "Back to Disc intake";
   return <main className={styles.details}>
     <header className={styles.header}>

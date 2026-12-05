@@ -6,15 +6,17 @@ import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
-import { archiveDetailHref, inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
+import { archiveDetailHref, inspectionHref, inspectionReturnFocus, intakeTargetHref } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdentificationTarget } from "./disc-identification-dialog";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
+import { PreviousDiscs, type PreviousDiscReturn } from "./previous-discs";
 import styles from "./disc-intake-candidate.module.css";
 
 const selectionKey = "rip-dvd.disc-intake.drive";
 const focusKey = "discIntakeFocus";
+const previousCursorKey = "discIntakePreviousCursor";
 
 function rememberedDrive() {
   try { return sessionStorage.getItem(selectionKey) ?? localStorage.getItem(selectionKey); }
@@ -143,6 +145,7 @@ export function DiscIntakeCandidate() {
   const [counts, setCounts] = useState<DiscIntakeOverview["counts"]>(null);
   const [observationStatus, setObservationStatus] = useState<ObservationStatus>("connecting");
   const [selection, setSelection] = useState<{ explicit: string | null; remembered: string | null } | null>(null);
+  const [previousReturn, setPreviousReturn] = useState<PreviousDiscReturn | null>(null);
   const [editor, setEditor] = useState<DiscIdentificationTarget | null>(null);
   const [identificationStatus, setIdentificationStatus] = useState("");
   const editing = useRef(false);
@@ -165,11 +168,16 @@ export function DiscIntakeCandidate() {
       if (editing.current) return;
       const url = new URL(window.location.href);
       const returnFocus = url.searchParams.get("focus");
+      const focus = returnFocus ?? window.history.state?.[focusKey] ?? null;
+      const cursor = url.searchParams.get("previousCursor") ?? window.history.state?.[previousCursorKey] ?? undefined;
+      const returningToPrevious = focus?.startsWith("previous:");
+      setPreviousReturn(returningToPrevious ? { focus, cursor } : null);
       setSelection({ explicit: url.searchParams.get("drive"), remembered: rememberedDrive() });
-      focusToRestore.current = returnFocus ?? window.history.state?.[focusKey] ?? null;
+      focusToRestore.current = returningToPrevious ? null : focus;
       if (returnFocus) {
         url.searchParams.delete("focus");
-        window.history.replaceState({ ...window.history.state, [focusKey]: returnFocus }, "", url);
+        url.searchParams.delete("previousCursor");
+        window.history.replaceState({ ...window.history.state, [focusKey]: returnFocus, [previousCursorKey]: cursor }, "", url);
       }
     };
     readLocation();
@@ -184,7 +192,8 @@ export function DiscIntakeCandidate() {
     watcher.current = watchDiscIntake({
       onOverview(snapshot) {
         const focused = document.activeElement;
-        if (focused instanceof HTMLElement && driveStrip.current?.contains(focused)) {
+        if (focused instanceof HTMLElement && (driveStrip.current?.contains(focused) ||
+          focused.dataset.intakeFocus?.startsWith("outcome:"))) {
           focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
         }
         if (focused instanceof HTMLElement && focused === identifyButton.current) {
@@ -234,7 +243,7 @@ export function DiscIntakeCandidate() {
   useEffect(() => {
     if (!overview || !selection || !focusToRestore.current) return;
     const key = focusToRestore.current;
-    const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:");
+    const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:") || key.startsWith("outcome:");
     if (recordReturn && lastKnown) return;
     focusToRestore.current = null;
     const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
@@ -346,10 +355,12 @@ export function DiscIntakeCandidate() {
     }
   }
 
-  function rememberFocus(key: string) {
-    window.history.replaceState({ ...window.history.state, [focusKey]: key }, "");
+  function rememberFocus(key: string, cursor?: string) {
+    window.history.replaceState({ ...window.history.state, [focusKey]: key, [previousCursorKey]: cursor }, "");
   }
 
+  const lastOutcome = !lastKnown && selected && "lastOutcome" in selected ? selected.lastOutcome : null;
+  const outcomeFocus = lastOutcome ? `outcome:${lastOutcome.target.kind}:${lastOutcome.target.id}` : null;
   const request = insertion?.archiveRequest;
   const archive = insertion?.originalDiscArchive;
   const failedJob = insertion?.archiveJob?.status === "failed" ? insertion.archiveJob : null;
@@ -360,9 +371,8 @@ export function DiscIntakeCandidate() {
 
   return (<>
     <main ref={main} className={styles.intake} onFocus={(event) => {
-      const key = (event.target as HTMLElement).dataset.intakeFocus;
-      if (!key) return;
-      window.history.replaceState({ ...window.history.state, [focusKey]: key }, "");
+      const { intakeFocus, previousCursor } = (event.target as HTMLElement).dataset;
+      if (intakeFocus) rememberFocus(intakeFocus, previousCursor);
     }}>
       <header className={styles.header}>
         <div>
@@ -471,8 +481,22 @@ export function DiscIntakeCandidate() {
             {archive && <Link href={archiveDetailHref("original-disc-archives", archive.id, { driveId: selected.id })}
               onNavigate={() => rememberFocus(`archive:${archive.id}`)} data-intake-focus={`archive:${archive.id}`}>View Original Disc Archive</Link>}
           </div>}
+          {lastOutcome && outcomeFocus && (
+            <section className={styles.lastOutcome} aria-labelledby="disc-intake-last-outcome">
+              <div>
+                <h3 id="disc-intake-last-outcome">Last outcome</h3>
+                <p><strong>{lastOutcome.label}</strong> · {lastOutcome.status}</p>
+                <time dateTime={lastOutcome.completedAt}>{new Date(lastOutcome.completedAt).toLocaleString()}</time>
+              </div>
+              <Link href={intakeTargetHref(lastOutcome.target, { driveId: selected.id, focus: outcomeFocus })}
+                onNavigate={() => rememberFocus(outcomeFocus)} data-intake-focus={outcomeFocus}>View details</Link>
+            </section>
+          )}
         </section>
       )}
+      {overview?.previousDiscs && <PreviousDiscs summary={overview.previousDiscs} lastKnown={lastKnown}
+        driveId={selectedId} returnTo={previousReturn} onReturn={() => setPreviousReturn(null)}
+        intakeHeading={intakeHeading} rememberFocus={rememberFocus} />}
     </main>
     {editor && <DiscIdentificationDialog target={editor} driveMessage={driveMessage} onDismiss={dismissIdentification} />}
   </>);

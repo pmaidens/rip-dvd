@@ -6,6 +6,7 @@ import {
   CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
   DiscIntakeEvidenceError,
+  PreviousDiscsListChangedError,
   InvalidDiscIdentificationInputError,
   readDiscIntakeHistory,
   supportsOperationSummary,
@@ -180,10 +181,10 @@ const commandDefinitions = [
   },
   {
     name: "disc-intake",
-    description: "Observe all registered Optical Drives or read bounded Disc Inspection and Archive Request history and parent-scoped reports.",
-    usage: "rip-dvd disc-intake overview | history <disc-inspections|archive-requests|original-disc-archives> <id> [--collection <name>] [--title <number>] [--limit 1..100] [--cursor <cursor>] | report <disc-inspections|archive-requests|original-disc-archives> <id> <attempt-id>",
+    description: "Observe all registered Optical Drives, page Previous discs, or read durable history and attempt reports.",
+    usage: "rip-dvd disc-intake overview | previous [--cursor <cursor>] | history <disc-inspections|archive-requests|original-disc-archives> <id> [--collection <name>] [--title <number>] [--limit 1..100] [--cursor <cursor>] | report <disc-inspections|archive-requests|original-disc-archives> <id> <attempt-id>",
     inputs: {
-      arguments: ["overview|history|report", "parent kind and ID for history and report", "attempt ID for report"],
+      arguments: ["overview|previous|history|report", "parent kind and ID for history and report", "attempt ID for report"],
       options: ["--collection", "--title (required for chapters, audio and subtitles)", "--limit (default 20)", "--cursor"],
     },
     example: "rip-dvd disc-intake overview",
@@ -1735,6 +1736,11 @@ async function runDiscIntake(args: readonly string[], io: CommandIO) {
       return await withAccessAsync(io.openAccess, (access) =>
         createApplicationOperations(access).readDiscIntakeOverview());
     }
+    if (action === "previous") {
+      const options = parseNamedOptions(args.slice(1), ["--cursor"], "Invalid Previous discs options.");
+      return await withAccessAsync(io.openAccess, (access) =>
+        createApplicationOperations(access).readPreviousDiscs(options.get("--cursor")));
+    }
     if (action === "history") {
       const options = parseNamedOptions(
         tail, ["--collection", "--title", "--limit", "--cursor"], "Invalid Disc intake history options.",
@@ -1747,10 +1753,13 @@ async function runDiscIntake(args: readonly string[], io: CommandIO) {
     if (action === "report" && tail.length === 1) {
       return withAccess(io.openAccess, (access) => readDiscIntakeReport(access, { kind, id, attemptId: tail[0] }));
     }
-    throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-intake overview, history or report.", 2);
+    throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-intake overview, previous, history or report.", 2);
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
     if (error instanceof DiscIntakeEvidenceError) throw new CommandFailure(error.code, error.message, 2);
+    if (error instanceof PreviousDiscsListChangedError) {
+      throw new CommandFailure(error.code, error.message, 2, undefined, { listRevision: error.listRevision });
+    }
     throw new CommandFailure("DISC_INTAKE_UNAVAILABLE", "Disc intake read is temporarily unavailable.", 1);
   }
 }

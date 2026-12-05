@@ -15720,6 +15720,7 @@ export function createDataAccessInternal(
             access.catalog.listOpticalDrives(options),
           listOpticalDriveEmptyObservations: () =>
             access.catalog.listOpticalDriveEmptyObservations(),
+          findLastDiscIntakeOutcomes: (id) => access.catalog.findLastDiscIntakeOutcomes(id),
           findOriginalDiscArchiveIdForDetectedDisc: (id) =>
             access.catalog.findOriginalDiscArchiveIdForDetectedDisc(id),
           listDetectedDiscs: (statuses, options) =>
@@ -16154,6 +16155,52 @@ export function createDataAccessInternal(
           .where(condition)
           .orderBy(asc(opticalDrives.devicePath))
           .all();
+      },
+
+      findLastDiscIntakeOutcomes(id) {
+        const inspection = database.select({
+          id: discInspections.id,
+          status: discInspectionAttempts.outcome,
+          completedAt: discInspectionAttempts.endedAt,
+          volumeLabel: discInspections.volumeLabel,
+        }).from(discInspections)
+          .innerJoin(discInspectionAttempts, eq(discInspectionAttempts.discInspectionId, discInspections.id))
+          .where(and(eq(discInspections.opticalDriveId, id),
+            inArray(discInspectionAttempts.outcome, ["completed", "failed"])))
+          .orderBy(desc(discInspectionAttempts.endedAt), desc(discInspectionAttempts.id)).limit(1).get();
+        const legacyInspection = database.select({
+          id: discInspections.id,
+          status: discInspections.status,
+          completedAt: discInspections.completedAt,
+          volumeLabel: discInspections.volumeLabel,
+        }).from(discInspections)
+          .where(and(eq(discInspections.opticalDriveId, id), isNotNull(discInspections.completedAt),
+            inArray(discInspections.status, ["completed", "failed"])))
+          .orderBy(desc(discInspections.completedAt), desc(discInspections.id)).limit(1).get();
+        const job = database.select({
+          id: archiveJobs.id,
+          archiveRequestId: archiveJobs.archiveRequestId,
+          originalDiscArchiveId: archiveJobs.originalDiscArchiveId,
+          status: archiveJobs.status,
+          completedAt: archiveJobs.completedAt,
+          volumeLabel: detectedDiscs.volumeLabel,
+        }).from(archiveJobs)
+          .innerJoin(detectedDiscs, eq(detectedDiscs.id, archiveJobs.detectedDiscId))
+          .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
+          .leftJoin(discInspections, eq(discInspections.id, archiveJobs.discInspectionId))
+          .where(and(
+            or(eq(discInspections.opticalDriveId, id),
+              and(isNull(archiveJobs.discInspectionId), eq(detectedDiscs.opticalDriveId, id))),
+            isNotNull(archiveJobs.completedAt),
+            or(inArray(archiveJobs.status, ["completed", "failed"]),
+              and(eq(archiveJobs.status, "aborted"), eq(archiveRequests.cancelledAt, archiveJobs.completedAt))),
+          ))
+          .orderBy(desc(archiveJobs.completedAt), desc(archiveJobs.id)).limit(1).get();
+        if (legacyInspection?.completedAt && (legacyInspection.status === "completed" || legacyInspection.status === "failed") &&
+          (!inspection || legacyInspection.completedAt > inspection.completedAt)) {
+          return { inspection: { ...legacyInspection, status: legacyInspection.status, completedAt: legacyInspection.completedAt }, job };
+        }
+        return { inspection, job };
       },
 
       listOpticalDriveEmptyObservations() {

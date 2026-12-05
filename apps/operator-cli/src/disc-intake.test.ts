@@ -625,7 +625,13 @@ it("retains a completed archive with committed Source-Continuity Risk when its d
       sqlite.close();
     }
     const overview = () => fixture.run(["disc-intake", "overview"]);
-    expect(await overview()).toMatchObject({ result: { counts: { active: 0, saved: 1, needAttention: 1 } } });
+    expect(await overview()).toMatchObject({ result: {
+      counts: { active: 0, saved: 1, needAttention: 1 }, previousDiscs: { totalCount: 1 },
+    } });
+    expect(await fixture.run(["disc-intake", "previous"])).toMatchObject({ result: { items: [{
+      target: { kind: "original-disc-archives", id: archive.id },
+      reason: { code: "source_continuity_risk" }, attention: true,
+    }] } });
     const source = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] })[0]!;
     const drive = access.catalog.listOpticalDrives({ ids: [source.opticalDriveId] })[0]!;
     access.catalog.upsertOpticalDrive({ devicePath: drive.devicePath, isPresent: true, isEnabled: true });
@@ -635,7 +641,7 @@ it("retains a completed archive with committed Source-Continuity Risk when its d
     access.discInspections.record(settled.claim, { type: "complete", detectedDiscId: source.id });
     settled.restoreSystemTime();
     expect(await overview()).toMatchObject({ result: {
-      counts: { active: 0, saved: 1, needAttention: 1 },
+      counts: { active: 0, saved: 1, needAttention: 1 }, previousDiscs: { totalCount: 0 },
       drives: [{ presentation: {
         status: { label: "Recovery complete: source warning", tone: "active" },
         metric: { kind: "source_recovered", percent: 100, unresolvedSectorCount: 0 },

@@ -2206,6 +2206,22 @@ export interface CatalogAccess {
     historicalLimit?: number;
   }): OpticalDrive[];
   listOpticalDriveEmptyObservations(): ReadonlyMap<OpticalDriveId, Date>;
+  findLastDiscIntakeOutcomes(id: OpticalDriveId): {
+    inspection: {
+      id: DiscInspectionId;
+      status: DiscInspectionAttemptOutcome;
+      completedAt: Date;
+      volumeLabel: string | null;
+    } | undefined;
+    job: {
+      id: ArchiveJobId;
+      archiveRequestId: ArchiveRequestId;
+      originalDiscArchiveId: OriginalDiscArchiveId | null;
+      status: ArchiveJobStatus;
+      completedAt: Date | null;
+      volumeLabel: string | null;
+    } | undefined;
+  };
   findOriginalDiscArchiveIdForDetectedDisc(id: DetectedDiscId): OriginalDiscArchiveId | null;
   registerDetectedDisc(input: {
     opticalDriveId: OpticalDriveId;
@@ -3115,6 +3131,7 @@ export type SnapshotCatalogAccess = Pick<
   CatalogAccess,
   | "listOpticalDrives"
   | "listOpticalDriveEmptyObservations"
+  | "findLastDiscIntakeOutcomes"
   | "findOriginalDiscArchiveIdForDetectedDisc"
   | "listDetectedDiscs"
   | "listOriginalDiscArchives"
