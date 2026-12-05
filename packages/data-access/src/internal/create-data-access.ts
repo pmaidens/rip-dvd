@@ -21429,6 +21429,9 @@ export function createDataAccessInternal(
                     ),
                     attemptCount: current.attemptCount + 1,
                     consecutiveFailureCount: 0,
+                    bytesHashed: null,
+                    bytesPerSecond: null,
+                    etaSeconds: null,
                     retryAt: null,
                     manualRetryRequestedAt: null,
                     reasonCode: null,
@@ -22030,6 +22033,7 @@ export function createDataAccessInternal(
               "disc inspection",
               current.id,
             );
+            inspectionProgress.delete(current.id);
             return updated;
           }
 

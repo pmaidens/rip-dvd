@@ -13121,6 +13121,32 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     },
   );
 
+  it("does not revive an inspection measurement after replacement metadata", () => {
+    const access = openTestDatabase();
+    try {
+      const drive = access.catalog.upsertOpticalDrive({
+        devicePath: "/dev/synthetic-inspection-metadata", isEnabled: true, isPresent: true,
+      });
+      const { claim, inspection } = beginSettledDiscInspection(access, {
+        opticalDriveId: drive.id, mediaGeneration: "synthetic-metadata-reset", mediaCapacityBytes: 2048,
+      });
+      const metadata = { type: "metadata", volumeLabel: null, titleCount: 0, chapterCount: 0,
+        audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 2048 } as const;
+      access.discInspections.record(claim, metadata);
+      access.discInspections.record(claim, {
+        type: "hash_progress", bytesHashed: 1024, bytesPerSecond: null, etaSeconds: null,
+      });
+      access.discInspections.record(claim, { ...metadata, totalBytes: 512 });
+      const failed = access.discInspections.record(claim, { type: "fail", reasonCode: "invalid_metadata" });
+      expect(failed.bytesHashed).toBeNull();
+      expect(access.discInspections.listAttempts(inspection.id)).toMatchObject([
+        { outcome: "failed", bytesHashed: null, totalBytes: null },
+      ]);
+    } finally {
+      access.close();
+    }
+  });
+
   it("defers a manual inspection retry until current media evidence is verified", () => {
     const access = openTestDatabase();
     const drive = access.catalog.upsertOpticalDrive({

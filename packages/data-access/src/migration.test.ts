@@ -132,12 +132,15 @@ it("upgrades only Disc Inspection attempt progress still attributable to that at
   try {
     sqlite.exec(`
       INSERT INTO optical_drives (id, device_path, is_enabled, is_present, last_seen_at, created_at, updated_at)
-      VALUES ('synthetic-drive', '/dev/synthetic-drive', 1, 1, 5, 1, 5);
+      VALUES ('synthetic-drive', '/dev/synthetic-drive', 1, 1, 5, 1, 5),
+        ('synthetic-retry-drive', '/dev/synthetic-retry-drive', 1, 1, 5, 1, 5);
       INSERT INTO disc_inspections (id, optical_drive_id, media_generation, status, phase,
         attempt_count, bytes_hashed, total_bytes, reason_code, phase_started_at,
         attempt_started_at, started_at, completed_at, created_at, updated_at)
       VALUES ('synthetic-inspection', 'synthetic-drive', 'synthetic-insertion', 'failed', 'confirming_media',
-        2, 101, 2048, 'metadata_read_failed', 4, 3, 1, 5, 1, 5);
+        2, 101, 2048, 'metadata_read_failed', 4, 3, 1, 5, 1, 5),
+        ('synthetic-retry', 'synthetic-retry-drive', 'synthetic-insertion', 'running', 'reading_metadata',
+        2, 100, 2048, NULL, 4, 3, 1, NULL, 1, 5);
       INSERT INTO disc_inspection_attempts (id, disc_inspection_id, attempt_number, outcome, phase,
         reason_code, started_at, ended_at)
       VALUES ('synthetic-first', 'synthetic-inspection', 1, 'failed', 'confirming_media', 'metadata_read_failed', 1, 2),
@@ -149,7 +152,11 @@ it("upgrades only Disc Inspection attempt progress still attributable to that at
 
   const upgraded = createDataAccess({ databasePath });
   try {
-    const [inspection] = upgraded.discInspections.list();
+    const inspections = upgraded.discInspections.list();
+    const inspection = inspections.find(({ id }) => id === "synthetic-inspection");
+    expect(inspections).toContainEqual(expect.objectContaining({
+      id: "synthetic-retry", status: "running", bytesHashed: null,
+    }));
     expect(upgraded.discInspections.listAttempts(inspection!.id)).toMatchObject([
       { id: "synthetic-first", bytesHashed: null, totalBytes: null },
       { id: "synthetic-second", bytesHashed: 101, totalBytes: 2048 },

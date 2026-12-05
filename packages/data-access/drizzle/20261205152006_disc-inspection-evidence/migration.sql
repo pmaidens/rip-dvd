@@ -16,4 +16,12 @@ FROM `disc_inspections` AS inspection
 WHERE attempt.`disc_inspection_id` = inspection.`id`
   AND attempt.`attempt_number` = inspection.`attempt_count`
   AND attempt.`started_at` = inspection.`attempt_started_at`
+  AND attempt.`phase` IN ('hashing_content', 'confirming_media')
   AND inspection.`bytes_hashed` IS NOT NULL;
+--> statement-breakpoint
+-- Older manual retry admission could leave measurements on the new attempt before metadata.
+UPDATE `disc_inspections`
+SET `bytes_hashed` = NULL, `bytes_per_second` = NULL, `eta_seconds` = NULL
+WHERE `status` = 'running' AND `attempt_count` > 1
+  AND `phase` IN ('settling', 'reading_metadata')
+  AND `bytes_hashed` IS NOT NULL;
