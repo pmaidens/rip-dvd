@@ -124,6 +124,7 @@ import {
   mediaItems,
   mutationInvocations,
   opticalDriveOrder,
+  discIdentificationSigningKey,
   opticalDrives,
   originalDiscArchiveContentIds,
   originalDiscArchives,
@@ -280,6 +281,7 @@ import {
   InvalidStatusTransitionError,
   MutationKeyConflictError,
   DiscIdentificationRevisionChangedError,
+  InvalidDiscIdentificationCandidateError,
   OpticalDriveOrderSaveError,
   RecordNotFoundError,
   StaleCatalogRevisionError,
@@ -357,6 +359,7 @@ import type {
   DiscInspectionAttemptId,
   DiscInspection,
   DiscInspectionId,
+  DiscIdentificationCandidateInput,
   DiscIdentificationDecision,
   DiscRecordId,
   DiscInspectionReasonCode,
@@ -6300,6 +6303,17 @@ export function createDataAccessInternal(
     return outcome;
   }
 
+  function signDiscIdentificationCandidate({
+    discRecordId, expectedDecisionRevision, queryId, subject, title,
+  }: DiscIdentificationCandidateInput, reader: Pick<typeof database, "select"> = database): string {
+    const { secret } = requireRow(reader.select({ secret: discIdentificationSigningKey.secret })
+      .from(discIdentificationSigningKey).where(eq(discIdentificationSigningKey.id, 1)).get(),
+    "Disc Identification signing key", "1");
+    return createHmac("sha256", secret).update(JSON.stringify([
+      discRecordId, expectedDecisionRevision, queryId, subject.kind, subject.source, subject.id, title,
+    ])).digest("hex");
+  }
+
   function findDiscIdentification(
     id: DiscRecordId,
     reader: Pick<typeof database, "select"> = database,
@@ -12193,6 +12207,7 @@ export function createDataAccessInternal(
     notifications: createNotificationAccess(database, now),
     discIdentification: {
       find: findDiscIdentification,
+      signCandidate: signDiscIdentificationCandidate,
       findObservation(id, inspectionId) {
         return database.select({
           volumeLabel: discInspections.volumeLabel,
@@ -12222,9 +12237,9 @@ export function createDataAccessInternal(
           .orderBy(desc(sql`${archiveJobs.status} = 'running'`), desc(archiveJobs.createdAt), desc(archiveJobs.id))
           .limit(1).get() ?? null;
       },
-      save({ discRecordId, mutationKey, expectedDecisionRevision, identity }) {
+      save({ discRecordId, mutationKey, expectedDecisionRevision, identity, candidateReview }) {
         const operation = "disc_identification.save";
-        const semanticInput = JSON.stringify({ discRecordId, expectedDecisionRevision, identity });
+        const semanticInput = JSON.stringify({ discRecordId, expectedDecisionRevision, identity, candidateReview });
         return database.transaction((transaction) => {
           const previous = readMutationInvocation<DiscIdentificationDecision>(
             transaction, mutationKey, operation, semanticInput, (stored) => JSON.parse(stored) as DiscIdentificationDecision,
@@ -12237,8 +12252,28 @@ export function createDataAccessInternal(
             throw new DiscIdentificationRevisionChangedError();
           }
 
+          const subject = identity?.subject;
+          if (candidateReview || subject) {
+            if (!candidateReview || !identity || !subject || identity.kind !== subject.kind) {
+              throw new InvalidDiscIdentificationCandidateError();
+            }
+            const expected = signDiscIdentificationCandidate({
+              discRecordId, expectedDecisionRevision, queryId: candidateReview.queryId, subject, title: identity.title,
+            }, transaction);
+            const submitted = Buffer.from(candidateReview.token, "hex");
+            if (submitted.length !== 32 || !timingSafeEqual(submitted, Buffer.from(expected, "hex"))) {
+              throw new InvalidDiscIdentificationCandidateError();
+            }
+            if (subject.source === "catalog") {
+              const item = transaction.select().from(mediaItems).where(eq(mediaItems.id, subject.id)).get();
+              if (item?.kind !== subject.kind || item.title.trim() !== identity.title) {
+                throw new InvalidDiscIdentificationCandidateError();
+              }
+            }
+          }
           const subjectChanged = current.identity?.kind !== identity?.kind ||
-            current.identity?.title !== identity?.title || current.identity?.seasonNumber !== identity?.seasonNumber;
+            current.identity?.title !== identity?.title || current.identity?.seasonNumber !== identity?.seasonNumber ||
+            current.identity?.subject?.source !== subject?.source || current.identity?.subject?.id !== subject?.id;
           const subjectRevision = current.subjectRevision + Number(subjectChanged);
           const decisionRevision = current.decisionRevision + 1;
           const decidedAt = now();
@@ -20103,7 +20138,10 @@ export function createDataAccessInternal(
         const query = database
           .select()
           .from(mediaItems)
-          .where(sql`${normalizedTitle} like ${pattern}`)
+          .where(and(
+            sql`${normalizedTitle} like ${pattern}`,
+            options.kinds === undefined ? undefined : inArray(mediaItems.kind, [...options.kinds]),
+          ))
           .orderBy(
             sql`case
               when ${mediaItems.title} = ${searchQuery} then 0

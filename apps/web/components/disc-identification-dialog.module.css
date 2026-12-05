@@ -27,7 +27,8 @@
 .fields legend { padding: 0 0 .65rem; font-weight: 700; }
 .fields label { display: grid; gap: .25rem; }
 .fieldLabel small { font-size: .85rem; color: #b9cbc1; }
-.fields input, .fields select {
+.fields[hidden] { display: none; }
+.fields input, .fields select, .searchLabel input {
   box-sizing: border-box;
   min-height: 2.75rem;
   width: 100%;
@@ -39,6 +40,19 @@
   border-radius: .45rem;
 }
 .fields input[type="number"] { max-width: 9rem; }
+.searchForm { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .65rem; margin: 1rem 0; }
+.searchLabel { display: grid; gap: .25rem; }
+.searchForm button, .results button, .dialog [aria-controls="manual-disc-identification"] { min-height: 2.75rem; }
+.results { display: grid; gap: .45rem; min-inline-size: 0; margin: 0 0 .8rem; padding: .6rem; border: 1px solid #506c5f; border-radius: .625rem; }
+.results legend { padding: 0 .25rem; }
+.results button { justify-self: start; }
+.searchStatus { margin: 0; color: #c8d9cf; }
+.searchStatus:empty { display: none; }
+.candidate { display: flex; align-items: center; gap: .75rem; padding: .6rem; border: 1px solid #334a3e; border-radius: .45rem; background: #0d1a15; cursor: pointer; }
+.candidate:has(input:checked) { border-color: #efca84; }
+.candidate input { accent-color: #efca84; }
+.candidate small { display: block; margin-top: .15rem; color: #c8d9cf; }
+.selection { margin: .8rem 0; color: #f2d095; }
 .error { color: #ffb6a9; }
 .saveStatus:empty, .driveMessage:empty, .archiveStatus:empty { margin: 0; }
 

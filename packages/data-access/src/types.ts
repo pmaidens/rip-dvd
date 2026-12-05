@@ -2380,6 +2380,7 @@ export interface CatalogAccess {
     query: string;
     limit: number;
     offset?: number;
+    kinds?: readonly MediaItemKind[];
   }): MediaItem[];
   createDiscSelection(input: CreateDiscSelectionInput): DiscSelection;
   updateDiscSelection(
@@ -2734,9 +2735,23 @@ export interface RegisteredOpticalDrive extends OpticalDrive {
   registrationNumber: number;
 }
 
-export type DiscIdentificationIdentity =
+export type DiscIdentificationSubject = { kind: "movie" | "tv_show" } & (
+  | { source: "catalog"; id: MediaItemId }
+  | { source: "tmdb"; id: number }
+);
+
+export type DiscIdentificationIdentity = (
   | { kind: "movie"; title: string; seasonNumber: null }
-  | { kind: "tv_show"; title: string; seasonNumber: number | null };
+  | { kind: "tv_show"; title: string; seasonNumber: number | null }
+) & { subject?: DiscIdentificationSubject };
+
+export interface DiscIdentificationCandidateInput {
+  discRecordId: DiscRecordId;
+  expectedDecisionRevision: number;
+  queryId: string;
+  subject: DiscIdentificationSubject;
+  title: string;
+}
 
 export interface DiscIdentificationDecision {
   discRecordId: DiscRecordId;
@@ -2753,11 +2768,13 @@ export interface DiscIdentificationAccess {
     detectedVolumeLabel: string | null;
   } | null;
   findArchiveAttempt(id: DiscRecordId): { job: ArchiveJob; requestStatus: ArchiveRequestStatus } | null;
+  signCandidate(input: DiscIdentificationCandidateInput): string;
   save(input: {
     discRecordId: DiscRecordId;
     mutationKey: string;
     expectedDecisionRevision: number;
     identity: DiscIdentificationIdentity | null;
+    candidateReview?: { queryId: string; token: string };
   }): DiscIdentificationDecision;
 }
 

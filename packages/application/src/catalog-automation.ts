@@ -21,6 +21,7 @@ export interface CatalogMetadataCandidate {
   kind: "movie" | "tv_show";
   title: string;
   year: number | null;
+  titleVariant?: string;
 }
 
 export type CatalogMetadataSelection = Pick<
