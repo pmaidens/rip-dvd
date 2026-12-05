@@ -9828,6 +9828,46 @@ describe("data-access facade", () => {
     access.close();
   });
 
+  it("queues current inspections on Auto Identification migration and waits for historical reinsertions", () => {
+    const databasePath = createTestDatabasePath();
+    const before = openTestDatabase(databasePath);
+    const titles = [{ number: 1, durationSeconds: 5700, chapters: 2, audioStreams: [], subtitles: [] }];
+    const inspect = (access: ReturnType<typeof openTestDatabase>, volumeLabel: string, devicePath: string) => {
+      const drive = access.catalog.upsertOpticalDrive({ devicePath, isPresent: true });
+      const fingerprint = createDvdMetadataFingerprint({ sizeBytes: 2048, volumeLabel, titles });
+      const { inspection } = completeDiscInspection(access, {
+        opticalDriveId: drive.id, mediaGeneration: volumeLabel,
+        fingerprint, sizeBytes: 2048, volumeLabel,
+        scanData: { schemaVersion: DVD_TITLE_MAP_SCHEMA_VERSION, contentId: fingerprint, titles },
+      });
+      if (!inspection.discRecordId) throw new Error("Expected an associated Disc Record");
+      return { drive, id: inspection.discRecordId };
+    };
+    const current = inspect(before, "PAPER_OBSERVATORY", "/dev/synthetic-current-migration");
+    const historical = inspect(before, "PINE_LANTERN", "/dev/synthetic-historical-migration");
+    before.discInspections.clearCurrent({ opticalDriveId: historical.drive.id });
+    before.close();
+
+    const sqlite = new DatabaseSync(databasePath);
+    sqlite.exec(`
+      DROP TABLE disc_identification_lookups;
+      ALTER TABLE disc_records DROP COLUMN identification_automatic_evidence;
+      DELETE FROM __drizzle_migrations WHERE name = '20261205223244_disc-identification-lookup';
+    `);
+    sqlite.close();
+
+    const after = openTestDatabase(databasePath);
+    try {
+      expect(after.discIdentification.findLookup(current.id)).toMatchObject({ state: "pending", reason: "queued" });
+      expect(after.discIdentification.findLookup(historical.id)).toBeNull();
+      const reinserted = inspect(after, "PINE_LANTERN", "/dev/synthetic-reinserted-migration");
+      expect(reinserted.id).toBe(historical.id);
+      expect(after.discIdentification.findLookup(historical.id)).toMatchObject({ state: "pending", reason: "queued" });
+    } finally {
+      after.close();
+    }
+  });
+
   it("migrates a database that applied the preceding optical-drive migration", () => {
     const databasePath = createTestDatabasePath();
     const precedingSqlite = new DatabaseSync(databasePath);

@@ -108,14 +108,20 @@ function combinedMarkerFit(...evidence: Fit[]): Fit {
 
 function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
   const aliases = candidateAliases(candidate);
-  const matches = aliases.map((alias) => ({ ...alias, ...titleEvidence(input, alias.normalized) }))
+  const { observed } = input;
+  const matches = aliases.map((alias) => ({
+    ...alias,
+    ...titleEvidence(input, alias.normalized),
+    discFit: combinedMarkerFit(compareFit(observed.discNumber, alias.discNumber), compareFit(observed.discCount, alias.discCount)),
+  }))
     .filter((item) => item.titleMatch !== null)
     .sort((a, b) => Number(b.titleMatch === "exact") - Number(a.titleMatch === "exact") ||
       Math.max(b.wordSimilarity, b.spellingSimilarity) - Math.max(a.wordSimilarity, a.spellingSimilarity));
-  const match = matches[0];
+  // Stripping a part number aids title comparison without turning an
+  // explicitly different part into evidence for this disc.
+  const match = matches.find(({ discFit }) => discFit !== "contradictory");
   if (!match?.titleMatch) return null;
 
-  const { observed } = input;
   const tv = candidate.subject.kind === "tv_show";
   if (!tv && observed.seasonNumber !== null) return null;
   const providerSupportsSeason = observed.seasonNumber !== null &&
@@ -124,11 +130,9 @@ function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
   const seasonFit = seasonNumber !== null ? "corroborated" as const
     : observed.seasonNumber !== null && candidate.providerSeasonNumbers !== null ? "contradictory" as const
     : "unknown" as const;
-  const discMarkers = matches.filter(({ discNumber }) => discNumber !== null).map((alias) => ({
-    alias,
-    fit: combinedMarkerFit(compareFit(observed.discNumber, alias.discNumber), compareFit(observed.discCount, alias.discCount)),
-  })).sort((a, b) => fits[b.fit] - fits[a.fit])[0];
-  const markers = combinedMarkerFit(seasonFit, discMarkers?.fit ?? "unknown");
+  const discMarkers = matches.filter(({ discNumber }) => discNumber !== null)
+    .sort((a, b) => fits[b.discFit] - fits[a.discFit])[0];
+  const markers = combinedMarkerFit(seasonFit, discMarkers?.discFit ?? "unknown");
   const yearFit = compareFit(observed.year, candidate.year);
   const runtimeFit = tv || candidate.runtimeMinutes === null || observed.featureRuntimeSeconds === null ? "unknown" as const
     : Math.abs(observed.featureRuntimeSeconds / 60 - candidate.runtimeMinutes) <= Math.max(10, candidate.runtimeMinutes * 0.15)
@@ -138,8 +142,8 @@ function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
     subject: candidate.subject, matchedTitle: match.title, normalizedAliases: [...new Set(aliases.map(({ normalized }) => normalized))],
     query: candidate.query, providerId: candidate.providerId, providerOrder: candidate.providerOrder,
     year: candidate.year, originalDate: candidate.originalDate,
-    runtimeMinutes: candidate.runtimeMinutes, seasonNumber, discNumber: discMarkers?.alias.discNumber ?? null,
-    discCount: discMarkers?.alias.discCount ?? null, markerAlias: discMarkers?.alias.title ?? null,
+    runtimeMinutes: candidate.runtimeMinutes, seasonNumber, discNumber: discMarkers?.discNumber ?? null,
+    discCount: discMarkers?.discCount ?? null, markerAlias: discMarkers?.title ?? null,
     popularity: candidate.popularity, titleMatch: match.titleMatch,
     sharedWords: match.sharedWords, wordSimilarity: match.wordSimilarity, spellingSimilarity: match.spellingSimilarity,
     markers, yearFit, runtimeFit, layoutFit,

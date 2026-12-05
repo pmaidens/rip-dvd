@@ -428,3 +428,15 @@ it("compares explicit disc markers on plausible candidate aliases", async () => 
     } });
   } finally { w.close(); }
 });
+
+it("does not let a different explicit part number supply the only title match", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY_VOL_2");
+    const tmdb = provider(async () => [movie(73, "Paper Observatory: Vol. 1")]);
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: null, lookup: { state: "no_match", reason: "no_plausible_match" },
+    } });
+  } finally { w.close(); }
+});

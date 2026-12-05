@@ -10,7 +10,10 @@ import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 const reviewDirectory = process.env.RIP_DVD_DISC_IDENTIFICATION_REVIEW_DIR;
 
-test.use({ video: reviewDirectory ? "on" : "retain-on-failure" });
+test.use({
+  video: reviewDirectory ? "on" : "retain-on-failure",
+  ...(process.env.RIP_DVD_DISC_IDENTIFICATION_INSTALLED_CHROME === "true" ? { channel: "chrome" } : {}),
+});
 
 async function inspectDvd(access: DataAccess, opticalDriveId: OpticalDriveId, volumeLabel: string, durationSeconds: number) {
   const observation = { opticalDriveId, mediaGeneration: `synthetic-${durationSeconds}`, mediaCapacityBytes: 4096 };
@@ -491,10 +494,6 @@ test("selects a result during poster loading, reaches Credits and ignores supers
 });
 
 test.describe("automatic Disc Identification", () => {
-  if (process.env.RIP_DVD_DISC_IDENTIFICATION_INSTALLED_CHROME === "true") {
-    test.use({ channel: "chrome" });
-  }
-
   for (const automatic of [false, true]) {
     const mode = automatic ? "automatic" : "manual";
     test(`updates identification during ${mode} Archiving and keeps the operator’s focus`, async ({ page }, info) => {

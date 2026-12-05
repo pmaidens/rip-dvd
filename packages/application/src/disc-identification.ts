@@ -69,18 +69,18 @@ export function suggestedTitleQuery(label: string | null) {
     !words.split(" ").every((word) => genericLabelWord.test(word)) ? query : "";
 }
 
-function automaticExplanation({ decisive, candidate }: DiscIdentificationMatchEvidence) {
+function automaticExplanation({ decisive, candidate, observed }: DiscIdentificationMatchEvidence) {
   switch (decisive) {
     case "exact_title": return `Exact title match for “${candidate.matchedTitle}”.`;
     case "partial_title": return `Similar title to “${candidate.matchedTitle}”.`;
     case "title_compatibility": return "This similar title fit the disc evidence better than the exact matches.";
     case "markers": {
-      if (candidate.markers === "corroborated" && candidate.seasonNumber !== null) {
-        return `The disc label matches Season ${candidate.seasonNumber}.`;
+      if (candidate.markers !== "corroborated") return "Best fit for the disc’s markers.";
+      if (candidate.discNumber !== null && candidate.discNumber === observed.discNumber) {
+        const disc = `The title variant matches disc ${candidate.discNumber}`;
+        return candidate.seasonNumber === null ? `${disc}.` : `${disc}, and the show has Season ${candidate.seasonNumber}.`;
       }
-      if (candidate.markers === "corroborated" && candidate.discNumber !== null) {
-        return `The label and the title variant both indicate disc ${candidate.discNumber}.`;
-      }
+      if (candidate.seasonNumber !== null) return `The disc label matches Season ${candidate.seasonNumber}.`;
       return "Best fit for the disc’s markers.";
     }
     case "year": return candidate.yearFit === "corroborated" ? `The year ${candidate.year} matches the label.`

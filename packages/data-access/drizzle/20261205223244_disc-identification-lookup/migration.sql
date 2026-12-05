@@ -20,7 +20,8 @@ CREATE UNIQUE INDEX `disc_identification_lookups_current` ON `disc_identificatio
 CREATE INDEX `disc_identification_lookups_ready` ON `disc_identification_lookups` (`available_at`) WHERE "disc_identification_lookups"."is_current" = 1 and "disc_identification_lookups"."state" in ('pending', 'searching');--> statement-breakpoint
 CREATE INDEX `disc_identification_lookups_paused` ON `disc_identification_lookups` (`provider_paused_until`) WHERE "disc_identification_lookups"."provider_paused_until" is not null;
 --> statement-breakpoint
--- Queue already associated, undecided Disc Records using their last completed inspection.
+-- Queue discs with a current successful inspection. Historical records can
+-- queue on reinsertion without delaying current Archiving behind old lookups.
 WITH observations AS (
   SELECT i.id, i.disc_record_id,
     coalesce(nullif(trim(i.volume_label), ''), nullif(trim(d.volume_label), ''), '') AS observed_label,
@@ -30,7 +31,7 @@ WITH observations AS (
   JOIN disc_records r ON r.id = i.disc_record_id
   JOIN disc_inspection_scans s ON s.disc_inspection_id = i.id
   LEFT JOIN detected_discs d ON d.id = i.detected_disc_id
-  WHERE i.status = 'completed' AND r.identification_decided_at IS NULL
+  WHERE i.status = 'completed' AND i.is_current = 1 AND r.identification_decided_at IS NULL
 )
 INSERT INTO disc_identification_lookups
   (id, disc_record_id, disc_inspection_id, observed_label, is_current, state, reason, available_at)
