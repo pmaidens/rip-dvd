@@ -108,6 +108,7 @@ import type {
   ArchiveRecoveryStatus,
   ArchiveRecoveryWorkStatus,
   CatalogReviewChoiceId,
+  DiscRecordId,
   DvdRecoveryReconciliationClaimToken,
   DvdRecoveryReconciliationEvidence,
   DvdRecoveryReconciliationId,
@@ -223,10 +224,19 @@ export const opticalDriveOrder = sqliteTable(
   (table) => [check("optical_drive_order_singleton", sql`${table.id} = 1`)],
 );
 
+export const discRecords = sqliteTable("disc_records", {
+  id: text("id").$type<DiscRecordId>().notNull().primaryKey(),
+  dvdMetadataFingerprint: text("dvd_metadata_fingerprint").notNull().unique(),
+  createdAt: createdAt(),
+}, (table) => [check("disc_records_id_not_null", sql`${table.id} is not null`)]);
+
 export const detectedDiscs = sqliteTable(
   "detected_discs",
   {
     id: text("id").$type<DetectedDiscId>().notNull().primaryKey(),
+    discRecordId: text("disc_record_id")
+      .$type<DiscRecordId>()
+      .references(() => discRecords.id, { onDelete: "restrict" }),
     opticalDriveId: text("optical_drive_id")
       .$type<OpticalDriveId>()
       .notNull()
@@ -272,6 +282,12 @@ export const discInspections = sqliteTable(
     detectedDiscId: text("detected_disc_id")
       .$type<DetectedDiscId>()
       .references(() => detectedDiscs.id, { onDelete: "restrict" }),
+    discRecordId: text("disc_record_id")
+      .$type<DiscRecordId>()
+      .references(() => discRecords.id, { onDelete: "restrict" }),
+    discRecordUnresolvedReason: text("disc_record_unresolved_reason", {
+      enum: ["incomparable_fingerprint", "unsupported_disc_kind"],
+    }),
     mediaGeneration: text("media_generation").notNull(),
     mediaCapacityBytes: integer("media_capacity_bytes"),
     readPathNotice: text("read_path_notice", { enum: [

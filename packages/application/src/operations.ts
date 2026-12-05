@@ -3,6 +3,7 @@ import {
   describeDiscInspectionCollectionAvailability,
 } from "./disc-inspection-evidence.js";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
+import { describeDetectedDiscRecord, describeInspectionDiscRecord } from "./disc-record.js";
 import {
   activeEncodeWorkIdentities,
   archiveRecoveryWorkIdentity,
@@ -131,8 +132,9 @@ function incidents(access: ConsistentReadAccess, limit: number) {
   );
 }
 
-function visibleInspection({ claimToken: _claimToken, ...inspection }: DiscInspection) {
-  return inspection;
+function visibleInspection(inspection: DiscInspection) {
+  const { claimToken: _claimToken, discRecordId: _id, discRecordUnresolvedReason: _reason, ...visible } = inspection;
+  return { ...visible, discRecord: describeInspectionDiscRecord(inspection) };
 }
 
 function visibleArchiveJob({ claimToken: _claimToken, claimedBy: _claimedBy, ...job }: ArchiveJob) {
@@ -412,8 +414,9 @@ function visibleDrive({ devicePath: _devicePath, serialNumber: _serialNumber, ..
   };
 }
 
-function visibleDisc({ scanData: _scanData, ...disc }: DetectedDisc) {
-  return disc;
+function visibleDisc(disc: DetectedDisc) {
+  const { scanData: _scanData, discRecordId: _id, ...visible } = disc;
+  return { ...visible, discRecord: describeDetectedDiscRecord(disc) };
 }
 
 function visibleIncident(incident: WorkerIncident) {
@@ -544,6 +547,7 @@ function summarizeDiscInspection(
   const hasActiveProgress = isCurrent && status === "running" && phase !== "retry_wait";
   return {
     id, opticalDriveId, detectedDiscId, status, phase, isCurrent, volumeLabel,
+    discRecord: describeInspectionDiscRecord(inspection),
     titleCount, chapterCount, audioStreamCount, subtitleStreamCount,
     retryRequested: manualRetryRequestedAt !== null,
     retryAt: retryAt?.toISOString() ?? null,

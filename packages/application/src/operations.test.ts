@@ -60,6 +60,7 @@ function syntheticDisc(): DetectedDisc {
   const timestamp = new Date(1);
   return {
     id: "synthetic-disc" as DetectedDiscId,
+    discRecordId: null,
     opticalDriveId: "synthetic-drive" as OpticalDriveId,
     discKind: "dvd",
     fingerprint: "synthetic-disc-fingerprint",

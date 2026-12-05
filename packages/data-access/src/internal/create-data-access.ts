@@ -92,6 +92,7 @@ import {
   discInspectionAttempts,
   discInspectionScans,
   discInspections,
+  discRecords,
   discSelectionSupersessions,
   discSelections,
   dvdArchiveEvidenceHeaders,
@@ -355,6 +356,7 @@ import type {
   DiscInspectionAttemptId,
   DiscInspection,
   DiscInspectionId,
+  DiscRecordId,
   DiscInspectionReasonCode,
   DiscSelection,
   DiscSelectionId,
@@ -949,6 +951,24 @@ function requireDiscSettlingObservation(input: {
     );
   }
   return { mediaGeneration, mediaCapacityBytes };
+}
+
+function comparableInspectedDvdFingerprint(
+  disc: typeof detectedDiscs.$inferSelect,
+  observedCapacityBytes: number | null,
+): string | null {
+  if (disc.discKind !== "dvd" || observedCapacityBytes === null ||
+    !isDvdMetadataFingerprint(disc.fingerprint)) {
+    return null;
+  }
+  const scan = decodeDvdTitleMap(disc.scanData);
+  if (scan?.contentId !== disc.fingerprint) return null;
+  const observedFingerprint = createDvdMetadataFingerprint({
+    sizeBytes: observedCapacityBytes,
+    titles: scan.titles,
+    volumeLabel: disc.volumeLabel ?? undefined,
+  });
+  return observedFingerprint === disc.fingerprint ? observedFingerprint : null;
 }
 
 function createDiscInspectionClaim(
@@ -22221,6 +22241,26 @@ export function createDataAccessInternal(
                 "Completed Disc Inspection must link to its Optical Drive observation",
               );
             }
+            const fingerprint = comparableInspectedDvdFingerprint(disc, current.mediaCapacityBytes);
+            let discRecordId: DiscRecordId | null = null;
+            if (fingerprint !== null) {
+              transaction.insert(discRecords).values({
+                id: newId<DiscRecordId>(),
+                dvdMetadataFingerprint: fingerprint,
+                createdAt: timestamp,
+              }).onConflictDoNothing({ target: discRecords.dvdMetadataFingerprint }).run();
+              discRecordId = requireRow(transaction.select({ id: discRecords.id })
+                .from(discRecords)
+                .where(eq(discRecords.dvdMetadataFingerprint, fingerprint))
+                .get(), "disc record for DVD fingerprint", fingerprint).id;
+              if (disc.discRecordId !== discRecordId) {
+                transaction.update(detectedDiscs).set({ discRecordId })
+                  .where(eq(detectedDiscs.id, disc.id)).run();
+              }
+            }
+            const discRecordUnresolvedReason: DiscInspection["discRecordUnresolvedReason"] = discRecordId ? null
+              : disc.discKind === "dvd" ? "incomparable_fingerprint"
+              : "unsupported_disc_kind";
             if (event.publishScanned && disc.discKind === "dvd" && disc.status === "detected") {
               // Commit the identity evidence and the operator's eligibility together.
               transaction.update(detectedDiscs)
@@ -22239,6 +22279,8 @@ export function createDataAccessInternal(
                 .update(discInspections)
                 .set({
                   detectedDiscId: disc.id,
+                  discRecordId,
+                  discRecordUnresolvedReason,
                   status: "completed",
                   consecutiveFailureCount: 0,
                   bytesHashed: current.bytesHashed,

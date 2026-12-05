@@ -20,6 +20,7 @@ import {
 
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
+import { describeInspectionDiscRecord } from "./disc-record.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
 import {
   archivingMetric, inspectionCondition, intakeConditions, intakePresentation,
@@ -72,6 +73,14 @@ function describeInspection(access: ConsistentReadAccess, inspection: DiscInspec
 function currentReportId(access: ConsistentReadAccess, inspection: DiscInspection) {
   const { currentAttemptId, hasCurrentReport } = describeCurrentDiscInspectionAttempt(access, inspection);
   return hasCurrentReport ? currentAttemptId : null;
+}
+
+function usableObservedLabel(value: string | null | undefined): string | null {
+  const label = value?.trim() ?? "";
+  // lsdvd can report "unknown" or leave the title line blank before its title list.
+  if (label === "unknown" || /^Title:\s*\d+,\s*Length:/.test(label)) return null;
+  const normalized = label.toLowerCase().replace(/[\s_-]+/g, "");
+  return /[\p{L}\p{N}]/u.test(label) && !/^(dvd|dvdvideo|videots)$/.test(normalized) ? label : null;
 }
 
 function readArchive(
@@ -308,7 +317,8 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
     const insertion = {
       state: "inserted" as const,
       observedAt: inspection.updatedAt.toISOString(),
-      label: disc?.volumeLabel ?? inspection.volumeLabel,
+      label: usableObservedLabel(disc?.volumeLabel) ?? usableObservedLabel(inspection.volumeLabel),
+      discRecord: describeInspectionDiscRecord(inspection),
       inspection: describeInspection(access, inspection),
       detectedDisc: disc ? { id: disc.id } : null,
       archiveRequest: request ? {

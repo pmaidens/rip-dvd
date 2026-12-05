@@ -12,6 +12,7 @@ const archiving = {
   state: "inserted", observedAt, label: "Synthetic feature disc",
   inspection: { id: "synthetic-insertion", status: "completed", phase: "confirming_media", retryRequested: false, rateBytesPerSecond: null, etaSeconds: null },
   detectedDisc: { id: "synthetic-disc" },
+  discRecord: { state: "associated", id: "synthetic-disc-record" },
   archiveRequest: { id: "synthetic-request", status: "running" }, unavailable: [],
   archiveJob: {
     id: "synthetic-job", archiveRequestId: "synthetic-request", discInspectionId: "synthetic-insertion", status: "running", phase: "copying",
@@ -24,6 +25,7 @@ const replacement = {
   ...archiving, label: "Synthetic replacement disc",
   inspection: { ...archiving.inspection, id: "synthetic-replacement-insertion", status: "failed" },
   detectedDisc: null, archiveRequest: null, archiveJob: null,
+  discRecord: { state: "unresolved", reason: "inspection_not_completed" },
 } as const;
 const completedJob = {
   ...archiving.archiveJob, status: "completed", progress: null,
@@ -191,6 +193,24 @@ test("selects directly and wraps with accessible controls at desktop, tablet and
     await expect(selected(page, 2)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   }
+});
+
+test("shows the observed DVD label or Unidentified disc while keeping the insertion status visible", async ({ page }, info) => {
+  const backend = await controlObservations(page);
+  await page.goto(candidate);
+  await backend.waitForSources(1);
+  await expect(page.getByRole("heading", { name: "Synthetic feature disc", exact: true })).toBeVisible();
+  if (info.project.name === "desktop") await capture(page, "dvd-observed-label-desktop");
+
+  await backend.observe(snapshot({
+    middle: { ...replacement, label: null, inspection: {
+      ...replacement.inspection, status: "running", phase: "reading_metadata",
+    } },
+    selectedPresentation: presentation(status("inspecting", "Inspecting disc", "active", true), null, "indeterminate"),
+  }));
+  await expect(page.getByRole("heading", { name: "Unidentified disc", exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Inspecting disc" })).toBeVisible();
+  if (info.project.name === "narrow-mobile") await capture(page, "unidentified-dvd-phone");
 });
 
 test("keeps selection and focus through empty, replacement, disconnection, refresh and browser history", async ({ page }, info) => {

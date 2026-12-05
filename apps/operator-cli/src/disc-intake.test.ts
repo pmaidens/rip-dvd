@@ -3,11 +3,111 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
+import type { DiscIntakeOverview } from "@rip-dvd/application";
 import { beginSettledDiscInspectionForTest, createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
 import { saveTimingArchive, startTimingAttempt } from "./archive-job-timing.test-support.js";
+import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { seedEncodingReadiness } from "./encoding-readiness.test-support.js";
 import { createOperatorWorkflowFixture, seedRearchiveCatalogReviewFixture } from "./operator-workflow.test-support.js";
+
+it("reuses the DVD Disc Record across restarts and drives while keeping insertion and archive identities", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const overview = () => fixture.run(["disc-intake", "overview"]);
+  try {
+    const first = await (async () => {
+      const access = fixture.openAccess();
+      try {
+        const inserted = inspectSyntheticDvd(access, { driveName: "disc-record-first" });
+        const observation = await overview();
+        expect(observation).toMatchObject({ exitCode: 0, result: { drives: [{ insertion: {
+          label: "Synthetic feature disc", discRecord: { state: "associated", id: expect.any(String) },
+        } }] } });
+        const insertion = (observation.result as DiscIntakeOverview).drives[0]?.insertion;
+        if (insertion?.state !== "inserted" || insertion.discRecord.state !== "associated") {
+          throw new Error("Expected the first insertion to have a Disc Record");
+        }
+        const discRecordId = insertion.discRecord.id;
+        expect(new Set([discRecordId, inserted.disc.id, inserted.inspection.id]).size).toBe(3);
+        expect(await fixture.run(["inspect", "disc-inspections", inserted.inspection.id])).toMatchObject({
+          exitCode: 0, result: { item: {
+            id: inserted.inspection.id, detectedDiscId: inserted.disc.id,
+            discRecord: { state: "associated", id: discRecordId },
+          } },
+        });
+        expect(await fixture.run(["inspect", "detected-discs", inserted.disc.id])).toMatchObject({
+          exitCode: 0, result: { item: { discRecord: { state: "associated", id: discRecordId } } },
+        });
+
+        expect((await fixture.run(["submit-archive-request", "--key", "synthetic-disc-record-archive",
+          "--detected-disc-id", inserted.disc.id])).exitCode).toBe(0);
+        const claim = access.archiveJobs.startForInspection(inserted.inspection.id, "synthetic-worker")!;
+        const job = access.archiveJobs.publish(claim, {
+          archivePath: join(fixture.originalsLibraryPath, "synthetic-feature.iso"), sizeBytes: 4096,
+          boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+          integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+        });
+        access.discInspections.clearCurrent({ opticalDriveId: inserted.drive.id });
+        return { ...inserted, discRecordId, archiveId: job.originalDiscArchiveId };
+      } finally {
+        access.close();
+      }
+    })();
+
+    const access = fixture.openAccess();
+    try {
+      const moved = inspectSyntheticDvd(access, { driveName: "disc-record-second" });
+      expect(moved.disc.id).not.toBe(first.disc.id);
+      expect(moved.inspection.id).not.toBe(first.inspection.id);
+      expect(await overview()).toMatchObject({ exitCode: 0, result: { drives: [
+        { insertion: { state: "empty" } },
+        { id: moved.drive.id, insertion: {
+          discRecord: { state: "associated", id: first.discRecordId },
+          detectedDisc: { id: moved.disc.id }, inspection: { id: moved.inspection.id },
+          originalDiscArchive: { id: first.archiveId },
+        } },
+      ] } });
+    } finally {
+      access.close();
+    }
+  } finally {
+    fixture.dispose();
+  }
+});
+
+it("distinguishes different layouts and leaves incomparable fingerprints unproved when labels match", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const first = inspectSyntheticDvd(access, { driveName: "layout-first" });
+    const different = inspectSyntheticDvd(access, { driveName: "layout-different", durationSeconds: 2800 });
+    const legacy = inspectSyntheticDvd(access, { driveName: "layout-legacy", fingerprint: `sha256:${"b".repeat(64)}` });
+    const mismatch = inspectSyntheticDvd(access, {
+      driveName: "layout-mismatch", durationSeconds: 2900, fingerprint: first.disc.fingerprint,
+    });
+    const response = await fixture.run(["disc-intake", "overview"]);
+    expect(response.exitCode).toBe(0);
+    const insertions = (response.result as DiscIntakeOverview).drives.map(({ insertion }) => insertion);
+    expect(insertions).toMatchObject([
+      { label: "Synthetic feature disc", inspection: { id: first.inspection.id }, discRecord: { state: "associated" } },
+      { label: "Synthetic feature disc", inspection: { id: different.inspection.id }, discRecord: { state: "associated" } },
+      { label: "Synthetic feature disc", inspection: { id: legacy.inspection.id }, discRecord: { state: "unresolved", reason: "incomparable_fingerprint" } },
+      { label: "Synthetic feature disc", inspection: { id: mismatch.inspection.id }, discRecord: { state: "unresolved", reason: "incomparable_fingerprint" } },
+    ]);
+    const [one, two] = insertions;
+    if (one?.state !== "inserted" || two?.state !== "inserted") throw new Error("Expected DVD insertions");
+    expect(one.discRecord).not.toEqual(two.discRecord);
+    expect(await fixture.run(["inspect", "disc-inspections", legacy.inspection.id])).toMatchObject({
+      exitCode: 0, result: { item: {
+        status: "completed", discRecord: { state: "unresolved", reason: "incomparable_fingerprint" },
+        detectedDisc: { id: legacy.disc.id, discRecord: { state: "unresolved", reason: "incomparable_fingerprint" } },
+      } },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
 
 it("reports every registered Optical Drive in registration order through the public JSON CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
