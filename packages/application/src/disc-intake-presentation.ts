@@ -32,6 +32,8 @@ export const intakeConditions = {
   associationFault: condition("association_unavailable", "Archive association unavailable", "fault", { attention: true }),
   checkpointFault: condition("checkpoint_unavailable", "Archive checkpoint unavailable", "fault", { attention: true }),
   recoveryStateFault: condition("recovery_unavailable", "Archive Recovery unavailable", "fault", { attention: true }),
+  reconciling: condition("recovery_reconciling", "Recovery checkpoint reconciliation pending", "active"),
+  recoveryUnfinished: condition("recovery_unfinished", "Archive Recovery unfinished", "active"),
   reconciliationFault: condition("reconciliation_failed", "Recovery checkpoint reconciliation failed", "fault", { attention: true }),
   recoveryCheckpointConflict: condition("recovery_checkpoint_conflict", "Recovery completion disagrees with the checkpoint", "fault", { attention: true }),
   recoveryStopping: condition("recovery_stopping", "Recovery stopping", "active", { active: true }),

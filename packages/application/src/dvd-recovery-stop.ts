@@ -43,10 +43,10 @@ export function dvdRecoveryStopAction(
     reason !== null
   );
   return {
-    name: "stop",
+    name: "stop" as const,
     eligible: blockingReasons.length === 0,
     available: blockingReasons.length === 0,
-    reason: blockingReasons[0]?.message ?? null,
+    reason: blockingReasons.length > 0 ? blockingReasons[0].message : null,
     requiredInputs: ["mutationKey", "archiveRecoveryId", "attemptId"],
     blockingReasons,
     expectedInputs: {

@@ -159,10 +159,10 @@ export function dvdRecoveryResumeAction(input: {
     workReason,
   ].filter((reason) => reason !== null);
   return {
-    name: "resume",
+    name: "resume" as const,
     eligible: blockingReasons.length === 0,
     available: blockingReasons.length === 0,
-    reason: blockingReasons[0]?.message ?? null,
+    reason: blockingReasons.length > 0 ? blockingReasons[0].message : null,
     requiredInputs: [
       "mutationKey",
       "archiveRecoveryId",
@@ -179,7 +179,7 @@ export function dvdRecoveryResumeAction(input: {
           attemptId: input.recovery.attemptId,
           checkpointRevision: input.checkpoint.currentManifestRevision,
           checkpointDigest: input.checkpoint.currentManifestDigest,
-          speedModes: ["normal", "low"],
+          speedModes: ["normal", "low"] as const,
         },
   };
 }

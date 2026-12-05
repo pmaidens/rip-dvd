@@ -21,6 +21,7 @@ it("requires a stopped current checkpoint and replays Finish across public HTTP 
     const cliArgs = ["archive-recovery", "finish", seeded.recoveryId, "--key", key,
       "--attempt-id", seeded.attemptId, "--checkpoint-digest"];
     const end = () => fixture.run([...cliArgs, digest]);
+    const summary = () => fixture.run(["inspect", "original-disc-archives", seeded.archive.id, "--view", "summary"]);
 
     expect(await end()).toMatchObject({ exitCode: 2, result: { error: { code: "RECOVERY_FINISH_REJECTED" } } });
     const access = fixture.openAccess();
@@ -30,6 +31,11 @@ it("requires a stopped current checkpoint and replays Finish across public HTTP 
       });
       access.archiveRecoveryWork.completeStop({
         archiveRecoveryId: seeded.recoveryId, attemptId: seeded.attemptId, stopOperationId: stop.stopOperationId!,
+      });
+      expect(await summary()).toMatchObject({
+        exitCode: 0, result: { item: { recovery: {
+          availableActions: expect.arrayContaining([expect.objectContaining({ name: "finish", eligible: true })]),
+        } } },
       });
       const request = (checkpointDigest: string, mutationKey = key) => createDvdRecoveryFinishRoute(new Request(
         `http://localhost:3000/api/archive-recoveries/${seeded.recoveryId}/finish`,
@@ -54,6 +60,17 @@ it("requires a stopped current checkpoint and replays Finish across public HTTP 
       const stale = await request("a".repeat(64));
       expect(stale.status).toBe(409);
       expect(await stale.json()).toMatchObject({ error: { code: "MUTATION_KEY_CONFLICT" } });
+      expect(await summary()).toMatchObject({
+        exitCode: 0, result: { item: { recovery: {
+          controls: { resume: { eligible: false, blockingReasons: expect.arrayContaining([
+            expect.objectContaining({ code: "RECOVERY_FINISHED" }),
+          ]) } },
+          availableActions: expect.arrayContaining([
+            expect.objectContaining({ name: "finish", eligible: false }),
+            expect.objectContaining({ name: "reconcile", eligible: false }),
+          ]),
+        } } },
+      });
       const listed = await fixture.run(["inspect", "archive-recoveries", seeded.recoveryId]);
       expect(listed.result).toMatchObject({ item: { publication: { status: "pending", failureCode: null } } });
     } finally {

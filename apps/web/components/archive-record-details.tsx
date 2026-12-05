@@ -9,6 +9,7 @@ import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { archiveDetailHref, archiveDetailOrigin, candidateHref, inspectionHref, type ArchiveDetailKind } from "../lib/disc-inspection-navigation";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
+import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { ArchiveSourceEvidence } from "./archive-source-evidence";
 import { DetailHistoryPage, DisplayedReport, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
 import styles from "./disc-intake-details.module.css";
@@ -72,10 +73,17 @@ function ArchiveState({ item }: { item: OriginalArchiveSummary }) {
   </section>;
 }
 
-function RecoveryState({ item, lastKnown }: { item: OriginalArchiveSummary; lastKnown: boolean }) {
+function RecoveryState({ item, lastKnown, refresh, href, inspectionDetails }: {
+  item: OriginalArchiveSummary;
+  lastKnown: boolean;
+  refresh(): void;
+  href: string;
+  inspectionDetails: (id: string) => string;
+}) {
   const { recovery, checkpoint } = item;
+  const heading = useRef<HTMLHeadingElement>(null);
   return <section className={styles.panel} aria-labelledby="archive-recovery-heading">
-    <h2 id="archive-recovery-heading">Archive Recovery</h2>
+    <h2 id="archive-recovery-heading" ref={heading} tabIndex={-1}>Archive Recovery</h2>
     {!recovery ? <p>No Archive Recovery was recorded.</p> : <>
       <dl className={styles.facts}>
         <div><dt>Current recovery status</dt><dd role="status">{words(recovery.recoveryStatus)}</dd></div>
@@ -93,11 +101,11 @@ function RecoveryState({ item, lastKnown }: { item: OriginalArchiveSummary; last
           {recovery.reconciliation.outcome && <div><dt>Checkpoint reconciliation outcome</dt><dd>{words(recovery.reconciliation.outcome)}</dd></div>}
           {recovery.reconciliation.failureCode && <div><dt>Checkpoint reconciliation fault</dt><dd>{recovery.reconciliation.failureCode}</dd></div>}
         </>}
-        {recovery.speedRequestResult && <div><dt>Drive speed request</dt>
-          <dd>{words(recovery.speedRequestResult.mode)} · {words(recovery.speedRequestResult.outcome)}</dd>
-        </div>}
       </dl>
-      <ActionAvailability actions={recovery.availableActions} lastKnown={lastKnown} />
+      <ArchiveRecoveryControls target={{ controls: recovery.controls, label: item.label || "Unlabelled disc", href }}
+        lastKnown={lastKnown} focusFallback={heading} refresh={refresh} />
+      <ActionAvailability actions={recovery.availableActions.filter(({ name }) =>
+        name === "reconcile" || name === "finish" || !recovery.controls[name].applicable)} lastKnown={lastKnown} />
       <EvidenceDisclosure label="Recovery history">
         <DetailHistoryPage<RecoveryHistoryPage>
           url={`/api/disc-intake/history?${new URLSearchParams({ kind: "original-disc-archives", id: item.id })}`}
@@ -121,7 +129,7 @@ function RecoveryState({ item, lastKnown }: { item: OriginalArchiveSummary; last
       {recovery?.verification && <p>DVD Disc Verification {words(recovery.verification.status)} at revision {recovery.verification.checkpointRevision}
         {recovery.verification.outcome && ` · ${words(recovery.verification.outcome)}`}
         {recovery.verification.current ? " · Current source and checkpoint" : " · Previous evidence"}.{" "}
-        <Link href={inspectionHref(recovery.verification.discInspectionId)}>Source Disc Inspection</Link>
+        <Link href={inspectionDetails(recovery.verification.discInspectionId)}>Source Disc Inspection</Link>
       </p>}
       <ArchiveSourceEvidence key={recovery?.id ?? item.id} archiveId={item.id} recoveryId={recovery?.id} summaryRevision={checkpoint?.revision} />
     </EvidenceDisclosure>
@@ -133,8 +141,10 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
   const attemptId = params.get("attempt") || undefined;
   const driveId = params.get("drive") || undefined;
   const origin = archiveDetailOrigin(params.get("from"));
+  const previousCursor = params.get("previousCursor") ?? undefined;
   const focus = params.get("focus") || undefined;
-  const routeOptions = { driveId, origin, focus };
+  const routeOptions = { driveId, origin, focus, previousCursor };
+  const inspectionDetails = (inspectionId: string) => inspectionHref(inspectionId, routeOptions);
   const subject = kind === "archive-requests" ? "Archive Request" : "Original Disc Archive";
   const read = useDiscIntakeRead<{ item: ArchiveRequestSummary | OriginalArchiveSummary }>(
     `/api/operations?${new URLSearchParams({ kind, id, view: "summary" })}`, { intervalMs: 3000 },
@@ -153,7 +163,7 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
   const dashboard = origin === "overview" || origin === "discs";
   const returnPath = origin === "overview" ? "/" : "/discs";
   const returnHref = dashboard ? `${returnPath}${focus ? `?${new URLSearchParams({ focus })}` : ""}`
-    : candidateHref(driveId, focus ?? `archive:${id}`);
+    : candidateHref(driveId, focus ?? `archive:${id}`, previousCursor);
   const returnLabel = origin === "overview" ? "Back to Overview" : "Back to Disc intake";
   return <main className={styles.details}>
     <header className={styles.header}>
@@ -209,13 +219,14 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
           <AttemptFacts attempt={item.initialJob} lastKnown={lastKnown} />
           <div className={styles.controls}>
             <Link href={archiveDetailHref("archive-requests", item.initialJob.archiveRequestId, routeOptions)}>View Archive Request</Link>
-            {item.initialJob.discInspectionId && <Link href={inspectionHref(item.initialJob.discInspectionId, { driveId })}>View Disc Inspection</Link>}
+            {item.initialJob.discInspectionId && <Link href={inspectionDetails(item.initialJob.discInspectionId)}>View Disc Inspection</Link>}
             {item.initialJob.hasReport && <Link scroll={false}
               href={archiveDetailHref(kind, id, { ...routeOptions, attemptId: item.initialJob.id })}>View initial Archive Job report</Link>}
           </div>
         </> : <p>The initial Archive Job is unavailable.</p>}
       </section>
-      <RecoveryState item={item} lastKnown={lastKnown} />
+      <RecoveryState key={item.id} item={item} lastKnown={lastKnown} refresh={() => read.reload()}
+        inspectionDetails={inspectionDetails} href={archiveDetailHref(kind, id, routeOptions)} />
     </>}
   </main>;
 }

@@ -317,6 +317,11 @@ test("displays a confirmed Recovery Stop with remaining source and navigates to 
   expect(resume.blockingReasons).toEqual(expect.arrayContaining([
     expect.objectContaining({ code: "CONSISTENCY_FAULT" }),
   ]));
-  await expect(availability).toContainText(`Resume Recovery. ${resume.reason}`);
+  const summary = await (await page.request.get(`/api/operations?kind=original-disc-archives&id=${archiveId}&view=summary`)).json();
+  const intakeResume = summary.item.recovery.controls.resume;
+  expect(intakeResume.eligible).toBe(false);
+  const resumeButton = recoveryDetail.getByRole("button", { name: "Resume Recovery" });
+  await expect(resumeButton).toBeDisabled();
+  await expect(resumeButton).toHaveAccessibleDescription(intakeResume.reason);
   expect(context.pages()).toHaveLength(1);
 });

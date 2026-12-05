@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
 
@@ -84,7 +84,7 @@ function snapshot({
   middle?: unknown; enabled?: boolean; connected?: boolean; selectedPresentation?: Presentation; counts?: DiscIntakeOverview["counts"];
 } = {}): DiscIntakeOverview {
   // Fixtures model responses over the wire, including opaque public IDs.
-  return { schemaVersion: 1, observedAt, driveOrderRevision: 0, counts, drives: [
+  return { schemaVersion: 1, observedAt, driveOrderRevision: 0, counts, previousDiscs: { totalCount: 0, listRevision: "synthetic-empty" }, drives: [
     { id: "synthetic-a", name: "Optical Drive (drive 1)", hardwareName: null,
       configuration: { enabled: false }, connection: { state: "disconnected", lastSeenAt: observedAt }, insertion: unknown, presentation: disabled },
     { id: "synthetic-b", name: "Optical Drive (drive 2)", hardwareName: "Synthetic DVD drive",
@@ -457,4 +457,167 @@ test("swipes between drives while leaving vertical touch scrolling to the browse
     mkdirSync(directory, { recursive: true });
     await video.saveAs(join(directory, "disc-intake-phone-touch.webm"));
   }
+});
+
+test("keeps Previous discs reachable without drives and returns focus when a paged row leaves", async ({ page }, info) => {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const access = createDataAccess({ databasePath: resolve("test-results/catalog-review-browser-data/rip-dvd.sqlite") });
+  const inspectionId = (() => {
+    try {
+      const variant = `${info.project.name}-${info.retry}`;
+      const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-previous-${variant}`, isEnabled: true, isPresent: true });
+      const { claim, inspection } = access.discInspections.beginOrResume({
+        opticalDriveId: drive.id, mediaGeneration: `synthetic-previous-${variant}`, mediaCapacityBytes: null,
+      });
+      access.discInspections.record(claim!, { type: "fail", reasonCode: "drive_not_ready" });
+      return inspection.id;
+    } finally {
+      access.close();
+    }
+  })();
+  const entries = Array.from({ length: 6 }, (_, index) => ({
+    target: index === 5 ? { kind: "disc-inspections", id: inspectionId }
+      : { kind: "archive-requests", id: `synthetic-request-${index + 1}` },
+    label: `Synthetic retained disc ${index + 1}`,
+    reason: index === 5 ? { code: "inspection_failed", label: "Disc Inspection failed" }
+      : { code: "archive_waiting_for_disc", label: "Waiting for disc" },
+    attention: true,
+  }));
+  let totalCount = 6;
+  let listRevision = "synthetic-list-six";
+  let currentRows = entries;
+  let failNextPage = false;
+  let holdNextPage: Promise<void> | undefined;
+  const observation = () => ({
+    ...snapshot({ counts: { active: 0, saved: 0, needAttention: totalCount } }),
+    drives: [], previousDiscs: { totalCount, listRevision },
+  });
+  const transport = await controlObservations(page, observation());
+  transport.respondWith(async () => observation());
+  await page.route("**/api/disc-intake/previous**", async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    const second = cursor === "older-page";
+    if (second && holdNextPage) await holdNextPage;
+    if (second && (failNextPage || totalCount !== 6)) {
+      failNextPage = false;
+      await route.fulfill({ status: 409, json: { error: { code: "PREVIOUS_DISCS_LIST_CHANGED", listRevision } } });
+      return;
+    }
+    await route.fulfill({ json: {
+      schemaVersion: 1, totalCount, listRevision,
+      items: second ? currentRows.slice(5) : currentRows.slice(0, 5),
+      previousCursor: second ? "first-page" : null,
+      nextCursor: !second && totalCount > 5 ? "older-page" : null,
+    } });
+  });
+  await page.goto(candidate);
+  const heading = page.getByRole("heading", { name: /Previous discs/ });
+  const disclosure = page.getByRole("button", { name: /Previous discs/ });
+  const pagedLink = page.getByRole("link", { name: "View details for Synthetic retained disc 6" });
+  await expect(page.getByText("No Optical Drives registered", { exact: false })).toBeVisible();
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  await expect(pagedLink).toBeHidden();
+  await disclosure.press("Enter");
+  await expect(page.getByRole("link", { name: /View details for Synthetic retained disc/ })).toHaveCount(5);
+  await capture(page, `previous-discs-${info.project.name}`);
+  if (info.project.name === "desktop") {
+    await zoom(page, 820);
+    await capture(page, "previous-discs-tablet");
+    await zoom(page, 1440);
+  }
+
+  failNextPage = true;
+  const changed = page.waitForResponse((response) => response.url().includes("cursor=older-page") && response.status() === 409);
+  const nextPage = page.getByRole("button", { name: "Next", exact: true });
+  await nextPage.click();
+  await changed;
+  await expect(nextPage).toBeEnabled();
+  await nextPage.click();
+  await expect(pagedLink).toBeVisible();
+  await page.getByRole("button", { name: "Previous", exact: true }).click();
+  await expect(page.getByRole("link", { name: /View details for Synthetic retained disc/ })).toHaveCount(5);
+  await nextPage.click();
+  await pagedLink.click();
+  const inspectionHeading = page.getByRole("heading", { name: "Disc Inspection", exact: true });
+  await expect(inspectionHeading).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`/discs/inspections/${inspectionId}\\?`));
+
+  await page.getByRole("link", { name: "View report for attempt 1" }).click();
+  await expect(page.getByRole("heading", { name: "Attempt report" })).toBeFocused();
+  await page.getByRole("link", { name: "Back to Disc intake" }).click();
+  await expect(pagedLink).toBeFocused();
+
+  await pagedLink.click();
+  await expect(inspectionHeading).toBeFocused();
+  let releasePage!: () => void;
+  holdNextPage = new Promise<void>((resolve) => { releasePage = resolve; });
+  const returning = page.waitForRequest((request) => request.url().includes("cursor=older-page"));
+  await page.goBack();
+  await returning;
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  await refresh.focus();
+  await page.keyboard.press("Shift");
+  releasePage();
+  holdNextPage = undefined;
+  await expect(pagedLink).toBeVisible();
+  await expect(refresh).toBeFocused();
+  await pagedLink.focus();
+  await expect(page.getByText("Current observations")).toBeVisible();
+  currentRows = entries.slice(0, 5);
+  totalCount = 5;
+  listRevision = "synthetic-list-five";
+  await transport.observe(observation());
+  await expect(pagedLink).toBeHidden();
+  await expect(heading).toBeFocused();
+  const remaining = page.getByRole("link", { name: "View details for Synthetic retained disc 1" });
+  await remaining.focus();
+  currentRows = [];
+  totalCount = 0;
+  listRevision = "synthetic-empty";
+  await transport.observe(observation());
+  await expect(disclosure).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Disc intake candidate" })).toBeFocused();
+});
+
+test("shows the terminal Last outcome while empty and removes it when a replacement arrives", async ({ page }, info) => {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const access = createDataAccess({ databasePath: resolve("test-results/catalog-review-browser-data/rip-dvd.sqlite") });
+  const [attempt] = access.archiveJobs.list(["failed"]);
+  access.close();
+  expect(attempt).toBeDefined();
+  const { id: attemptId, archiveRequestId: requestId } = attempt!;
+  const observed = snapshot({ middle: empty });
+  observed.drives[1] = { ...observed.drives[1]!, insertion: empty, lastOutcome: {
+    label: "Synthetic prior disc", status: "Archive failed", completedAt: observedAt, attemptId,
+    target: { kind: "archive-requests", id: requestId },
+  } };
+  const transport = await controlObservations(page, observed);
+  await page.goto(candidate);
+  const outcome = page.getByRole("region", { name: "Last outcome" });
+  await expect(outcome.getByText("Synthetic prior disc")).toBeVisible();
+  await expect(outcome.locator("time")).toHaveAttribute("datetime", observedAt);
+  await expect(page.getByText("No disc inserted", { exact: true })).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await capture(page, `last-outcome-${info.project.name}`);
+  if (info.project.name === "desktop") {
+    await zoom(page, 820);
+    await capture(page, "last-outcome-tablet");
+  }
+
+  const link = outcome.getByRole("link", { name: "View details" });
+  await link.click();
+  await expect(page.getByRole("heading", { name: "Attempt report", exact: true })).toBeFocused();
+  await expect(page.getByLabel("Selectable report text")).toContainText(attemptId);
+  await page.getByRole("link", { name: "Back to Disc intake" }).click();
+  await expect(link).toBeFocused();
+  await transport.dispatch("error");
+  await expect(outcome).toBeHidden();
+  await expect(selected(page, 2)).toBeFocused();
+  await page.getByRole("button", { name: "Retry connection" }).click();
+  await expect(link).toBeVisible();
+  await link.focus();
+  await transport.observe(snapshot({ middle: replacement }));
+  await expect(outcome).toBeHidden();
+  await expect(selected(page, 2)).toBeFocused();
+  await expect(chip(page, 2)).toHaveAttribute("aria-pressed", "true");
 });
