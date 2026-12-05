@@ -13,6 +13,7 @@ import { candidateHref, inspectionHref, inspectionReturnFocus } from "../lib/dis
 import { formatDuration } from "../lib/display-value";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { DetailHistoryPage, DisplayedReport, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
+import { DiscIntakeActions } from "./disc-intake-actions";
 import styles from "./disc-intake-details.module.css";
 
 type HistoryCollection = DiscInspectionHistoryPage["collection"];
@@ -119,6 +120,7 @@ export function DiscInspectionDetails({ id }: { id: string }) {
   const read = useDiscIntakeRead<{ item: DiscInspectionSummary }>(`/api/operations?${summaryQuery}`, { intervalMs: 3000 });
   const item = read.value?.item;
   const focus = params.get("focus") ?? undefined;
+  const returnFocus = focus ?? inspectionReturnFocus(id, triggeringAttemptId);
   const previousCursor = params.get("previousCursor") ?? undefined;
   const driveId = params.get("drive") || (focus?.startsWith("previous:") ? undefined : item?.opticalDriveId);
   const refreshButton = useRef<HTMLButtonElement>(null);
@@ -133,7 +135,7 @@ export function DiscInspectionDetails({ id }: { id: string }) {
     <main className={styles.details}>
       <header className={styles.header}>
         <div>
-          <Link href={candidateHref(driveId, focus ?? inspectionReturnFocus(id, triggeringAttemptId), previousCursor)}>Back to Disc intake</Link>
+          <Link href={candidateHref(driveId, returnFocus, previousCursor)}>Back to Disc intake</Link>
           <h1 ref={heading} tabIndex={-1}>Disc Inspection</h1>
         </div>
         <button type="button" ref={refreshButton} onClick={() => read.reload()}>Refresh</button>
@@ -143,6 +145,12 @@ export function DiscInspectionDetails({ id }: { id: string }) {
         focusTarget={refreshButton}
         unavailable={item ? "Current state is temporarily unavailable. Showing the last known state." : undefined} />
       {item && <InspectionState item={item} />}
+      <DiscIntakeActions actions={item?.intakeActions.filter((action) =>
+        action.operation !== "investigate_problem" || action.attemptId !== attemptId) ?? []} scope={`inspection:${id}`}
+        label={item?.volumeLabel ?? null} driveId={driveId} lastKnown={read.pending || !!read.error}
+        reportHref={({ attemptId }) => inspectionHref(id, { driveId, triggeringAttemptId, focus, previousCursor, attemptId })}
+        returnOptions={{ focus: returnFocus, previousCursor }}
+        refresh={() => read.reload()} focusFallback={() => heading.current} />
 
       {attemptId && (
         <section className={styles.panel} aria-labelledby="inspection-report-heading">

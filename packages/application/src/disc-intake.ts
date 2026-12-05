@@ -1,3 +1,4 @@
+import { archiveRequestIntakeActions, archiveSourceAction, inspectionIntakeActions } from "./disc-intake-actions.js";
 import {
   DomainInvariantError,
   DVD_RECOVERY_EVIDENCE_ENCODING,
@@ -17,6 +18,7 @@ import {
   defaultArchiveImageOwnership, type ArchiveImageOwnership,
 } from "@rip-dvd/worker-runtime";
 
+import { describeArchiveRequestWaitingStatus } from "./archive-request-waiting-status.js";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import {
   observeRecoveryCheckpoint, readArchiveRecoveryControls, verifyRecoveryControlCheckpoint, type RecoveryCheckpointObservation,
@@ -334,8 +336,8 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       addMembership({ kind: "archive-requests", id: request.id }, observation.conditions);
     }
     const latestJob = observation?.latestJob;
-    const fulfilledArchiveId = request?.status === "fulfilled" && latestJob?.status === "completed"
-      ? latestJob.originalDiscArchiveId : null;
+    const fulfilledArchiveId = request ? readRelated(unavailable, "original_disc_archive", () =>
+      access.archiveRequests.findSavedArchiveId(request, latestJob ?? null)) : null;
     const archiveId = fulfilledArchiveId ?? request?.rearchiveSourceArchiveId ?? (disc?.status === "archived"
       ? readRelated(unavailable, "original_disc_archive", () => access.catalog.findOriginalDiscArchiveIdForDetectedDisc(disc.id)) : null);
     const archive = archiveId ? savedArchive(archiveId) : null;
@@ -358,17 +360,25 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       recordCheckpoint(archive);
     }
 
+    const inspectionSummary = describeInspection(access, inspection);
+    const actions = inspectionIntakeActions(inspection, inspectionSummary.reportAttemptId);
+    if (request) actions.push(...archiveRequestIntakeActions(request, latestJob ?? null));
+    if (disc && !request && disc.status !== "archived") {
+      actions.push(archiveSourceAction(access, disc.id));
+    }
+
     const insertion = {
+      actions,
       state: "inserted" as const,
       observedAt: inspection.updatedAt.toISOString(),
       label: usableObservedLabel(disc?.volumeLabel) ?? usableObservedLabel(inspection.volumeLabel),
       discRecord: describeInspectionDiscRecord(inspection),
       identification: inspection.discRecordId ? access.discIdentification.find(inspection.discRecordId)?.identity ?? null : null,
-      inspection: describeInspection(access, inspection),
+      inspection: inspectionSummary,
       detectedDisc: disc ? { id: disc.id } : null,
       archiveRequest: request ? {
         id: request.id, status: request.status, rearchiveSourceArchiveId: request.rearchiveSourceArchiveId,
-        waiting: observation?.waiting ?? null,
+        waiting: describeArchiveRequestWaitingStatus(observation?.waiting ?? null),
       } : null,
       archiveJob: currentJob ? describeJob(currentJob, observedAt) : null,
     };
@@ -441,7 +451,10 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
     const override = !enabled ? intakeConditions.disabled : disconnected ? intakeConditions.disconnected : null;
     const observation = !override && inspection ? describeInspection(access, inspection) : null;
     return () => ({
-      insertion: { state: "unknown" as const, inspection: observation },
+      insertion: {
+        state: "unknown" as const, inspection: observation,
+        actions: observation && inspection ? inspectionIntakeActions(inspection, observation.reportAttemptId) : [],
+      },
       presentation: intakePresentation([current ?? intakeConditions.unknown], null, override),
     });
   }

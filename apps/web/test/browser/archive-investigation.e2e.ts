@@ -63,7 +63,8 @@ test("keeps the Archive Job report through retry, replacement, reload and Overvi
     await expect(details).toBeFocused();
     await expect(page).toHaveURL(new RegExp(`/discs/requests/${request.id}\\?`));
 
-    await page.getByRole("link", { name: "View report for attempt 1" }).click();
+    await page.getByRole("link", { name: "Investigate problem", exact: true }).click();
+    await expect(page.getByRole("link", { name: "Back to Overview" })).toBeVisible();
     const reportHeading = page.getByRole("heading", { name: "Attempt report" });
     const report = page.getByLabel("Selectable report text");
     await expect(reportHeading).toBeFocused();
@@ -78,7 +79,8 @@ test("keeps the Archive Job report through retry, replacement, reload and Overvi
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(text);
     await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
-    access.archiveRequests.retry(request.id);
+    await page.getByRole("button", { name: "Retry archive", exact: true }).click();
+    await expect(page.getByText("Retry requested.", { exact: false })).toBeVisible();
     const retry = access.archiveJobs.startForInspection(inspection.id, "synthetic-browser-worker")!;
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
     const replacement = access.discInspections.beginOrResume({ ...insertion, mediaGeneration: "synthetic-replacement" });
