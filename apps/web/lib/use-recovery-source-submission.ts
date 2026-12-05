@@ -1,5 +1,5 @@
 import type { createApplicationOperations } from "@rip-dvd/application";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { createMutationKey } from "./mutation-key";
 
@@ -63,8 +63,14 @@ export function usePendingRecoverySourceRequest(recoveryId: string | undefined) 
 export function useRecoverySourceSubmission(recoveryId: string, reload: () => void) {
   const storageKey = submissionStorageKey(recoveryId);
   const sending = useRef(false);
+  const mounted = useRef(false);
   const [ready, setReady] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     const submission = savedSubmission(storageKey);
@@ -84,8 +90,10 @@ export function useRecoverySourceSubmission(recoveryId: string, reload: () => vo
         body: submission.body,
         signal: AbortSignal.timeout(12_000),
       });
+      const body = await response.json().catch(() => null);
+      // Keep the original request available on return when this view never showed the outcome.
+      if (!mounted.current) return;
       if (!response.ok) {
-        const body = await response.json().catch(() => null);
         const error = body?.error;
         const rejected = response.status === 409 ||
           (!replaying && [400, 403, 404, 415].includes(response.status));
@@ -99,19 +107,18 @@ export function useRecoverySourceSubmission(recoveryId: string, reload: () => vo
         forgetSubmission(storageKey, submission);
         setResult({ state: "rejected", operation: submission.operation, messages });
       } else {
-        const receipt = await response.json();
-        const record = receipt[submission.operation];
+        const record = body?.[submission.operation];
         if (typeof record?.id !== "string" || record.archiveRecoveryId !== recoveryId) {
           throw new Error("Recovery source receipt unavailable");
         }
         forgetSubmission(storageKey, submission);
-        setResult({ state: "recorded", operation: submission.operation, receipt });
+        setResult({ state: "recorded", operation: submission.operation, receipt: body });
       }
     } catch {
-      setResult({ state: "uncertain", submission });
+      if (mounted.current) setResult({ state: "uncertain", submission });
     } finally {
       sending.current = false;
-      reload();
+      if (mounted.current) reload();
     }
   }
 

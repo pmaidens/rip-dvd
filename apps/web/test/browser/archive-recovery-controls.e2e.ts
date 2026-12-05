@@ -43,10 +43,7 @@ test("guards the same Recovery on the carousel until a specialist request can be
       } });
     }
     requests.push(route.request().postData()!);
-    if (requests.length === 1) {
-      await release.promise;
-      return route.abort("connectionreset");
-    }
+    if (requests.length === 1) await release.promise;
     return route.fulfill({ status: 201, json: { reconciliation: {
       id: "synthetic-reconciliation-navigation", archiveRecoveryId: recoveryId,
       attemptOrdinal: 1, status: "queued", phase: "queued", updatedAt: "2026-01-01T00:00:00.000Z",
@@ -63,7 +60,13 @@ test("guards the same Recovery on the carousel until a specialist request can be
     const stop = page.getByRole("button", { name: "Stop and keep archive" });
     await expect(stop).toHaveAccessibleDescription("A source request is awaiting confirmation.");
     await expect(stop).toBeDisabled();
+    const lateResponse = page.waitForResponse((response) =>
+      response.request().method() === "POST" && response.url().endsWith(`/${recoveryId}/reconciliation`));
     release.resolve();
+    const accepted = await lateResponse;
+    expect(accepted.status()).toBe(201);
+    await accepted.finished();
+    await expect(stop).toHaveAccessibleDescription("A source request is awaiting confirmation.");
 
     await page.getByRole("link", { name: "Open archive to recover source request" }).click();
     await page.getByRole("button", { name: "Replay original request" }).click();
