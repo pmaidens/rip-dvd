@@ -27,10 +27,15 @@ async function savedArchive(page: Page, project: string) {
 
 test("reads Recovery source availability on the installed saved archive route", async ({ page }, info) => {
   const archive = await savedArchive(page, info.project.name);
-  const read = page.waitForResponse(`${archive.apiUrl}/verification`);
+  const time = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time });
+  await page.clock.pauseAt(time.getTime() + 1000);
+  const operations = ["verification", "confirmation", "reconciliation"];
+  const initialReads = operations.map((operation) => page.waitForResponse(`${archive.apiUrl}/${operation}`));
   await page.goto(archive.pageUrl);
-  const response = await read;
-  expect(response.ok()).toBeTruthy();
+  const responses = await Promise.all(initialReads);
+  for (const response of responses) expect(response.ok()).toBeTruthy();
+  const [response] = responses;
   const { action } = await response.json();
   const verification = page.getByRole("region", { name: "DVD Disc Verification" });
   const run = verification.getByRole("button", { name: "Run DVD Disc Verification" });
@@ -41,9 +46,9 @@ test("reads Recovery source availability on the installed saved archive route", 
   }
   await expect(page.getByRole("region", { name: "Checkpoint reconciliation" })).toBeVisible();
   const refresh = page.getByRole("button", { name: "Refresh", exact: true });
-  const reads = ["verification", "confirmation", "reconciliation"].map((operation) =>
-    page.waitForResponse(`${archive.apiUrl}/${operation}`));
-  await refresh.click();
+  const reads = operations.map((operation) => page.waitForResponse(`${archive.apiUrl}/${operation}`));
+  await refresh.focus();
+  await page.keyboard.press("Enter");
   for (const result of await Promise.all(reads)) expect(result.ok()).toBeTruthy();
   await expect(refresh).toBeFocused();
 });
