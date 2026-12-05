@@ -45,7 +45,7 @@ export function createSeasonWorkspaceReads(reader: Reader) {
       }
       return { revision: revision.digest("hex"), coveredByOtherDiscs };
     },
-    findReviewedProposal(input: {
+    findCurrentProposal(input: {
       discRecordId: DiscRecordId;
       expected: DiscCatalogExpected;
       kind: DiscCatalogKind;

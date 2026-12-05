@@ -10,12 +10,13 @@ import type {
 import { decodeDvdTitleMap, type DvdTitle } from "../dvd-scan.js";
 import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError } from "../errors.js";
 import type { DiscIdentificationDecision, DiscRecordId, MediaItem, MediaItemId, TmdbIdentity } from "../types.js";
+import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { applyDispositions, dispositionTitleId, reviewAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { adoptSeasonRoster, catalogDigest, readSeasonRoster, saveRosterSnapshot, type InsertCatalogItem } from "./disc-catalog-roster.js";
 import { validateTvMediaItem } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {
-  archiveJobs, detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
+  detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
   discCatalogRevisions, discCatalogs, discInspections, discInspectionScans, discRecords, discSelections, encodeJobs, mediaItems,
   dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
   legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
@@ -304,16 +305,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .innerJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, legacyCatalogSelectionLinks.archiveId))
       .where(eq(legacyCatalogAssociation.discRecordId, id)).orderBy(asc(legacyCatalogSelectionLinks.selectionId))
       .all().flatMap(({ outcome }) => outcome.status === "unresolved" ? [outcome] : []);
-    const archiveIds = reader.select({ id: originalDiscArchives.id })
-      .from(originalDiscArchives)
-      .innerJoin(detectedDiscs, eq(detectedDiscs.id, originalDiscArchives.detectedDiscId))
-      .leftJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, originalDiscArchives.id))
-      .leftJoin(archiveJobs, eq(archiveJobs.originalDiscArchiveId, originalDiscArchives.id))
-      .leftJoin(discInspections, eq(discInspections.id, archiveJobs.discInspectionId))
-      .where(sql`(${legacyCatalogAssociation.discRecordId} = ${id} or
-        (${legacyCatalogAssociation.archiveId} is null and
-          (${discInspections.discRecordId} = ${id} or ${detectedDiscs.discRecordId} = ${id})))`)
-      .groupBy(originalDiscArchives.id).orderBy(asc(originalDiscArchives.id)).all().map((archive) => archive.id);
+    const archiveIds = readDiscCatalogArchiveLinks(reader, [id]).map((archive) => archive.id);
     return {
       discRecordId: id, identification, resolvedSubjectId, layout, draft, completed, archiveIds,
       expected: { identificationRevision, layoutRevision: layout?.revision ?? null, draftRevision: draft?.id ?? null },

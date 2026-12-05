@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 import { union } from "drizzle-orm/sqlite-core";
 
@@ -17,7 +17,8 @@ export function readDiscCatalogArchiveLinks(
     const fromDetectedDisc = reader.select({ id: originalDiscArchives.id, discRecordId: detectedDiscs.discRecordId })
       .from(detectedDiscs)
       .innerJoin(originalDiscArchives, eq(originalDiscArchives.detectedDiscId, detectedDiscs.id))
-      .where(inArray(detectedDiscs.discRecordId, ids));
+      .leftJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, originalDiscArchives.id))
+      .where(and(inArray(detectedDiscs.discRecordId, ids), isNull(legacyCatalogAssociation.archiveId)));
     const fromMigration = reader.select({ id: legacyCatalogAssociation.archiveId, discRecordId: legacyCatalogAssociation.discRecordId })
       .from(legacyCatalogAssociation)
       .where(inArray(legacyCatalogAssociation.discRecordId, ids));
@@ -25,10 +26,11 @@ export function readDiscCatalogArchiveLinks(
       .from(discInspections)
       .innerJoin(archiveJobs, eq(archiveJobs.discInspectionId, discInspections.id))
       .innerJoin(originalDiscArchives, eq(originalDiscArchives.id, archiveJobs.originalDiscArchiveId))
-      .where(inArray(discInspections.discRecordId, ids));
-    for (const { id, discRecordId } of union(fromDetectedDisc, fromMigration, fromInspection).orderBy(asc(sql`id`)).all()) {
+      .leftJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, originalDiscArchives.id))
+      .where(and(inArray(discInspections.discRecordId, ids), isNull(legacyCatalogAssociation.archiveId)));
+    for (const { id, discRecordId } of union(fromDetectedDisc, fromMigration, fromInspection).all()) {
       if (discRecordId !== null) result.push({ id, discRecordId });
     }
   }
-  return result;
+  return result.sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
 }

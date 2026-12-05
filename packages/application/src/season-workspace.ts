@@ -286,7 +286,7 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   const season = selectSeason(access.seasonWorkspace, identification, subject.resolved ?? subject.proposed, query);
   const seasonId = season?.id ?? null;
   const roster = seasonId ? access.discCatalog.readRoster(seasonId) : null;
-  const proposal = identification && state.layout ? access.seasonWorkspace.findReviewedProposal({
+  const proposal = identification && state.layout ? access.seasonWorkspace.findCurrentProposal({
     discRecordId: state.discRecordId,
     expected: state.expected,
     kind: identification.kind,

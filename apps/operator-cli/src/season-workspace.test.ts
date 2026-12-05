@@ -141,9 +141,20 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
     }
     const archiveTitle = { kind: "dvd_title", titleNumber: 1 } as const;
     const priorSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: arrival, sourceIdentity: archiveTitle });
+    const archiveRevision = () => access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt;
+    access.catalog.completeCatalogReview(archiveId, archiveRevision(), "reviewed_with_selections");
+    const profile = access.encodingProfiles.create({
+      key: "synthetic-legacy-profile", displayName: "Synthetic legacy profile", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" },
+    });
+    access.encodeJobs.enqueue({
+      discSelectionId: priorSelection.id, encodingProfileId: profile.id,
+      outputPath: join(fixture.mediaLibraryPath, "synthetic-legacy-episode.mkv"),
+    });
+    access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-legacy-worker")!);
     access.catalog.correctDiscSelection(priorSelection.id, {
       originalDiscArchiveId: archiveId, mediaItemId: gap, sourceIdentity: archiveTitle,
-      catalogRevision: access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt,
+      catalogRevision: archiveRevision(),
     });
     const reopened = access.discCatalog.reopen({
       discRecordId: firstId, mutationKey: "synthetic-reopen",
