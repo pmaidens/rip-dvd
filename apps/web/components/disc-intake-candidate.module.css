@@ -292,3 +292,10 @@
 .previousList li span { display: block; margin-top: .15rem; }
 .previousList li span[data-attention="true"] { color: #f4d184; }
 .previousContent nav { display: flex; justify-content: end; flex-wrap: wrap; gap: .5rem; margin-top: .4rem; }
+
+.lookupStatus {
+  flex-basis: 100%;
+  margin: 0;
+  color: #b8ccc3;
+  font-size: 0.875rem;
+}

@@ -1,4 +1,5 @@
 import { archiveRequestIntakeActions, archiveSourceAction, inspectionIntakeActions } from "./disc-intake-actions.js";
+import { identificationLookupPresentation } from "./disc-identification.js";
 import {
   DomainInvariantError,
   DVD_RECOVERY_EVIDENCE_ENCODING,
@@ -367,13 +368,16 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       actions.push(archiveSourceAction(access, disc.id));
     }
 
+    const identification = inspection.discRecordId ? access.discIdentification.find(inspection.discRecordId) : null;
     const insertion = {
       actions,
       state: "inserted" as const,
       observedAt: inspection.updatedAt.toISOString(),
       label: usableObservedLabel(disc?.volumeLabel) ?? usableObservedLabel(inspection.volumeLabel),
       discRecord: describeInspectionDiscRecord(inspection),
-      identification: inspection.discRecordId ? access.discIdentification.find(inspection.discRecordId)?.identity ?? null : null,
+      identification: identification?.identity ?? null,
+      identificationLookup: identification
+        ? identificationLookupPresentation(identification, access.discIdentification.findLookup(identification.discRecordId)) : null,
       inspection: inspectionSummary,
       detectedDisc: disc ? { id: disc.id } : null,
       archiveRequest: request ? {

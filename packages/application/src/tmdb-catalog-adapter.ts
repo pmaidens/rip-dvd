@@ -1,6 +1,7 @@
 import type {
   CatalogMetadataLookup,
   CatalogMetadataSearchCandidate,
+  CatalogMetadataSelection,
   CatalogMetadataSeason,
   CatalogMetadataTvDetails,
 } from "./catalog-automation.js";
@@ -13,6 +14,58 @@ type CatalogMetadataFetch = (
 export type TmdbCredential =
   | { kind: "api_key"; apiKey: string }
   | { kind: "bearer_token"; bearerToken: string };
+
+export interface DiscIdentificationProviderCandidate extends CatalogMetadataSearchCandidate {
+  aliases?: string[];
+  originalDate?: string | null;
+  popularity?: number | null;
+}
+
+export interface DiscIdentificationProviderDetails {
+  aliases: string[];
+  runtimeMinutes: number | null;
+  seasonNumbers: number[] | null;
+}
+
+export interface DiscIdentificationProvider {
+  searchIdentification(query: string, signal: AbortSignal): Promise<DiscIdentificationProviderCandidate[]>;
+  getIdentificationDetails(candidate: CatalogMetadataSelection, signal: AbortSignal): Promise<DiscIdentificationProviderDetails | null>;
+}
+
+export class DiscIdentificationRateLimitError extends Error {
+  constructor(readonly delayMs: number) { super("TMDB rate limited Disc Identification"); }
+}
+
+function rateLimitDelay(header: string | null, now = Date.now()) {
+  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? "") - now;
+  return Number.isFinite(delay) ? Math.min(Math.max(5_000, delay), 8_640_000_000_000_000 - now) : 30_000;
+}
+
+function originalDate(value: unknown) {
+  return yearFromDate(value) === null ? null : textValue(value);
+}
+
+function identificationDetails(value: unknown, kind: CatalogMetadataSelection["kind"]): DiscIdentificationProviderDetails {
+  const details = record(value);
+  if (!details) throw new Error("TMDB returned invalid identification details");
+  const movie = kind === "movie";
+  const alternatives = record(details.alternative_titles);
+  const titles = movie ? alternatives?.titles : alternatives?.results;
+  const aliases = [
+    textValue(movie ? details.title : details.name),
+    textValue(movie ? details.original_title : details.original_name),
+    ...(Array.isArray(titles) ? titles.slice(0, 100).map((title) => textValue(record(title)?.title)) : []),
+  ].filter((title): title is string => title !== null);
+  const runtime = movie ? integer(details.runtime) : null;
+  return {
+    aliases,
+    runtimeMinutes: runtime !== null && runtime > 0 ? runtime : null,
+    seasonNumbers: !movie && Array.isArray(details.seasons) ? details.seasons.flatMap((season) => {
+      const number = integer(record(season)?.season_number);
+      return number !== null && number >= 0 ? [number] : [];
+    }) : null,
+  };
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -132,13 +185,13 @@ export function tmdbCredentialFromEnvironment(
     : null;
 }
 
-export function configuredTmdbCatalogLookup(): CatalogMetadataLookup | null {
+export function configuredTmdbCatalogLookup() {
   const credential = tmdbCredentialFromEnvironment();
   return credential ? createTmdbCatalogLookup(credential) : null;
 }
 
 export class TmdbRequestError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly retryAfter: string | null = null) {
     super(`TMDB request failed with status ${status}`);
   }
 }
@@ -147,7 +200,7 @@ export function createTmdbRequest(
   credential: TmdbCredential,
   fetcher: CatalogMetadataFetch = fetch,
 ) {
-  return async (path: string, parameters?: Record<string, string>) => {
+  return async (path: string, parameters?: Record<string, string>, signal?: AbortSignal) => {
     const url = new URL(path, "https://api.themoviedb.org/3/");
     url.searchParams.set("language", "en-US");
     for (const [name, value] of Object.entries(parameters ?? {})) {
@@ -163,9 +216,9 @@ export function createTmdbRequest(
           ? { Authorization: `Bearer ${credential.bearerToken}` }
           : {}),
       },
-      signal: AbortSignal.timeout(5_000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000),
     });
-    if (!response.ok) throw new TmdbRequestError(response.status);
+    if (!response.ok) throw new TmdbRequestError(response.status, response.headers.get("retry-after"));
     return response.json() as Promise<unknown>;
   };
 }
@@ -173,22 +226,55 @@ export function createTmdbRequest(
 export function createTmdbCatalogLookup(
   credential: TmdbCredential,
   fetcher: CatalogMetadataFetch = fetch,
-): CatalogMetadataLookup {
+): CatalogMetadataLookup & DiscIdentificationProvider {
   const request = createTmdbRequest(credential, fetcher);
+
+  async function identificationRequest(path: string, parameters: Record<string, string>, signal: AbortSignal) {
+    try {
+      return await request(path, parameters, signal);
+    } catch (error) {
+      if (error instanceof TmdbRequestError && error.status === 429) {
+        throw new DiscIdentificationRateLimitError(rateLimitDelay(error.retryAfter));
+      }
+      throw error;
+    }
+  }
+
+  async function searchResults(query: string, signal?: AbortSignal) {
+    const parameters = { query, include_adult: "false", page: "1" };
+    const result = record(signal ? await identificationRequest("search/multi", parameters, signal)
+      : await request("search/multi", parameters));
+    if (!result || !Array.isArray(result.results)) throw new Error("TMDB returned invalid search results");
+    return result.results.slice(0, 20);
+  }
+
   return {
     async search(query) {
-      const result = record(await request("search/multi", {
-        query,
-        include_adult: "false",
-        page: "1",
-      }));
-      if (!result || !Array.isArray(result.results)) {
-        throw new Error("TMDB returned invalid search results");
-      }
-      return result.results.slice(0, 20).flatMap((value) => {
+      return (await searchResults(query)).flatMap((value) => candidate(value) ?? []);
+    },
+    async searchIdentification(query, signal) {
+      return (await searchResults(query, signal)).flatMap((value) => {
         const parsed = candidate(value);
-        return parsed === null ? [] : [parsed];
+        const item = record(value);
+        if (!parsed || !item) return [];
+        const { popularity } = item;
+        return [{
+          ...parsed,
+          originalDate: originalDate(parsed.kind === "movie" ? item.release_date : item.first_air_date),
+          popularity: typeof popularity === "number" && Number.isFinite(popularity) && popularity >= 0 ? popularity : null,
+        }];
       });
+    },
+    async getIdentificationDetails({ kind, id }, signal) {
+      try {
+        const result = await identificationRequest(`${kind === "movie" ? "movie" : "tv"}/${id}`, {
+          append_to_response: "alternative_titles",
+        }, signal);
+        return identificationDetails(result, kind);
+      } catch (error) {
+        if (error instanceof TmdbRequestError && error.status === 404) return null;
+        throw error;
+      }
     },
     async getTvDetails(id) {
       return tvDetails(await request(`tv/${id}`));

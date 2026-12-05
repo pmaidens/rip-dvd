@@ -1760,7 +1760,7 @@ tests against isolated SQLite files.
 - `apps/web`: Next.js web control plane
 - `apps/archive-worker`: archive-worker process entry point
 - `apps/encode-worker`: encode-worker process entry point
-- `apps/notification-worker`: durable browser push dispatcher
+- `apps/notification-worker`: durable browser push dispatcher and automatic Disc Identification runner
 - `packages/config`: shared runtime environment loader
 - `packages/data-access`: Drizzle schema, versioned migrations, and domain-level SQLite facade
 - `packages/worker-runtime`: shared worker heartbeat and signal lifecycle

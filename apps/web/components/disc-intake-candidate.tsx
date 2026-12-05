@@ -91,6 +91,8 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
       {insertion.state === "inserted" && <div className={styles.discIdentity}>
         <h3>{insertion.identification?.title ?? insertion.label ?? "Unidentified disc"}</h3>
         {identificationAction}
+        {insertion.identificationLookup?.message &&
+          <p className={styles.lookupStatus} role="status">{insertion.identificationLookup.message}</p>}
       </div>}
       <dl className={styles.driveFacts}>
         <div><dt>Configuration</dt><dd>{drive.configuration.enabled ? "Enabled" : "Disabled"}</dd></div>

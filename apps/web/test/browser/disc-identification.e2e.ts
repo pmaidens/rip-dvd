@@ -1,4 +1,7 @@
-import { mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
@@ -484,5 +487,114 @@ test("selects a result during poster loading, reaches Credits and ignores supers
     await capture(page, `identification-poster-${info.project.name}-fallback`);
   } finally {
     access.close();
+  }
+});
+
+test.describe("automatic Disc Identification", () => {
+  if (process.env.RIP_DVD_DISC_IDENTIFICATION_INSTALLED_CHROME === "true") {
+    test.use({ channel: "chrome" });
+  }
+
+  for (const automatic of [false, true]) {
+    const mode = automatic ? "automatic" : "manual";
+    test(`updates identification during ${mode} Archiving and keeps the operator’s focus`, async ({ page }, info) => {
+      test.setTimeout(45_000);
+      const access = await openAccess();
+      const gates = mkdtempSync(resolve(tmpdir(), "rip-dvd-lookup-gates-"));
+      const variant = `${info.project.name}-${mode}`;
+      const title = automatic ? "The Pine Lantern" : "The Clockwork Island";
+      const observed = automatic ? "PINE_LANTERN" : "CLOCKWORK_ISLAND";
+      const gate = resolve(gates, automatic ? "72" : "71");
+      const drive = access.catalog.upsertOpticalDrive({
+        devicePath: `/dev/synthetic-background-${variant}`, isPresent: true, isEnabled: true,
+      });
+      let worker: ReturnType<typeof spawn> | undefined;
+      let stopped: Promise<unknown> | undefined;
+      try {
+        const { disc, inspection } = await inspectDvd(access, drive.id, observed,
+          (automatic ? 6500 : 5800) + (info.project.name === "desktop" ? 0 : 1));
+        if (automatic) {
+          access.archivingSettings.set({ mutationKey: `synthetic-lookup-enable-${variant}`, automaticallyArchiveInsertedDvds: true });
+          access.archiveRequests.admitAutomatically({ inspectionId: inspection.id, mediaGeneration: inspection.mediaGeneration });
+          access.archivingSettings.set({ mutationKey: `synthetic-lookup-disable-${variant}`, automaticallyArchiveInsertedDvds: false });
+        } else {
+          access.archiveRequests.create({ detectedDiscId: disc.id });
+        }
+        const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-copy-while-identifying");
+        if (!claim) throw new Error("Expected an Archive Job claim");
+        access.archiveJobs.updateProgress(claim, {
+          phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 },
+        });
+
+        const url = `/discs/candidate?drive=${drive.id}`;
+        await page.goto(url);
+        await expect(page.getByRole("heading", { name: observed })).toBeVisible();
+        await expect(page.getByText("Automatic lookup queued.")).toBeVisible();
+        const action = page.getByRole("button", { name: /^(Identify disc|Edit identification)$/ });
+        const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+        const query = dialog.getByLabel("Title search");
+        const draft = dialog.getByLabel("Title", { exact: true });
+        const candidateTitle = `Synthetic retained candidate ${info.project.name}`;
+        const candidate = dialog.getByRole("radio", { name: new RegExp(candidateTitle) });
+        if (automatic) {
+          access.catalog.createMediaItem({ kind: "movie", title: candidateTitle, year: 2020 });
+          await action.click();
+          await dialog.getByRole("button", { name: "Enter a title manually" }).click();
+          await query.fill(candidateTitle);
+          await draft.fill("A retained manual draft");
+          await dialog.getByRole("button", { name: "Use search results" }).click();
+          await dialog.getByRole("button", { name: "Search", exact: true }).click();
+          await candidate.check();
+        } else {
+          await action.focus();
+        }
+
+        // Launch the deployed entry point as a separate process with only TMDB stubbed.
+        worker = spawn(process.execPath, [
+          "--import", resolve("test/browser/fixtures/automatic-identification-provider.mjs"),
+          resolve("../notification-worker/dist/index.js"),
+        ], { env: {
+          ...process.env,
+          RIP_DVD_DATABASE_PATH: resolve(browserDataRoot, "rip-dvd.sqlite"),
+          RIP_DVD_MEDIA_LIBRARY_PATH: resolve(browserDataRoot, "media"),
+          RIP_DVD_ORIGINALS_LIBRARY_PATH: resolve(browserDataRoot, "originals"),
+          RIP_DVD_WORKER_POLL_INTERVAL_MS: "50",
+          RIP_DVD_IDENTIFICATION_TEST_GATES: gates,
+          TMDB_API_TOKEN: "synthetic-test-token",
+        }, stdio: "inherit" });
+        stopped = once(worker, "exit");
+        const status = automatic ? dialog : page;
+        await expect(status.getByText("Searching for the disc title…")).toBeVisible({ timeout: 15_000 });
+        writeFileSync(gate, "");
+        await expect(status.getByText(/Automatic match. Exact title match/)).toBeVisible();
+        if (automatic) {
+          await expect(dialog.getByText(`${title} · Movie`, { exact: true })).toBeVisible();
+          await expect(query).toHaveValue(candidateTitle);
+          await expect(candidate).toBeChecked();
+          await expect(candidate).toBeFocused();
+          await dialog.getByRole("button", { name: "Enter a title manually" }).click();
+          await expect(draft).toHaveValue("A retained manual draft");
+          await expect(dialog.getByRole("progressbar")).toHaveAttribute("value", "37");
+          await capture(page, `automatic-identification-${variant}-draft`);
+          await dialog.getByRole("button", { name: "Mark unidentified" }).click();
+          await expect(dialog).toBeHidden();
+          await page.reload();
+          await expect(page.getByRole("heading", { name: observed })).toBeVisible();
+          await action.click();
+          await expect(dialog.getByText("Marked unidentified", { exact: true })).toBeVisible();
+        } else {
+          await expect(page.getByRole("heading", { name: title })).toBeVisible();
+          await expect(dialog).toBeHidden();
+          await expect(action).toBeFocused();
+          await expect(page.getByText("37% of copy processed")).toBeVisible();
+          await capture(page, `automatic-identification-${variant}-intake`);
+        }
+      } finally {
+        worker?.kill("SIGTERM");
+        await stopped;
+        access.close();
+        rmSync(gates, { recursive: true, force: true });
+      }
+    });
   }
 });

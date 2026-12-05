@@ -2,6 +2,7 @@ import { StaleArchivingReviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
 import { createDiscCatalogAccess } from "./disc-catalog-store.js";
+import { createDiscIdentificationLookupAccess, queueDiscIdentification, readDiscIdentificationLookup, settleLookupForOperator } from "./disc-identification-lookup-store.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
 import { createArtworkCache } from "./artwork-cache.js";
@@ -6373,10 +6374,13 @@ export function createDataAccessInternal(
       subjectRevision: discRecords.identificationSubjectRevision,
       decisionRevision: discRecords.identificationDecisionRevision,
       decidedAt: discRecords.identificationDecidedAt,
+      evidence: discRecords.identificationAutomaticEvidence,
     }).from(discRecords).where(eq(discRecords.id, id)).get();
     if (!record) return null;
-    const { decidedAt, ...decision } = record;
-    return { ...decision, provenance: decidedAt ? { kind: "operator", decidedAt: decidedAt.toISOString() } : null };
+    const { decidedAt, evidence, ...decision } = record;
+    return { ...decision, provenance: !decidedAt ? null : evidence
+      ? { kind: "automatic", decidedAt: decidedAt.toISOString(), evidence }
+      : { kind: "operator", decidedAt: decidedAt.toISOString() } };
   }
 
   function readArchivingSettings(
@@ -12349,8 +12353,10 @@ export function createDataAccessInternal(
     artworkCache: createArtworkCache(database, normalizedDatabasePath),
     discCatalog,
     legacyCatalogMigration,
+    discIdentificationLookup: createDiscIdentificationLookupAccess(database, now),
     discIdentification: {
       find: findDiscIdentification,
+      findLookup: (id) => readDiscIdentificationLookup(database, id),
       signCandidate: signDiscIdentificationCandidate,
       signPreview(discRecordId, queryId, { mediaType, tmdbId }) {
         return signDiscIdentificationInput(["artwork_preview", discRecordId, queryId, mediaType, tmdbId], database);
@@ -12426,11 +12432,13 @@ export function createDataAccessInternal(
           const decidedAt = now();
           transaction.update(discRecords).set({
             identificationIdentity: identity,
+            identificationAutomaticEvidence: null,
             identificationSubjectRevision: subjectRevision,
             identificationDecisionRevision: decisionRevision,
             identificationDecidedAt: decidedAt,
           }).where(eq(discRecords.id, discRecordId)).run();
 
+          settleLookupForOperator(transaction, discRecordId);
           return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, {
             discRecordId, identity, subjectRevision, decisionRevision,
             provenance: { kind: "operator" as const, decidedAt: decidedAt.toISOString() },
@@ -15874,6 +15882,7 @@ export function createDataAccessInternal(
         discCatalog: discCatalog.snapshot,
         discIdentification: {
           find: findDiscIdentification,
+          findLookup: access.discIdentification.findLookup,
           findObservation: access.discIdentification.findObservation,
           findArchiveAttempt: access.discIdentification.findArchiveAttempt,
         },
@@ -15943,6 +15952,7 @@ export function createDataAccessInternal(
           previewMediaItemUpdate: (id, input) =>
             access.catalog.previewMediaItemUpdate(id, input),
           inspectMediaItemImpact: (id) => access.catalog.inspectMediaItemImpact(id),
+          findMediaItemByTmdbIdentity: (input) => access.catalog.findMediaItemByTmdbIdentity(input),
           findTmdbIdentityByMediaItemId: (id) =>
             access.catalog.findTmdbIdentityByMediaItemId(id),
           searchMediaItems: (options) =>
@@ -22629,6 +22639,12 @@ export function createDataAccessInternal(
               transaction.insert(discInspectionScans)
                 .values({ discInspectionId: current.id, scanData: disc.scanData })
                 .run();
+            }
+            if (discRecordId) {
+              queueDiscIdentification(transaction, {
+                discRecordId, discInspectionId: current.id,
+                observedLabel: current.volumeLabel?.trim() || disc.volumeLabel?.trim() || "", now: timestamp,
+              });
             }
             recordAttempt("completed", null);
             inspectionProgress.delete(current.id);

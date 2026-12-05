@@ -1,5 +1,6 @@
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { runDiscIdentificationLookup } from "@rip-dvd/application";
 import { expect, it, vi } from "vitest";
 
 import { inspectSyntheticDvd } from "../../../../../operator-cli/src/disc-record.test-support";
@@ -231,6 +232,44 @@ it("matches CLI search outcomes and candidate validation on the same Disc Record
     ], null)).result);
     expect((await save(changed)).status).toBe(409);
   } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("observes automatic lookup transitions and evidence through both adapters", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "http-automatic", volumeLabel: "CLOCKWORK_ISLAND" });
+    vi.setSystemTime(Date.now() + 5001);
+    const id = inspection.discRecordId!;
+    const url = `http://operator.example/api/disc-identification/${id}`;
+    const { promise, resolve } = Promise.withResolvers<Array<{ id: number; kind: "movie"; title: string; year: null }>>();
+    const get = async (state: string) => {
+      const response = await createDiscIdentificationRoute(new Request(url), id, () => access);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      const body = await response.json();
+      expect(body).toEqual((await fixture.run(["disc-identification", "show", id])).result);
+      expect(body).toMatchObject({ lookup: { state } });
+      return body;
+    };
+    await get("pending");
+    const work = runDiscIdentificationLookup(access, {
+      searchIdentification: () => promise,
+      getIdentificationDetails: async () => null,
+    });
+    await get("searching");
+    resolve([{ id: 71, kind: "movie", title: "Clockwork Island", year: null }]);
+    await work;
+    expect(await get("selected")).toMatchObject({
+      decisionRevision: 0, identity: { title: "Clockwork Island" },
+      provenance: { kind: "automatic", evidence: { decisive: "exact_title" } },
+    });
+  } finally {
+    vi.useRealTimers();
     access.close();
     fixture.dispose();
   }

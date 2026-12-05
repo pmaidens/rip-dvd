@@ -1,0 +1,203 @@
+import {
+  normalizeMediaItemSearchTitle as normalize,
+  type DiscIdentificationEvidenceFit as Fit,
+  type DiscIdentificationIdentity,
+  type DiscIdentificationMatchEvidence as Evidence,
+  type DiscIdentificationSubject,
+} from "@rip-dvd/data-access";
+
+import { catalogDiscHints } from "./catalog-automation.js";
+import type { DvdTitle } from "@rip-dvd/data-access/dvd-scan";
+
+export type MatchInput = ReturnType<typeof matchInput>;
+
+export function matchInput(observedLabel: string, query: string, titles: readonly DvdTitle[]) {
+  const hints = catalogDiscHints(observedLabel, titles);
+  const normalizedTitle = normalize(query);
+  const meaningfulWords = [...titleWords(normalizedTitle)];
+  const { year, seasonNumber, discNumber, discCount, likelyKind: layout } = hints;
+  const titleDurationsSeconds = titles.map((title) => title.durationSeconds);
+  return {
+    observedLabel, normalizedTitle, meaningfulWords,
+    observed: { year, seasonNumber, discNumber, discCount, layout, titleDurationsSeconds },
+  };
+}
+
+export interface MatchCandidate {
+  subject: DiscIdentificationSubject;
+  title: string;
+  aliases: string[];
+  query: string;
+  providerId: number | null;
+  providerOrder: number | null;
+  year: number | null;
+  originalDate: string | null;
+  runtimeMinutes: number | null;
+  seasonNumbers: readonly number[] | null;
+  popularity: number | null;
+}
+
+const insignificant = new Set(["a", "an", "the", "of", "and", "in", "to", "for"]);
+
+function titleWords(title: string) {
+  return new Set(title.split(" ").filter((word) => word && !insignificant.has(word)));
+}
+
+function spellingSimilarity(left: string, right: string) {
+  const a = [...left];
+  const b = [...right];
+  // Skip distances that cannot meet the 90% threshold.
+  const length = Math.max(a.length, b.length);
+  if (Math.abs(a.length - b.length) > length * 0.1) return 0;
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (const [index, character] of a.entries()) {
+    const next = [index + 1];
+    for (const [position, other] of b.entries()) {
+      next.push(Math.min(previous[position + 1]! + 1, next[position]! + 1,
+        previous[position]! + Number(character !== other)));
+    }
+    previous = next;
+  }
+  return 1 - previous[b.length]! / length;
+}
+
+function titleEvidence(input: MatchInput, normalizedTitle: string) {
+  const candidateWords = titleWords(normalizedTitle);
+  const sharedWords = input.meaningfulWords.filter((word) => candidateWords.has(word)).length;
+  const union = new Set([...input.meaningfulWords, ...candidateWords]).size;
+  const wordSimilarity = union ? sharedWords / union : 0;
+  const exact = input.normalizedTitle === normalizedTitle;
+  const spelling = exact ? 1 : spellingSimilarity(input.normalizedTitle, normalizedTitle);
+  const titleMatch = exact ? "exact" as const
+    : (sharedWords >= 2 && wordSimilarity >= 0.8) || spelling >= 0.9 ? "partial" as const : null;
+  return { normalizedTitle, sharedWords, wordSimilarity, spellingSimilarity: spelling, titleMatch };
+}
+
+export function titleMatchBand(input: MatchInput, candidate: MatchCandidate) {
+  let band = 0;
+  for (const title of [candidate.title, ...candidate.aliases]) {
+    const normalized = normalize(title);
+    if (!normalized || normalized.length > 256) continue;
+    const evidence = titleEvidence(input, normalized);
+    if (evidence.titleMatch === "exact") return 2;
+    if (evidence.titleMatch === "partial") band = 1;
+  }
+  return band;
+}
+
+function compareFit<T>(observed: T | null, expected: T | null): Fit {
+  return observed === null || expected === null ? "unknown" : observed === expected ? "corroborated" : "contradictory";
+}
+
+function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
+  const aliases = new Map<string, string>();
+  for (const title of [candidate.title, ...candidate.aliases]) {
+    const normalized = normalize(title);
+    if (normalized && normalized.length <= 256 && !aliases.has(normalized)) aliases.set(normalized, title);
+  }
+  const match = [...aliases.keys()].map((title) => titleEvidence(input, title))
+    .filter((item) => item.titleMatch !== null)
+    .sort((a, b) => Number(b.titleMatch === "exact") - Number(a.titleMatch === "exact") ||
+      Math.max(b.wordSimilarity, b.spellingSimilarity) - Math.max(a.wordSimilarity, a.spellingSimilarity))[0];
+  if (!match?.titleMatch) return null;
+
+  const { observed } = input;
+  const tv = candidate.subject.kind === "tv_show";
+  if (!tv && observed.seasonNumber !== null) return null;
+  const seasonNumber = tv && observed.seasonNumber !== null && candidate.seasonNumbers?.includes(observed.seasonNumber)
+    ? observed.seasonNumber : null;
+  const markers = observed.seasonNumber === null || candidate.seasonNumbers === null ? "unknown" as const
+    : seasonNumber !== null ? "corroborated" as const : "contradictory" as const;
+  const yearFit = compareFit(observed.year, candidate.year);
+  const featureMinutes = Math.max(0, ...observed.titleDurationsSeconds) / 60;
+  const runtimeFit = tv || candidate.runtimeMinutes === null || observed.layout !== "movie" ? "unknown" as const
+    : Math.abs(featureMinutes - candidate.runtimeMinutes) <= Math.max(10, candidate.runtimeMinutes * 0.15)
+      ? "corroborated" as const : "contradictory" as const;
+  const layoutFit = compareFit(observed.layout === "unknown" ? null : observed.layout, candidate.subject.kind);
+  const evidence: Evidence["candidate"] = {
+    subject: candidate.subject, matchedTitle: aliases.get(match.normalizedTitle)!, normalizedAliases: [...aliases.keys()],
+    query: candidate.query, providerId: candidate.providerId, providerOrder: candidate.providerOrder,
+    year: candidate.year, originalDate: candidate.originalDate,
+    runtimeMinutes: candidate.runtimeMinutes, seasonNumber, popularity: candidate.popularity, titleMatch: match.titleMatch,
+    sharedWords: match.sharedWords, wordSimilarity: match.wordSimilarity, spellingSimilarity: match.spellingSimilarity,
+    markers, yearFit, runtimeFit, layoutFit,
+  };
+  return { candidate, evidence };
+}
+
+const fits = { corroborated: 2, unknown: 1, contradictory: 0 } as const;
+const tieBreakers = [
+  ["markers", "markers"], ["year", "yearFit"], ["runtime", "runtimeFit"], ["layout", "layoutFit"],
+] as const;
+
+type Ranked = NonNullable<ReturnType<typeof scoreCandidate>>;
+type Decisive = Evidence["decisive"];
+
+function fitsDisc(candidate: Ranked) {
+  const evidence = candidate.evidence;
+  return evidence.markers !== "contradictory" && evidence.yearFit !== "contradictory" &&
+    evidence.layoutFit !== "contradictory";
+}
+
+function recencyLeaders(candidates: Ranked[]) {
+  const years = candidates.map(({ evidence }) => evidence.year);
+  const knownYears = years.filter((year): year is number => year !== null);
+  if (knownYears.length !== years.length) return candidates;
+  const latestYear = Math.max(...knownYears);
+  const leaders = candidates.filter(({ evidence }) => evidence.year === latestYear);
+  if (leaders.some(({ evidence }) => evidence.originalDate === null)) return leaders;
+  const latestDate = leaders.map(({ evidence }) => evidence.originalDate!).sort().at(-1);
+  return leaders.filter(({ evidence }) => evidence.originalDate === latestDate);
+}
+
+export function rankDiscIdentification(input: MatchInput, candidates: MatchCandidate[]) {
+  const plausible = candidates.flatMap((candidate) => scoreCandidate(input, candidate) ?? []);
+  // A year, Season or layout disagreement can be an edition clue. It prevents
+  // an exact-title shortcut, but the candidate can still lose or win on evidence.
+  const exact = plausible.filter(({ evidence }) => evidence.titleMatch === "exact");
+  const partial = plausible.filter(({ evidence }) => evidence.titleMatch === "partial");
+  const compatiblePartial = partial.filter(fitsDisc);
+  let leaders = exact.some(fitsDisc) ? exact : compatiblePartial.length ? compatiblePartial : exact.length ? exact : partial;
+  if (!leaders.length) return { winner: null, reason: "no_plausible_match" as const };
+  const titleBand = leaders[0]!.evidence.titleMatch;
+  let decisive: Decisive = titleBand === "exact" ? "exact_title" : "partial_title";
+
+  for (const [reason, key] of tieBreakers) {
+    const best = Math.max(...leaders.map(({ evidence }) => fits[evidence[key]]));
+    const next = leaders.filter(({ evidence }) => fits[evidence[key]] === best);
+    if (next.length < leaders.length) decisive = reason;
+    leaders = next;
+  }
+  if (leaders.length === 1) {
+    const winner = leaders[0]!;
+    const evidence = winner.evidence;
+    if (evidence.yearFit === "contradictory" && evidence.markers !== "corroborated" &&
+        evidence.runtimeFit !== "corroborated" && evidence.layoutFit !== "corroborated") {
+      return { winner: null, reason: "no_plausible_match" as const };
+    }
+    return { winner, decisive,
+      clearExact: titleBand === "exact" && fitsDisc(winner) && evidence.runtimeFit !== "contradictory" };
+  }
+
+  if (leaders.every(({ evidence }) => evidence.providerOrder !== null && evidence.popularity !== null &&
+      evidence.subject.kind === leaders[0]!.evidence.subject.kind)) {
+    const [first, second] = [...leaders].sort((a, b) => b.evidence.popularity! - a.evidence.popularity!);
+    if (first!.evidence.popularity! >= second!.evidence.popularity! * 2 &&
+        first!.evidence.popularity! - second!.evidence.popularity! >= 10) {
+      return { winner: first!, decisive: "popularity" as const, clearExact: false };
+    }
+  }
+  leaders = recencyLeaders(leaders);
+  if (leaders.length === 1) return { winner: leaders[0]!, decisive: "recency" as const, clearExact: false };
+  if (leaders.some(({ evidence }) => evidence.providerOrder === null)) {
+    return { winner: null, reason: "ambiguous_catalog_match" as const };
+  }
+  const winner = leaders.reduce((first, next) => next.evidence.providerOrder! < first.evidence.providerOrder! ? next : first);
+  return { winner, decisive: "provider_order" as const, clearExact: false };
+}
+
+export function matchIdentity({ candidate, evidence }: Ranked): DiscIdentificationIdentity {
+  const { subject, title } = candidate;
+  return subject.kind === "movie" ? { kind: subject.kind, subject, title, seasonNumber: null }
+    : { kind: subject.kind, subject, title, seasonNumber: evidence.seasonNumber };
+}

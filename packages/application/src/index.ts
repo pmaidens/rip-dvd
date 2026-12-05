@@ -1275,3 +1275,5 @@ export * from "./encode-output-rendition.js";
 export type DamagePreviewRecreationReview = Awaited<ReturnType<typeof inspectDamagePreviewRecreation>>;
 
 export * from "./damage-preview-rendition.js";
+
+export { runDiscIdentificationLookup } from "./automatic-disc-identification.js";
