@@ -107,7 +107,10 @@ function readArchiveRequestHistory(access: Pick<DataAccess, "readConsistentSnaps
       },
       (bounds) => snapshot.archiveJobs.pageForRequest(id, bounds).map((job) => describeArchiveAttempt(job, observedAt)),
     );
-    return { schemaVersion: 1, kind: "archive-requests", parentId: id, collection: "attempts", ...history } as const;
+    return {
+      schemaVersion: 1, kind: "archive-requests", parentId: id, collection: "attempts",
+      observedAt: observedAt.toISOString(), ...history,
+    } as const;
   });
 }
 

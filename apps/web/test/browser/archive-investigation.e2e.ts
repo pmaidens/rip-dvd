@@ -57,6 +57,10 @@ test("keeps the Archive Job report through retry, replacement, reload and Overvi
     await expect(overviewTrigger).toBeFocused();
     await page.goForward();
     await expect(details).toBeFocused();
+    await page.goBack();
+    await expect(overviewTrigger).toBeFocused();
+    await page.goForward();
+    await expect(details).toBeFocused();
     await expect(page).toHaveURL(new RegExp(`/discs/requests/${request.id}\\?`));
 
     await page.getByRole("link", { name: "View report for attempt 1" }).click();
@@ -89,6 +93,17 @@ test("keeps the Archive Job report through retry, replacement, reload and Overvi
     await expect(reportHeading).toBeFocused();
     await expect(report).toHaveText(text!);
     await capture(page, `archive-report-${variant}`);
+
+    const headerRead = (url: URL) => url.pathname === "/api/operations" && url.searchParams.get("id") === request.id;
+    const historyRead = (url: URL) => url.pathname === "/api/disc-intake/history" && url.searchParams.get("id") === request.id;
+    for (const match of [headerRead, historyRead]) {
+      await page.route(match, (route) => route.fulfill({ status: 503, json: { error: { code: "INSPECTION_UNAVAILABLE" } } }));
+    }
+    await expect(page.getByRole("list", { name: "Last known action availability" })).toBeVisible();
+    await expect(page.getByText("Provisional, job status unconfirmed", { exact: true })).toBeVisible();
+    await expect(report).toHaveText(text!);
+    for (const match of [headerRead, historyRead]) await page.unroute(match);
+
     await page.getByRole("link", { name: "Back to Overview" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
     access.archiveRequests.cancel(request.id);
@@ -103,9 +118,10 @@ test("opens the saved archive from its original request and reloads stale checkp
   const variant = info.project.name === "desktop" ? "desktop" : "mobile";
   const recoveryId = `browser-damage-${variant}-recovery`;
   const requestId = `browser-damage-${variant}-request`;
-  const { item: recovery } = await (await page.request.get(`/api/operations?kind=archive-recoveries&id=${recoveryId}`)).json();
+  const operations = "http://127.0.0.1:3100/api/operations";
+  const { item: recovery } = await (await page.request.get(`${operations}?kind=archive-recoveries&id=${recoveryId}`)).json();
   const archiveId = recovery.originalDiscArchiveId;
-  const summary = await page.request.get(`/api/operations?kind=original-disc-archives&id=${archiveId}&view=summary`);
+  const summary = await page.request.get(`${operations}?kind=original-disc-archives&id=${archiveId}&view=summary`);
   expect(summary.ok()).toBeTruthy();
   const archive = (await summary.json()).item;
   expect(archive.initialJob.archiveRequestId).toBe(requestId);
@@ -123,8 +139,10 @@ test("opens the saved archive from its original request and reloads stale checkp
       return;
     }
     const resource = new URL(route.request().url());
+    const browserHost = resource.host;
+    resource.hostname = "127.0.0.1";
     resource.searchParams.delete("cursor");
-    const response = await route.fetch({ url: resource.href });
+    const response = await route.fetch({ url: resource.href, headers: { ...route.request().headers(), host: browserHost } });
     const evidence = await response.json();
     expect(evidence.available, evidence.unavailableReason).toBe(true);
     if (cursor === "synthetic-next-checkpoint-page") {

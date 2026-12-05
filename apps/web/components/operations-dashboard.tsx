@@ -940,11 +940,13 @@ function ArchiveRequestItem({
   onCancel,
   onRetry,
   busy,
+  showDetailsLink = false,
 }: {
   request: DashboardArchiveRequest;
   onCancel(id: string): void;
   onRetry(id: string): void;
   busy: boolean;
+  showDetailsLink?: boolean;
 }) {
   const detail = {
     pending: "Waiting for this disc to be inserted and inspected",
@@ -967,7 +969,7 @@ function ArchiveRequestItem({
         </div>
         <StatusBadge value={request.status} />
       </div>
-      <DurableArchiveLink kind="archive-requests" id={request.id} origin="discs">View Archive Request</DurableArchiveLink>
+      {showDetailsLink && <DurableArchiveLink kind="archive-requests" id={request.id} origin="discs">View Archive Request</DurableArchiveLink>}
       {request.status === "pending" ||
       request.status === "running" ||
       request.status === "needs_attention" ? (
@@ -1236,6 +1238,7 @@ function DetectedDiscItem({
       {disc.archiveRequest ? (
         <ArchiveRequestItem
           request={disc.archiveRequest}
+          showDetailsLink
           onCancel={onCancelArchiveRequest}
           onRetry={onRetryArchiveRequest}
           busy={busyWorkflowId === disc.archiveRequest.id}
@@ -2827,18 +2830,34 @@ export function OperationsDashboard({
         : actionOverview.status
       : connectionStatus;
   const main = React.useRef<HTMLElement>(null);
+  const restoredArchiveFocus = React.useRef<string | null>(null);
   useEffect(() => {
     if (pageConnectionStatus === "loading" || (page !== "overview" && page !== "discs")) return;
-    const url = new URL(window.location.href);
-    const focus = url.searchParams.get("focus") ?? window.history.state?.[recordFocusKey];
-    if (typeof focus !== "string") return;
-    const target = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-archive-detail-focus]") ?? [])
-      .find((element) => element.dataset.archiveDetailFocus === focus);
-    const collapsedHistory = target?.closest("details");
-    if (collapsedHistory) collapsedHistory.open = true;
-    (target ?? main.current?.querySelector("h1"))?.focus();
-    url.searchParams.delete("focus");
-    window.history.replaceState({ ...window.history.state, [recordFocusKey]: null }, "", url);
+
+    function restoreFocus(historyRestored = false) {
+      const url = new URL(window.location.href);
+      const requestedFocus = url.searchParams.get("focus");
+      const focus = requestedFocus ?? window.history.state?.[recordFocusKey];
+      if (typeof focus !== "string" || (!historyRestored && !requestedFocus && restoredArchiveFocus.current === focus)) return;
+      const target = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-archive-detail-focus]") ?? [])
+        .find((element) => element.dataset.archiveDetailFocus === focus);
+      const collapsedHistory = target?.closest("details");
+      if (collapsedHistory) collapsedHistory.open = true;
+      (target ?? main.current?.querySelector("h1"))?.focus();
+      restoredArchiveFocus.current = focus;
+      if (requestedFocus) {
+        url.searchParams.delete("focus");
+        window.history.replaceState({ ...window.history.state, [recordFocusKey]: focus }, "", url);
+      }
+    }
+
+    function restoreCachedPage(event: PageTransitionEvent) {
+      if (event.persisted) restoreFocus(true);
+    }
+
+    restoreFocus();
+    window.addEventListener("pageshow", restoreCachedPage);
+    return () => window.removeEventListener("pageshow", restoreCachedPage);
   }, [page, pageConnectionStatus]);
 
   const copy = pageCopy[page];

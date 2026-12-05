@@ -78,13 +78,14 @@ export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempt
   attempts?: boolean;
   refreshable?: boolean;
   empty?: string;
-  children: (page: T) => ReactNode;
+  children: (page: T, lastKnown: boolean) => ReactNode;
 }) {
   const [cursor, setCursor] = useState<string>();
   const region = useRef<HTMLDivElement>(null);
   const pageUrl = cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url;
   const read = useDiscIntakeRead<T>(pageUrl, attempts ? { intervalMs: 3000, pinUrl: pinAttemptPage } : undefined);
   const page = read.value;
+  const lastKnown = page !== undefined && (read.pending || read.error === "temporary");
 
   function firstPage() {
     if (cursor === undefined) read.reload({ refreshHead: true });
@@ -95,6 +96,7 @@ export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempt
     <div className={styles.collection} ref={region} role="group" tabIndex={-1} aria-label={label}>
       <ReadStatus read={read} missing="The requested record or title is unavailable."
         stale="This page no longer matches the recorded evidence." retry={() => read.reload()}
+        unavailable={lastKnown ? "This section is temporarily unavailable. Showing the last known page." : undefined}
         startOver={firstPage} focusTarget={region} />
       {(attempts || refreshable) && (
         <div className={styles.controls}>
@@ -111,7 +113,7 @@ export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempt
           <RecoveryButton target={region} recover={() => read.reload()}>Check for evidence</RecoveryButton>
         </div>
       )}
-      {page?.availability === "available" && (page.items.length > 0 ? children(page) :
+      {page?.availability === "available" && (page.items.length > 0 ? children(page, lastKnown) :
         <p>{empty ?? `No ${label.toLowerCase()} recorded.`}</p>)}
       {(page?.previousCursor || page?.nextCursor || cursor) && (
         <div className={styles.controls} role="group" aria-label={`Page ${label.toLowerCase()}`}>

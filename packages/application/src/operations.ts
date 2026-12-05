@@ -867,6 +867,7 @@ function summarizeOriginalArchive(
       manifestId: checkpoint.currentManifestId,
       manifestDigest: checkpoint.currentManifestDigest,
       sourceArchiveJobId: checkpoint.sourceArchiveJobId,
+      unresolvedSectorCount: checkpoint.unrecoveredSourceRanges.reduce((total, range) => total + range.sectorCount, 0),
     } : null,
     recovery: state ? {
       id: state.id,
@@ -883,6 +884,8 @@ function summarizeOriginalArchive(
       reconciliation: state.reconciliation && {
         id: state.reconciliation.id,
         status: state.reconciliation.status,
+        phase: state.reconciliation.phase,
+        outcome: state.reconciliation.outcome,
         failureCode: state.reconciliation.failureCode,
       },
       verification: latestVerification && {

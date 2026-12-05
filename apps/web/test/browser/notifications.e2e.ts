@@ -301,13 +301,15 @@ test("displays a confirmed Recovery Stop with remaining source and navigates to 
     .toContainEqual({ title: "CATALOG_BROWSER_DAMAGE_NOTIFICATION", body: "Archive Recovery stopped. Source remains unrecovered." });
   await page.goto("/catalog");
   await clickNotification(worker, payload.tag);
-  await expect(page).toHaveURL(`http://localhost:3101${payload.destination}`);
+  const archiveId = new URL(payload.destination, "http://localhost:3101").searchParams.get("id");
+  await expect(page).toHaveURL(`/discs/archives/${archiveId}?from=notifications`);
   await expect(page.getByRole("heading", { name: "CATALOG_BROWSER_DAMAGE_NOTIFICATION" })).toBeVisible();
-  await expect(page.getByText("incomplete read", { exact: true })).toBeVisible();
-  const recoveryDetail = page.getByRole("region", { name: "Archive Recovery detail" });
+  await expect(page.getByText("Incomplete read", { exact: true })).toBeVisible();
+  const recoveryDetail = page.getByRole("region", { name: "Archive Recovery", exact: true });
   await expect(recoveryDetail.getByText("stopped", { exact: true })).toBeVisible();
-  await expect(recoveryDetail.getByText("1 sectors", { exact: true })).toBeVisible();
-  await expect(recoveryDetail.getByRole("list", { name: "Recovery action availability" })).toContainText("Archive Recovery is already stopped.");
+  await expect(recoveryDetail.getByText("1 sector", { exact: true })).toBeVisible();
+  const availability = recoveryDetail.getByRole("list", { name: "Current action availability" });
+  await expect(availability).toContainText("Archive Recovery is already stopped.");
   const current = await (await page.request.get(`/api/operations?kind=archive-recoveries&id=${recoveryId}`)).json();
   const resume = current.item.availableActions.find((action: { name: string }) => action.name === "resume");
   expect(resume.eligible).toBe(false);
@@ -315,7 +317,6 @@ test("displays a confirmed Recovery Stop with remaining source and navigates to 
   expect(resume.blockingReasons).toEqual(expect.arrayContaining([
     expect.objectContaining({ code: "CONSISTENCY_FAULT" }),
   ]));
-  await expect(recoveryDetail.getByRole("list", { name: "Recovery action availability" }))
-    .toContainText(`resume: ${resume.reason}`);
+  await expect(availability).toContainText(`Resume Recovery. ${resume.reason}`);
   expect(context.pages()).toHaveLength(1);
 });
