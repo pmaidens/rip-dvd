@@ -146,12 +146,12 @@ it("checks alternate Episode sources across connections and keeps successive Sea
     expect(later.discCatalog.read(discTwo).draft?.id).toBe(recorded.draft?.id);
     const overlap = first.discCatalog.readEpisodeCoverage([episode.id]);
     expect(overlap).toMatchObject([{ discRecordId: discOne, completedRevisionId: finishedFirst.completed?.id }]);
-    const finished = later.discCatalog.save({ ...finishSecond, reviewedOtherSources: overlap });
+    const finished = later.discCatalog.save({ ...finishSecond, reviewedOtherSources: [{ episodeId: episode.id, sources: overlap }] });
     expect(finished.completed?.dispositions).toMatchObject([
       { action: "map", mediaItemId: episode.id }, { action: "map", seasonId: finished.seasonId },
     ]);
     expect(first.discCatalog.readEpisodeCoverage([episode.id])).toHaveLength(2);
-    expect(() => first.discCatalog.save({ ...finishSecond, mutationKey: "stale-second-edit", reviewedOtherSources: overlap }))
+    expect(() => first.discCatalog.save({ ...finishSecond, mutationKey: "stale-second-edit", reviewedOtherSources: [{ episodeId: episode.id, sources: overlap }] }))
       .toThrow(expect.objectContaining({ code: "STALE_CATALOG_REVISION" }));
     const reopened = createDataAccess({ databasePath });
     try {
@@ -179,13 +179,16 @@ it("accepts an exact proposal with a TMDB roster and retains local Episode names
       tvShowTmdbId: 421, seasonNumber: 1, locale: "en-CA",
       fetchedAt: new Date(Date.now() - 60_000).toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      entries: [{ entryId: "arrival", tmdbEpisodeId: 1031, episodeNumber: 1, title: "Arrival", order: 1 }],
+      entries: [
+        { entryId: "arrival", tmdbEpisodeId: 1031, episodeNumber: 1, title: "Arrival", order: 1 },
+        { entryId: "return", tmdbEpisodeId: 1032, episodeNumber: 2, title: "Return", order: 2 },
+      ],
     };
     const snapshotRef = access.discCatalog.recordTmdbRosterSnapshot(snapshot);
     const proposal: DiscCatalogChanges = {
       discRecordId: id, kind: "tv_show", intent: "complete", expected: before.expected,
       season: { seasonNumber: 1, create: true },
-      rosterChanges: { snapshot: { snapshotRef, acceptedEntryIds: ["arrival"] } },
+      rosterChanges: { snapshot: { snapshotRef, acceptedEntryIds: ["arrival", "return"] } },
       edits: [{
         action: "map", role: "episode", target: { clientRef: "arrival" },
         source: { kind: "whole_title", layoutTitleId: before.layout!.titles[0]!.layoutTitleId },
@@ -195,8 +198,10 @@ it("accepts an exact proposal with a TMDB roster and retains local Episode names
     const outcome = access.discCatalog.save({ ...proposal, edits: [], mutationKey: "accept-roster", proposalRef });
     expect(outcome.completed?.dispositions).toMatchObject([{ evidence: { kind: "proposal", proposalRef } }]);
 
-    const first = access.discCatalog.readRoster(outcome.seasonId!).episodes[0]!;
-    access.catalog.updateMediaItem(first.id, { title: "First Landing", episodeNumber: 7 });
+    const [first, unmapped] = access.discCatalog.readRoster(outcome.seasonId!).episodes;
+    expect(() => access.catalog.updateMediaItem(unmapped!.id, { kind: "movie", parentId: null }))
+      .toThrow(expect.objectContaining({ code: "TV_HIERARCHY_INVALID" }));
+    access.catalog.updateMediaItem(first!.id, { title: "First Landing", episodeNumber: 7 });
     const refreshedRef = access.discCatalog.recordTmdbRosterSnapshot({
       ...snapshot, entries: [{ ...snapshot.entries[0]!, episodeNumber: 4, title: "New Provider Name" }],
     });
@@ -211,7 +216,8 @@ it("accepts an exact proposal with a TMDB roster and retains local Episode names
       edits: [{ action: "dismiss", layoutTitleId: current.layout!.titles[0]!.layoutTitleId, reason: "Menu" }],
     });
     expect(access.discCatalog.readRoster(refreshed.seasonId!).episodes).toMatchObject([
-      { id: first.id, title: "First Landing", episodeNumber: 7, provider: { snapshotRef, tmdbEpisodeId: 1031 } },
+      { id: unmapped!.id, title: "Return", episodeNumber: 2 },
+      { id: first!.id, title: "First Landing", episodeNumber: 7, provider: { snapshotRef, tmdbEpisodeId: 1031 } },
     ]);
   } finally {
     access.close();
@@ -245,13 +251,21 @@ it("preserves a completed Movie mapping through a correction draft and explicit 
     expect(opened.completed).toEqual(saved.completed);
     const originalExtra = opened.draft!.dispositions[1]!;
     if (originalExtra.action !== "map") throw new Error("Expected a mapped extra");
-    const correction = access.discCatalog.save({
-      discRecordId: id, mutationKey: "finish-correction", kind: "movie", intent: "complete", expected: opened.expected,
-      reviewedCompletedRevisionId: saved.completed!.id,
+    const correctionInput = {
+      discRecordId: id, kind: "movie", intent: "complete", expected: opened.expected,
       edits: [
         { action: "remove_disposition", layoutTitleId: extra!.layoutTitleId, mappingId: originalExtra.mappingId },
         { action: "dismiss", layoutTitleId: extra!.layoutTitleId, reason: "Excluded from this release" },
       ],
+    } as const;
+    expect(() => access.discCatalog.save({ ...correctionInput, mutationKey: "finish-correction" }))
+      .toThrow(expect.objectContaining({ code: "STALE_CATALOG_REVISION" }));
+    const preview = access.discCatalog.previewCompletion(correctionInput);
+    expect(() => access.discCatalog.save({
+      ...correctionInput, edits: [], previewToken: preview.previewToken, acknowledge: true, mutationKey: "finish-correction",
+    })).toThrow(expect.objectContaining({ code: "STALE_CATALOG_REVISION" }));
+    const correction = access.discCatalog.save({
+      ...correctionInput, previewToken: preview.previewToken, acknowledge: true, mutationKey: "finish-correction",
     });
     expect(correction.completed?.dispositions[1]).toMatchObject({ action: "dismiss" });
     expect(access.discCatalog.readRevision(id, saved.completed!.id)).toEqual(saved.completed);
@@ -313,16 +327,29 @@ it("stages proved Movie chapters without turning unsupported TV chapters or lega
       { selectionId: tvSlice.id, status: "unresolved", reason: "unsupported_tv_chapters" },
     ]);
     expect(access.discCatalog.readLegacySelection(movieSlice.id)).toBeNull();
-    expect(access.legacyCatalogMigration.apply(movieUnit.key, movieUnit.revision)).toEqual(movieUnit);
-    expect(access.legacyCatalogMigration.apply(movieUnit.key, movieUnit.revision)).toEqual(movieUnit);
+    expect(access.legacyCatalogMigration.apply(movieUnit)).toEqual(movieUnit);
+    expect(access.legacyCatalogMigration.apply(movieUnit)).toEqual(movieUnit);
     expect(access.discCatalog.read(first.discRecordId)).toMatchObject({
       completed: null, draft: { dispositions: [{ mediaItemId: movie.id, source: {
         kind: "chapter_range", chapterStart: 2, chapterEnd: 3,
       } }] },
     });
-    expect(access.legacyCatalogMigration.apply(tvUnit.key, tvUnit.revision)).toEqual(tvUnit);
+    expect(access.legacyCatalogMigration.apply(tvUnit)).toEqual(tvUnit);
     expect(access.discCatalog.readLegacySelection(tvSlice.id)).toMatchObject({ reason: "unsupported_tv_chapters" });
     expect(access.catalog.listDiscSelections({ originalDiscArchiveId: second.archiveId })).toContainEqual(tvSlice);
+
+    expect(access.catalog.deleteDiscSelection(movieSlice.id)).toMatchObject({ deletionComplete: true });
+    expect(access.catalog.deleteDiscSelection(oldFeature.id)).toMatchObject({ deletionComplete: true });
+    expect(access.catalog.deleteMediaItem(movie.id)).toMatchObject({ id: movie.id });
+    const replanned = access.legacyCatalogMigration.plan().find((unit) => unit.key === movieUnit.key)!;
+    expect(replanned.selections).toContainEqual(expect.objectContaining({
+      selectionId: movieSlice.id, status: "historical", reason: "deleted_during_staging",
+    }));
+    access.legacyCatalogMigration.apply(replanned);
+    expect(access.discCatalog.read(first.discRecordId).draft).toBeNull();
+    expect(access.discCatalog.readLegacySelection(movieSlice.id)).toMatchObject({
+      status: "historical", reason: "deleted_during_staging",
+    });
   } finally {
     access.close();
   }
@@ -355,18 +382,109 @@ it("retains conflicting TV mappings across archive generations for review, with 
     } finally {
       fixture.close();
     }
-    expect(() => access.legacyCatalogMigration.apply(initialPlan.key, initialPlan.revision))
+    expect(() => access.legacyCatalogMigration.apply(initialPlan))
       .toThrow(expect.objectContaining({ code: "STALE_CATALOG_REVISION" }));
     const plan = access.legacyCatalogMigration.plan()[0]!;
     expect(plan.discRecordId).toBe(first.discRecordId);
     expect(plan.archiveIds).toHaveLength(2);
     expect(plan.selections).toEqual(expect.arrayContaining([firstSource, secondSource].map(({ id }) =>
       expect.objectContaining({ selectionId: id, status: "unresolved", reason: "conflicting_mapping" }))));
-    access.legacyCatalogMigration.apply(plan.key, plan.revision);
+    access.legacyCatalogMigration.apply(plan);
     expect(access.discCatalog.read(first.discRecordId).migrationIssues).toEqual(plan.selections);
     expect(access.discCatalog.read(first.discRecordId).completed).toBeNull();
   } finally {
     access.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("invalidates an imported draft when its only source can no longer be associated", () => {
+  const directory = mkdtempSync(join(tmpdir(), "synthetic-legacy-association-"));
+  const databasePath = join(directory, "catalog.sqlite");
+  const access = createDataAccess({ databasePath });
+  try {
+    const saved = publishLegacyArchive(access, "Synthetic migration layout", "disc");
+    const movie = access.catalog.createMediaItem({ kind: "movie", title: "The Tern Signal" });
+    const selection = access.catalog.createDiscSelection({
+      originalDiscArchiveId: saved.archiveId, mediaItemId: movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 },
+    });
+    const original = access.legacyCatalogMigration.plan()[0]!;
+    access.legacyCatalogMigration.apply(original);
+    expect(access.discCatalog.read(saved.discRecordId).draft?.dispositions).toHaveLength(1);
+    const fixture = new DatabaseSync(databasePath);
+    try {
+      fixture.prepare("update original_disc_archives set fingerprint = ? where id = ?")
+        .run(`dvdmeta-sha256:${"f".repeat(64)}`, saved.archiveId);
+    } finally {
+      fixture.close();
+    }
+    const changed = access.legacyCatalogMigration.plan()[0]!;
+    expect(changed.association).toBe("incomparable_fingerprint");
+    access.legacyCatalogMigration.apply(changed);
+    expect(access.discCatalog.read(saved.discRecordId).draft).toBeNull();
+    expect(access.discCatalog.readLegacySelection(selection.id)).toMatchObject({
+      status: "unresolved", reason: "incomparable_fingerprint",
+    });
+  } finally {
+    access.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("accepts a reviewed empty overlap set after the other disc removes its last Episode source", () => {
+  const access = createDataAccess({ databasePath: ":memory:" });
+  try {
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title: "Lantern Harbour" });
+    const season = access.catalog.createMediaItem({ kind: "season", title: "Season 1", parentId: show.id, seasonNumber: 1 });
+    const episode = access.catalog.createMediaItem({ kind: "episode", title: "Arrival", parentId: season.id, episodeNumber: 1 });
+    const selectedSeason = { seasonId: season.id, expectedRosterRevision: access.discCatalog.readRoster(season.id).rosterRevision };
+    const original = inspect(access, "Synthetic original Episode disc", [1]);
+    const alternate = inspect(access, "Synthetic alternate Episode disc", [1]);
+    identifyShow(access, original, show);
+    identifyShow(access, alternate, show);
+    const originalState = access.discCatalog.read(original);
+    const alternateState = access.discCatalog.read(alternate);
+    const layoutTitleId = originalState.layout!.titles[0]!.layoutTitleId;
+    const map = (title: string) => ({
+      action: "map", role: "episode", source: { kind: "whole_title", layoutTitleId: title }, target: { episodeId: episode.id },
+    } as const);
+    const first = access.discCatalog.save({
+      discRecordId: original, mutationKey: "original-source", kind: "tv_show", intent: "complete",
+      expected: originalState.expected, season: selectedSeason, edits: [map(layoutTitleId)],
+    });
+    const draft = access.discCatalog.save({
+      discRecordId: alternate, mutationKey: "draft-alternate-source", kind: "tv_show", intent: "save_draft",
+      expected: alternateState.expected, season: selectedSeason, edits: [map(alternateState.layout!.titles[0]!.layoutTitleId)],
+      reviewedOtherSources: [{ episodeId: episode.id, sources: access.discCatalog.readEpisodeCoverage([episode.id]) }],
+    });
+    const correction = access.discCatalog.reopen({
+      discRecordId: original, expected: first.expected, completedRevisionId: first.completed!.id, mutationKey: "reopen-source",
+    });
+    const originalMapping = first.completed!.dispositions[0]!;
+    if (originalMapping.action !== "map") throw new Error("Expected a mapped Episode");
+    const replace = {
+      discRecordId: original, kind: "tv_show", intent: "complete",
+      expected: correction.expected, season: selectedSeason,
+      edits: [
+        { action: "remove_disposition", layoutTitleId, mappingId: originalMapping.mappingId },
+        { action: "dismiss", layoutTitleId, reason: "Removed after reviewing this alternate pressing" },
+      ],
+    } as const;
+    const preview = access.discCatalog.previewCompletion(replace);
+    access.discCatalog.save({ ...replace, mutationKey: "replace-original", previewToken: preview.previewToken, acknowledge: true });
+    const finish = {
+      discRecordId: alternate, mutationKey: "finish-alternate", kind: "tv_show", intent: "complete",
+      expected: draft.expected, season: selectedSeason, edits: [],
+    } as const;
+    expect(() => access.discCatalog.save(finish)).toThrow(expect.objectContaining({ code: "CATALOG_SOURCE_OVERLAP" }));
+    const complete = access.discCatalog.save({
+      ...finish, reviewedOtherSources: [{ episodeId: episode.id, sources: [] }],
+    });
+    expect(access.discCatalog.readEpisodeCoverage([episode.id])).toMatchObject([
+      { discRecordId: alternate, completedRevisionId: complete.completed?.id },
+    ]);
+  } finally {
+    access.close();
   }
 });

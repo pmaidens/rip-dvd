@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import {
@@ -7,7 +7,7 @@ import {
 } from "../domain-values.js";
 import { DiscCatalogError, DomainInvariantError } from "../errors.js";
 import type { MediaItemId, MediaItemKind } from "../types.js";
-import { discCatalogDispositions, discCatalogRevisions, mediaItems } from "./schema.js";
+import { discCatalogDispositions, discCatalogRevisions, episodeRosterMetadata, legacyCatalogMigrationReceipts, mediaItems } from "./schema.js";
 import { requireRow } from "./persistence.js";
 import { requireNonEmpty } from "./validation.js";
 
@@ -201,10 +201,16 @@ export function validateTvMediaItem(
       sql`${mediaItems.kind} in ('season', 'episode')`,
     )).get();
     const target = source.select({ id: discCatalogDispositions.targetId })
-      .from(discCatalogDispositions).where(eq(discCatalogDispositions.targetId, id)).get();
+      .from(discCatalogDispositions)
+      .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogDispositions.revisionId))
+      .where(and(eq(discCatalogDispositions.targetId, id), isNull(legacyCatalogMigrationReceipts.key))).get();
     const subject = source.select({ id: discCatalogRevisions.subjectId })
-      .from(discCatalogRevisions).where(eq(discCatalogRevisions.subjectId, id)).get();
-    if (child || target || subject) {
+      .from(discCatalogRevisions)
+      .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogRevisions.id))
+      .where(and(eq(discCatalogRevisions.subjectId, id), isNull(legacyCatalogMigrationReceipts.key))).get();
+    const roster = source.select({ id: episodeRosterMetadata.episodeId }).from(episodeRosterMetadata)
+      .where(eq(episodeRosterMetadata.episodeId, id)).get();
+    if (child || target || subject || roster) {
       throw hierarchyError("Changing this Media Item's kind or parent would invalidate its catalog links.");
     }
   }

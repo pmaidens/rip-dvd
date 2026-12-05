@@ -11,6 +11,7 @@ import { parseCatalogReviewCommand } from "@rip-dvd/application/catalog-review-c
 import {
   CatalogMappingCapacityExceededError,
   CurrentCatalogMappingSourceError,
+  DiscCatalogError,
   DomainInvariantError,
   MEDIA_ITEM_KINDS,
   MutationKeyConflictError,
@@ -129,6 +130,9 @@ export function runMappingProposal(rest: readonly string[], io: MappingProposalI
     }
     if (error instanceof StaleCatalogRevisionError) {
       throw new CommandFailure("STALE_CATALOG_REVISION", error.message, 2);
+    }
+    if (error instanceof DiscCatalogError) {
+      throw new CommandFailure(error.code, error.message, 2, undefined, error.details);
     }
     if (error instanceof DomainInvariantError) {
       throw new CommandFailure("PROPOSAL_REJECTED", error.message, 2);

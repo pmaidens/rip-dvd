@@ -102,6 +102,7 @@ import {
   discCatalogDispositions,
   discCatalogIdentificationSubjects,
   discCatalogRevisions,
+  legacyCatalogMigrationReceipts,
   episodeRosterMetadata,
   discSelections,
   dvdArchiveEvidenceHeaders,
@@ -3737,9 +3738,13 @@ export function createDataAccessInternal(
     );
     const catalogReferences = new Set([
       ...querySource.select({ id: discCatalogDispositions.targetId }).from(discCatalogDispositions)
-        .where(inArray(discCatalogDispositions.targetId, [...ids])).groupBy(discCatalogDispositions.targetId).all(),
+        .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogDispositions.revisionId))
+        .where(and(inArray(discCatalogDispositions.targetId, [...ids]), isNull(legacyCatalogMigrationReceipts.key)))
+        .groupBy(discCatalogDispositions.targetId).all(),
       ...querySource.select({ id: discCatalogRevisions.subjectId }).from(discCatalogRevisions)
-        .where(inArray(discCatalogRevisions.subjectId, [...ids])).groupBy(discCatalogRevisions.subjectId).all(),
+        .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogRevisions.id))
+        .where(and(inArray(discCatalogRevisions.subjectId, [...ids]), isNull(legacyCatalogMigrationReceipts.key)))
+        .groupBy(discCatalogRevisions.subjectId).all(),
       ...querySource.select({ id: discCatalogIdentificationSubjects.mediaItemId }).from(discCatalogIdentificationSubjects)
         .where(inArray(discCatalogIdentificationSubjects.mediaItemId, [...ids])).groupBy(discCatalogIdentificationSubjects.mediaItemId).all(),
     ].map(({ id }) => id));
@@ -3793,8 +3798,9 @@ export function createDataAccessInternal(
         id: discCatalogRevisions.id, discRecordId: discCatalogRevisions.discRecordId,
       }).from(discCatalogRevisions)
         .leftJoin(discCatalogDispositions, eq(discCatalogRevisions.id, discCatalogDispositions.revisionId))
-        .where(or(inArray(discCatalogRevisions.subjectId, related),
-          inArray(discCatalogDispositions.targetId, related))).groupBy(discCatalogRevisions.id).all();
+        .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogRevisions.id))
+        .where(and(isNull(legacyCatalogMigrationReceipts.key), or(inArray(discCatalogRevisions.subjectId, related),
+          inArray(discCatalogDispositions.targetId, related)))).groupBy(discCatalogRevisions.id).all();
       for (const revision of revisions) catalogLinks.set(revision.id, revision.discRecordId);
       references.push(...querySource.select({ id: discSelections.id,
         archiveId: discSelections.originalDiscArchiveId,
@@ -12327,7 +12333,7 @@ export function createDataAccessInternal(
     notifications: createNotificationAccess(database, now),
     artworkCache: createArtworkCache(database, normalizedDatabasePath),
     discCatalog,
-    legacyCatalogMigration: createLegacyCatalogMigrationAccess(database, encodeEligibleDiscSelectionCondition),
+    legacyCatalogMigration: createLegacyCatalogMigrationAccess(database, encodeEligibleDiscSelectionCondition, inspectDvdTitleDamageDecision),
     discIdentification: {
       find: findDiscIdentification,
       signCandidate: signDiscIdentificationCandidate,

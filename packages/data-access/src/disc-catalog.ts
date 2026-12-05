@@ -28,6 +28,11 @@ export interface EpisodeSourceCoverage {
   mappingId: string;
 }
 
+export interface EpisodeOverlapReview {
+  episodeId: MediaItemId;
+  sources: readonly EpisodeSourceCoverage[];
+}
+
 export type DiscCatalogEvidence =
   | { kind: "manual" }
   | { kind: "proposal"; proposalRef: string }
@@ -100,11 +105,9 @@ interface DiscCatalogWrite {
   expected: DiscCatalogExpected;
   intent: "save_draft" | "complete";
   subject?: { mediaItemId: MediaItemId } | { create: { title: string; year?: number } };
-  reviewedOtherSources?: readonly EpisodeSourceCoverage[];
+  reviewedOtherSources?: readonly EpisodeOverlapReview[];
   /** Exact Movie mappings that the operator reviewed as intentionally overlapping. */
   reviewedMovieOverlaps?: readonly { source: DiscCatalogSource; mediaItemId: MediaItemId }[];
-  /** Current completed revision reviewed with the draft before replacing it. */
-  reviewedCompletedRevisionId?: string;
 }
 
 export type DiscCatalogChanges = DiscCatalogWrite & (
@@ -122,7 +125,25 @@ export type DiscCatalogChanges = DiscCatalogWrite & (
   }
 );
 
-export type SaveDiscCatalogInput = DiscCatalogChanges & { mutationKey: string; proposalRef?: string };
+export type PreviewDiscCatalogInput = DiscCatalogChanges & { proposalRef?: string };
+export type SaveDiscCatalogInput = PreviewDiscCatalogInput & {
+  mutationKey: string;
+  previewToken?: string;
+  acknowledge?: true;
+};
+
+export interface DiscCatalogCompletionPreview {
+  previewToken: string;
+  completedRevisionId: string;
+  expected: DiscCatalogExpected;
+  archiveIds: readonly OriginalDiscArchiveId[];
+  previousDispositions: readonly TitleDisposition[];
+  catalogChanges: DiscCatalogChanges;
+  mediaItems: readonly Pick<MediaItem, "id" | "parentId" | "kind" | "title" | "year" | "seasonNumber" | "episodeNumber">[];
+  affectedWork: readonly {
+    id: string; discSelectionId: DiscSelectionId; status: string; outputPath: string;
+  }[];
+}
 
 export interface TmdbRosterSnapshot {
   tvShowTmdbId: number;
@@ -156,6 +177,7 @@ export interface DiscCatalogReadAccess {
 
 export interface DiscCatalogAccess extends DiscCatalogReadAccess {
   save(input: SaveDiscCatalogInput): DiscCatalogSaveResult;
+  previewCompletion(input: PreviewDiscCatalogInput): DiscCatalogCompletionPreview;
   reopen(input: {
     discRecordId: DiscRecordId; mutationKey: string; expected: DiscCatalogExpected;
     completedRevisionId: string; reason?: string;
@@ -170,12 +192,12 @@ export type LegacyCatalogSelectionOutcome = {
   archiveId: OriginalDiscArchiveId;
   mediaItemId: MediaItemId;
 } & (
-  | { status: "historical"; reason: "superseded" | "inactive" }
+  | { status: "historical"; reason: "superseded" | "inactive" | "deleted_during_staging" }
   | {
     status: "unresolved";
     reason: "incomparable_fingerprint" | "layout_unavailable" | "unsupported_tv_chapters"
       | "unproved_main_feature" | "unproved_playback" | "invalid_media_hierarchy"
-      | "conflicting_mapping" | "conflicting_subject" | "operator_catalog_exists";
+      | "conflicting_mapping" | "conflicting_subject" | "operator_catalog_exists" | "association_changed";
   }
   | {
     status: "linked"; mappingId: string;
@@ -186,6 +208,7 @@ export type LegacyCatalogSelectionOutcome = {
 export interface LegacyCatalogMigrationUnit {
   key: string;
   revision: string;
+  associationEpoch: number;
   archiveIds: readonly OriginalDiscArchiveId[];
   discRecordId: DiscRecordId | null;
   association: "comparable_fingerprint" | "incomparable_fingerprint";
@@ -202,5 +225,5 @@ export interface LegacyCatalogMigrationUnit {
 
 export interface LegacyCatalogMigrationAccess {
   plan(): LegacyCatalogMigrationUnit[];
-  apply(key: string, expectedRevision: string): LegacyCatalogMigrationUnit;
+  apply(reviewed: Pick<LegacyCatalogMigrationUnit, "key" | "revision" | "archiveIds" | "associationEpoch">): LegacyCatalogMigrationUnit;
 }

@@ -6063,6 +6063,25 @@ it("rejects a conflicting TV Episode number through both Media Item adapters", a
       code: "TV_NUMBER_CONFLICT", conflictingMediaItemId: existing.id, parentId: season.id, number: 1,
     } });
     expect(cli.result).toEqual(httpBody);
+    const currentArchive = access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!;
+    const proposal = {
+      action: "create_episodic_mapping_proposal", catalogRevision: currentArchive.updatedAt.toISOString(),
+      tvShow: { choice: "use_existing", mediaItemId: show.id },
+      season: { choice: "use_existing", mediaItemId: season.id },
+      episodes: [{ titleNumber: 1, title: "Conflicting Arrival", episodeNumber: 1 }],
+    };
+    const proposalKey = "synthetic-duplicate-episode-proposal";
+    const proposalHttp = await createCatalogReviewRoute(
+      catalogReviewMutationRequest(archive.id, { ...proposal, mutationKey: proposalKey }),
+      archive.id, () => access, () => trustedOrigin,
+    );
+    const proposalCli = await fixture.run([
+      "catalog-review", "apply-proposal", archive.id, "--key", proposalKey, "--json", JSON.stringify(proposal),
+    ]);
+    expect(proposalHttp.status).toBe(409);
+    expect(proposalCli.exitCode).toBe(2);
+    expect(proposalCli.result).toEqual(await proposalHttp.json());
+    expect(proposalCli.result).toEqual(httpBody);
     expect(access.discCatalog.readRoster(season.id).episodes).toHaveLength(1);
   } finally {
     access.close();

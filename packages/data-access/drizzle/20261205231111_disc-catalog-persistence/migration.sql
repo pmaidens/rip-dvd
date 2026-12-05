@@ -5,9 +5,7 @@ CREATE TABLE `disc_catalog_dispositions` (
 	`target_id` text,
 	`value` text NOT NULL,
 	CONSTRAINT `disc_catalog_dispositions_pk` PRIMARY KEY(`revision_id`, `ordinal`),
-	CONSTRAINT `fk_disc_catalog_dispositions_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_catalog_dispositions_episode_id_media_items_id_fk` FOREIGN KEY (`episode_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_catalog_dispositions_target_id_media_items_id_fk` FOREIGN KEY (`target_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_disc_catalog_dispositions_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
 );
 --> statement-breakpoint
 CREATE TABLE `disc_catalog_identification_subjects` (
@@ -37,8 +35,7 @@ CREATE TABLE `disc_catalog_revisions` (
 	`reason` text,
 	`created_at` integer NOT NULL,
 	CONSTRAINT `fk_disc_catalog_revisions_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_catalog_revisions_previous_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`previous_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_catalog_revisions_subject_id_media_items_id_fk` FOREIGN KEY (`subject_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_disc_catalog_revisions_previous_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`previous_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
 );
 --> statement-breakpoint
 CREATE TABLE `disc_catalogs` (
@@ -66,6 +63,12 @@ CREATE TABLE `legacy_catalog_associations` (
 	CONSTRAINT `fk_legacy_catalog_associations_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT
 );
 --> statement-breakpoint
+CREATE TABLE `legacy_catalog_association_epoch` (
+	`id` integer PRIMARY KEY,
+	`revision` integer DEFAULT 0 NOT NULL,
+	CONSTRAINT "legacy_catalog_association_epoch_singleton" CHECK("id" = 1)
+);
+--> statement-breakpoint
 CREATE TABLE `legacy_catalog_layouts` (
 	`disc_record_id` text PRIMARY KEY,
 	`value` text NOT NULL,
@@ -86,7 +89,6 @@ CREATE TABLE `legacy_catalog_selection_links` (
 	`archive_id` text NOT NULL,
 	`catalog_revision_id` text,
 	`outcome` text NOT NULL,
-	CONSTRAINT `fk_legacy_catalog_selection_links_selection_id_disc_selections_id_fk` FOREIGN KEY (`selection_id`) REFERENCES `disc_selections`(`id`) ON DELETE RESTRICT,
 	CONSTRAINT `fk_legacy_catalog_selection_links_archive_id_legacy_catalog_associations_archive_id_fk` FOREIGN KEY (`archive_id`) REFERENCES `legacy_catalog_associations`(`archive_id`) ON DELETE RESTRICT,
 	CONSTRAINT `fk_legacy_catalog_selection_links_catalog_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`catalog_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
 );
@@ -99,7 +101,9 @@ CREATE TABLE `tmdb_roster_snapshots` (
 CREATE INDEX `disc_catalog_dispositions_episode_idx` ON `disc_catalog_dispositions` (`episode_id`,`revision_id`);--> statement-breakpoint
 CREATE INDEX `disc_catalog_dispositions_target_idx` ON `disc_catalog_dispositions` (`target_id`);--> statement-breakpoint
 CREATE INDEX `disc_catalog_revisions_disc_idx` ON `disc_catalog_revisions` (`disc_record_id`,`created_at`);--> statement-breakpoint
-CREATE INDEX `legacy_catalog_associations_disc_idx` ON `legacy_catalog_associations` (`disc_record_id`);
+CREATE INDEX `legacy_catalog_associations_disc_idx` ON `legacy_catalog_associations` (`disc_record_id`);--> statement-breakpoint
+CREATE INDEX `legacy_catalog_selection_links_archive_idx` ON `legacy_catalog_selection_links` (`archive_id`);--> statement-breakpoint
+CREATE INDEX `legacy_catalog_selection_links_revision_idx` ON `legacy_catalog_selection_links` (`catalog_revision_id`);
 --> statement-breakpoint
 CREATE TRIGGER media_items_tv_insert
 BEFORE INSERT ON media_items
@@ -157,8 +161,35 @@ CREATE TRIGGER media_items_keep_tv_parents
 BEFORE UPDATE OF kind, parent_id ON media_items
 WHEN NEW.kind IS NOT OLD.kind OR NEW.parent_id IS NOT OLD.parent_id
 BEGIN
-  SELECT RAISE(ABORT, 'A TV Show or Season with TV children must keep its kind and parent')
+  SELECT RAISE(ABORT, 'A TV Media Item with roster links must keep its kind and parent')
     WHERE EXISTS (
       SELECT 1 FROM media_items child WHERE child.parent_id = OLD.id AND child.kind IN ('season', 'episode')
+    ) OR EXISTS (
+      SELECT 1 FROM episode_roster_metadata roster WHERE roster.episode_id = OLD.id
     );
+END;
+--> statement-breakpoint
+INSERT INTO legacy_catalog_association_epoch (id) VALUES (1);
+--> statement-breakpoint
+CREATE TRIGGER legacy_catalog_archive_insert
+AFTER INSERT ON original_disc_archives
+BEGIN
+  UPDATE legacy_catalog_association_epoch SET revision = revision + 1 WHERE id = 1;
+END;
+--> statement-breakpoint
+CREATE TRIGGER legacy_catalog_archive_identity_change
+AFTER UPDATE OF fingerprint, detected_disc_id, disc_kind, archive_format, archived_at ON original_disc_archives
+WHEN NEW.fingerprint IS NOT OLD.fingerprint OR NEW.detected_disc_id IS NOT OLD.detected_disc_id
+  OR NEW.disc_kind IS NOT OLD.disc_kind OR NEW.archive_format IS NOT OLD.archive_format
+  OR NEW.archived_at IS NOT OLD.archived_at
+BEGIN
+  UPDATE legacy_catalog_association_epoch SET revision = revision + 1 WHERE id = 1;
+END;
+--> statement-breakpoint
+CREATE TRIGGER legacy_catalog_archive_job_link
+AFTER UPDATE OF disc_inspection_id, status, original_disc_archive_id ON archive_jobs
+WHEN (NEW.status = 'completed' AND NEW.original_disc_archive_id IS NOT NULL)
+  OR (OLD.status = 'completed' AND OLD.original_disc_archive_id IS NOT NULL)
+BEGIN
+  UPDATE legacy_catalog_association_epoch SET revision = revision + 1 WHERE id = 1;
 END;

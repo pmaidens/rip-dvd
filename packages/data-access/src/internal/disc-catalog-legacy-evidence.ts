@@ -4,7 +4,7 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 import type { LegacyCatalogSelectionOutcome } from "../disc-catalog.js";
 import { createDvdMetadataFingerprint } from "../dvd-metadata-fingerprint.js";
 import { decodeDvdTitleMap, isDvdMetadataFingerprint } from "../dvd-scan.js";
-import type { OriginalDiscArchiveId } from "../types.js";
+import type { DvdTitleDamageDecisionInspection, OriginalDiscArchiveId } from "../types.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
 import {
   archiveJobs, archiveRecoveries, detectedDiscs, discInspections, discInspectionScans, discSelections,
@@ -60,6 +60,7 @@ export function legacyArchiveLayout(reader: Reader, archive: Archive) {
 export function readLegacyPlayback(
   reader: Reader, archiveId: OriginalDiscArchiveId, selection: Selection,
   original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
+  inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
 ): { inspectedTitleNumber: number; playback: Playback; path: string } | null {
   const checkpoint = reader.select().from(dvdArchiveEvidenceHeaders)
     .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
@@ -77,7 +78,7 @@ export function readLegacyPlayback(
       inspectedTitleNumber: selection.titleNumber,
       playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
         proofId: original.originalJobId },
-      path: catalogDigest([original.fingerprint, title, chapterStart, chapterEnd, 1]),
+      path: catalogDigest([original.originalJobId, title, chapterStart, chapterEnd, 1]),
     };
   }
   if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;
@@ -105,7 +106,14 @@ export function readLegacyPlayback(
       .where(and(eq(dvdTitleIdentityObservations.id, claimed),
         eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get()
     : undefined;
-  const evidence = binding?.observation ?? fromClaim;
+  const damage = selection.kind === "main_feature" && !binding && !fromClaim
+    ? inspectTitleDamageDecision(archiveId) : null;
+  const resolution = damage && (damage.state === "accepted" || damage.state === "not_required")
+    ? damage.current?.mainFeatureResolutions.find((item) => item.discSelectionId === selection.id) : undefined;
+  const fromDecision = resolution ? reader.select().from(dvdTitleIdentityObservations)
+    .where(and(eq(dvdTitleIdentityObservations.titleIdentityId, resolution.titleIdentityId),
+      eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get() : undefined;
+  const evidence = binding?.observation ?? fromClaim ?? fromDecision;
   if (!evidence || evidence.angleNumber !== 1 ||
     (evidence.continuityResult !== "initial" && evidence.continuityResult !== "proved")) return null;
   // A matching original observation gives the inspected title number. Later

@@ -1,7 +1,7 @@
 import { canonicalJson } from "../canonical-json.js";
 import type {
   DiscCatalogChanges, DiscCatalogEvidence, DiscCatalogLayout, DiscCatalogSource,
-  EpisodeSourceCoverage, MovieCatalogEdit, TitleDisposition, TvCatalogEdit,
+  EpisodeOverlapReview, EpisodeSourceCoverage, MovieCatalogEdit, TitleDisposition, TvCatalogEdit,
 } from "../disc-catalog.js";
 import { DiscCatalogError } from "../errors.js";
 import type { MediaItemId } from "../types.js";
@@ -126,17 +126,20 @@ export function reviewAlternateSources(input: {
   completed: readonly TitleDisposition[];
   previousDraft: readonly TitleDisposition[];
   coverage: readonly EpisodeSourceCoverage[];
-  submitted: readonly EpisodeSourceCoverage[];
+  submitted: readonly EpisodeOverlapReview[];
   complete: boolean;
 }): TitleDisposition[] {
   const completed = new Set(input.completed.flatMap((item) => item.action === "map" ? [item.mappingId] : []));
   const previous = new Set(input.previousDraft.flatMap((item) => item.action === "map" ? [item.mappingId] : []));
+  const submittedByEpisode = new Map(input.submitted.map((entry) => [entry.episodeId, entry.sources]));
+  if (submittedByEpisode.size !== input.submitted.length) {
+    throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Review alternate sources once per Episode.");
+  }
   return input.dispositions.map((item) => {
     if (item.action !== "map" || item.role !== "episode" ||
       completed.has(item.mappingId) || (!input.complete && previous.has(item.mappingId))) return item;
     const current = input.coverage.filter((other) => other.episodeId === item.mediaItemId);
-    const submitted = input.submitted.filter((other) => other.episodeId === item.mediaItemId);
-    const reviewed = submitted.length ? submitted : item.reviewedOtherSources ?? [];
+    const reviewed = submittedByEpisode.get(item.mediaItemId) ?? item.reviewedOtherSources ?? [];
     const ordered = (set: readonly EpisodeSourceCoverage[]) => set.map(canonicalJson).sort();
     if (canonicalJson(ordered(current)) !== canonicalJson(ordered(reviewed))) {
       throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Review the current other-disc sources before mapping this Episode.",

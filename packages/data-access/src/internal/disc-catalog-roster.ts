@@ -122,15 +122,16 @@ export function adoptSeasonRoster(input: {
       if (!entry || entries.has(entryId)) {
         throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Select each reviewed roster entry once.", { entryId });
       }
-      const existing = transaction.select({ id: mediaItems.id, parentId: mediaItems.parentId })
+      const existing = transaction.select({ item: mediaItems })
         .from(episodeRosterMetadata).innerJoin(mediaItems, eq(mediaItems.id, episodeRosterMetadata.episodeId))
         .where(eq(episodeRosterMetadata.tmdbEpisodeId, entry.tmdbEpisodeId)).get();
       if (existing) {
-        if (existing.parentId !== seasonId) {
+        if (existing.item.kind !== "episode" || existing.item.parentId !== seasonId) {
           throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "This TMDB Episode belongs to a different local Season.",
-            { entryId, episodeId: existing.id, seasonId });
+            { entryId, episodeId: existing.item.id, seasonId });
         }
-        entries.set(entryId, existing.id);
+        validateTvMediaItem(existing.item.id, existing.item, transaction);
+        entries.set(entryId, existing.item.id);
       } else {
         insertEpisode(entryId, entry.episodeNumber, entry.title, {
           missingName: false, tmdbEpisodeId: entry.tmdbEpisodeId, snapshotRef,
