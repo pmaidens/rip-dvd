@@ -10,11 +10,11 @@ it("saves a reviewed order and appends drives registered by another connection a
   try {
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const first = registry.catalog.upsertOpticalDrive({
-      devicePath: "/dev/synthetic-first", isEnabled: true, isPresent: true,
+      devicePath: "/dev/synthetic-first", displayName: "Example drive", isEnabled: true, isPresent: true,
     });
     vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
     const second = registry.catalog.upsertOpticalDrive({
-      devicePath: "/dev/synthetic-second", isEnabled: false, isPresent: false,
+      devicePath: "/dev/synthetic-second", displayName: "Example drive", isEnabled: false, isPresent: false,
     });
     const initial = await fixture.run(["optical-drive-order", "get"]);
     expect(initial).toMatchObject({ exitCode: 0, result: {
@@ -32,6 +32,8 @@ it("saves a reviewed order and appends drives registered by another connection a
     expect(appended).toHaveLength(5);
     expect(await fixture.run(["optical-drive-order", "get"])).toMatchObject({ result: {
       revision: 0, driveIds: [first.id, second.id, ...appended],
+      drives: [{ id: first.id, name: "Example drive (drive 1)" }, { id: second.id, name: "Example drive (drive 2)" },
+        ...appended.map((id) => ({ id }))],
     } });
     const args = ["optical-drive-order", "set", "--key", "synthetic-reorder", "--json", JSON.stringify({
       expectedRevision: revision, membershipToken, driveIds: [second.id, first.id],
@@ -45,8 +47,8 @@ it("saves a reviewed order and appends drives registered by another connection a
     });
     expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({ exitCode: 0, result: {
       driveOrderRevision: 1,
-      drives: [{ id: second.id, configuration: { enabled: false }, connection: { state: "disconnected" } },
-        { id: first.id }, ...appended.map((id) => ({ id }))],
+      drives: [{ id: second.id, name: "Example drive (drive 2)", configuration: { enabled: false }, connection: { state: "disconnected" } },
+        { id: first.id, name: "Example drive (drive 1)" }, ...appended.map((id) => ({ id }))],
     } });
 
     vi.setSystemTime(new Date("2026-01-04T00:00:00Z"));

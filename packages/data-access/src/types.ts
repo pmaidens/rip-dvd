@@ -2681,8 +2681,12 @@ export interface SaveOpticalDriveOrderInput {
   driveIds: string[];
 }
 
+export interface RegisteredOpticalDrive extends OpticalDrive {
+  registrationNumber: number;
+}
+
 export interface OpticalDriveOrderAccess {
-  read(): OpticalDriveOrder & { registrations: OpticalDrive[] };
+  read(): OpticalDriveOrder & { registrations: RegisteredOpticalDrive[] };
   save(input: SaveOpticalDriveOrderInput): OpticalDriveOrder;
 }
 

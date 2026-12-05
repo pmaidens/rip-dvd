@@ -6252,8 +6252,12 @@ export function createDataAccessInternal(
   function readOpticalDriveOrderState(reader: Pick<typeof database, "select">) {
     const setting = reader.select().from(opticalDriveOrder).where(eq(opticalDriveOrder.id, 1)).get();
     if (!setting) throw new DomainInvariantError("The Optical Drive order setting is missing.");
+    const registrationNumbers = new Map(setting.registrationIds.map((id, index) => [id, index + 1]));
+    let nextRegistrationNumber = setting.registrationIds.length + 1;
     const registrations = reader.select(opticalDriveSelection).from(opticalDrives)
-      .orderBy(asc(opticalDrives.createdAt), asc(opticalDrives.id)).all();
+      .orderBy(asc(opticalDrives.createdAt), asc(opticalDrives.id)).all()
+      .map((drive) => ({ ...drive, registrationNumber: registrationNumbers.get(drive.id) ?? nextRegistrationNumber++ }))
+      .sort((left, right) => left.registrationNumber - right.registrationNumber);
     const remaining = new Set<string>(registrations.map(({ id }) => id));
     const driveIds = [...setting.driveIds.filter((id) => remaining.delete(id)), ...remaining];
     return { setting, registrations, driveIds };

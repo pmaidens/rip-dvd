@@ -1,8 +1,8 @@
-import { OpticalDriveOrderSaveError, type ConsistentReadAccess, type DataAccess, type OpticalDrive } from "@rip-dvd/data-access";
+import { OpticalDriveOrderSaveError, type ConsistentReadAccess, type DataAccess, type RegisteredOpticalDrive } from "@rip-dvd/data-access";
 
 import { parseMutationKey } from "./mutation-key.js";
 
-function driveNames(registrations: readonly OpticalDrive[]): string[] {
+function driveNames(registrations: readonly RegisteredOpticalDrive[]): string[] {
   const labels = registrations.map((drive) => drive.displayName?.trim() || "Optical Drive");
   const counts = new Map<string, number>();
   for (const label of labels) {
@@ -12,7 +12,7 @@ function driveNames(registrations: readonly OpticalDrive[]): string[] {
   const usedNames = new Set(counts.keys());
   return labels.map((label, index) => {
     if (counts.get(label.toLowerCase()) === 1) return label;
-    const numbered = `${label} (drive ${index + 1})`;
+    const numbered = `${label} (drive ${registrations[index]!.registrationNumber})`;
     let name = numbered;
     let suffix = 2;
     while (usedNames.has(name.toLowerCase())) name = `${numbered} (${suffix++})`;

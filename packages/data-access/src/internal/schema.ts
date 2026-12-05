@@ -217,6 +217,7 @@ export const opticalDriveOrder = sqliteTable(
     id: integer("id").primaryKey(),
     revision: integer("revision").notNull().default(0),
     driveIds: text("drive_ids", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    registrationIds: text("registration_ids", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
     membershipSecret: text("membership_secret").notNull().default(sql`(lower(hex(randomblob(32))))`),
   },
   (table) => [check("optical_drive_order_singleton", sql`${table.id} = 1`)],

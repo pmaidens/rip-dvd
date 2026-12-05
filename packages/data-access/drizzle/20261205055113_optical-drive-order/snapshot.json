@@ -5896,6 +5896,16 @@
       "type": "text",
       "notNull": true,
       "autoincrement": false,
+      "default": "'[]'",
+      "generated": null,
+      "name": "registration_ids",
+      "entityType": "columns",
+      "table": "optical_drive_order"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
       "default": "(lower(hex(randomblob(32))))",
       "generated": null,
       "name": "membership_secret",
