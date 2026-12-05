@@ -6,11 +6,11 @@ import { tmdbCredentialFromEnvironment } from "./tmdb-catalog-adapter.js";
 const discoveryInterval = 30 * 24 * 60 * 60 * 1_000;
 
 function available(version: ArtworkVersion) {
-  const { versionId, contentType, width, height, provider, mediaType, tmdbId, kind, rendition } = version;
+  const { versionId, contentType, width, height, provider, mediaType, tmdbId, kind, rendition, language } = version;
   return {
     state: "available" as const,
     media: { versionId, url: `/api/artwork/media/${versionId}`, contentType, width, height },
-    provenance: { provider, subject: { mediaType, tmdbId }, kind, rendition },
+    provenance: { provider, subject: { mediaType, tmdbId }, kind, rendition, language },
   };
 }
 
@@ -32,12 +32,16 @@ export async function resolveArtworkPreview(cache: ArtworkCacheAccess, subject: 
   }
 
   const result = await downloadTmdbPreview(subject, credential);
-  if (result.state === "downloaded") {
-    const published = await cache.publishVersion(result.input, result.bytes);
-    cache.recordPreviewDiscovery(subject, checkedAt, published.versionId);
-    return available(published);
+  try {
+    if (result.state === "downloaded") {
+      const published = await cache.publishVersion(result.input, result.bytes);
+      cache.recordPreviewDiscovery(subject, checkedAt, published.versionId);
+      return available(published);
+    }
+    if (result.state === "no_asset") cache.recordPreviewDiscovery(subject, checkedAt, null);
+  } catch {
+    return cached ?? { state: "cache_unavailable" as const };
   }
-  if (result.state === "no_asset") cache.recordPreviewDiscovery(subject, checkedAt, null);
   return cached ?? { state: result.state === "no_asset" && missing ? "missing_file" as const : result.state };
 }
 

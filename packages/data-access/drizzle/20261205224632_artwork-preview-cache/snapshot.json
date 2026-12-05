@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "9e86aca7-21db-4930-9c7b-04c60663bec4",
+  "id": "34dce6dc-cfcc-4a9d-8cd9-e13705bed888",
   "prevIds": [
     "6742eb82-bd17-46a9-85cf-6a4f41d89a84"
   ],
@@ -1559,6 +1559,16 @@
       "default": null,
       "generated": null,
       "name": "digest",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "language",
       "entityType": "columns",
       "table": "artwork_versions"
     },

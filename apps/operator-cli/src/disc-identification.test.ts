@@ -20,7 +20,9 @@ it("resolves signed search previews through a shared persistent cache under affi
     if (url.pathname === "/3/configuration") return Response.json({ images: {
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w500", "w92", "original", "w154"],
     } });
-    if (url.pathname === "/3/movie/17") return Response.json({ poster_path: "/synthetic.png" });
+    if (url.pathname === "/3/movie/17") return Response.json({ poster_path: "/synthetic.png", images: {
+      posters: [{ file_path: "/synthetic-other.png", iso_639_1: "es" }, { file_path: "/synthetic.png", iso_639_1: "en" }],
+    } });
     if (url.href === "https://image.tmdb.org/t/p/w154/synthetic.png") {
       return new Response(new Uint8Array(syntheticPoster), { headers: { "Content-Type": "image/png" } });
     }
@@ -58,7 +60,7 @@ it("resolves signed search previews through a shared persistent cache under affi
     const downloaded = await preview(firstId);
     expect(downloaded).toMatchObject({ exitCode: 0, result: {
       state: "available", discRecordId: firstId, queryId: result.queryId,
-      provenance: { provider: "tmdb", subject: { mediaType: "movie", tmdbId: 17 }, kind: "poster", rendition: "w154" },
+      provenance: { provider: "tmdb", subject: { mediaType: "movie", tmdbId: 17 }, kind: "poster", rendition: "w154", language: "en" },
       media: { versionId: expect.stringMatching(/^[0-9a-f]{64}$/), contentType: "image/png", width: 1, height: 1 },
     } });
     const { media } = downloaded.result as { media: { versionId: string; url: string } };

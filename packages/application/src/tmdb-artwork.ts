@@ -33,6 +33,14 @@ function configuredRendition(config: unknown) {
   throw new Error("No suitable TMDB preview rendition is configured.");
 }
 
+function posterLanguage(details: Record<string, unknown>, asset: string) {
+  const posters = object(details.images)?.posters;
+  if (!Array.isArray(posters)) return null;
+  const match = posters.map(object).find((poster) => poster?.file_path === asset);
+  const language = match?.iso_639_1;
+  return typeof language === "string" && /^[a-z]{2}$/u.test(language) ? language : null;
+}
+
 export type ArtworkRefreshFailure = "provider_unavailable" | "rate_limited" | "fetch_failed";
 
 type PreviewDownload =
@@ -46,10 +54,13 @@ function providerFailure(error: unknown) {
 export async function downloadTmdbPreview(subject: TmdbIdentity, credential: TmdbCredential): Promise<PreviewDownload> {
   const request = createTmdbRequest(credential, (url, init) => fetch(url, { ...init, redirect: "error" }));
   let asset: string;
+  let language: string | null;
   let rendition: string;
   try {
     const resource = subject.mediaType === "movie" ? "movie" : "tv";
-    const details = object(await request(`${resource}/${subject.tmdbId}`).catch((error: unknown) => {
+    const details = object(await request(`${resource}/${subject.tmdbId}`, {
+      append_to_response: "images", include_image_language: "en,null",
+    }).catch((error: unknown) => {
       if (error instanceof TmdbRequestError && error.status === 404) return { poster_path: null };
       throw error;
     }));
@@ -58,6 +69,7 @@ export async function downloadTmdbPreview(subject: TmdbIdentity, credential: Tmd
       return { state: "provider_unavailable" };
     }
     asset = details.poster_path;
+    language = posterLanguage(details, asset);
     rendition = configuredRendition(await request("configuration"));
   } catch (error) {
     return { state: providerFailure(error) };
@@ -83,7 +95,7 @@ export async function downloadTmdbPreview(subject: TmdbIdentity, credential: Tmd
     // Decode the entire image before committing the original provider bytes.
     await image.stats();
     return { state: "downloaded", bytes, input: {
-      ...subject, provider: "tmdb", kind: "poster", providerAssetId: asset, rendition, contentType, width, height,
+      ...subject, provider: "tmdb", kind: "poster", providerAssetId: asset, rendition, language, contentType, width, height,
     } };
   } catch {
     return { state: "fetch_failed" };

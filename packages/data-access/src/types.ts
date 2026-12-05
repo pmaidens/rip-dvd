@@ -2783,6 +2783,7 @@ export type ArtworkVersionInput = TmdbIdentity & {
   kind: "poster";
   providerAssetId: string;
   rendition: string;
+  language: string | null;
   contentType: ArtworkImageContentType;
   width: number;
   height: number;

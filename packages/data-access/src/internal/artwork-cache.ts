@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 import { and, eq, lte, sql } from "drizzle-orm";
@@ -13,8 +13,8 @@ function digest(value: string | Uint8Array) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function isMissing(error: unknown) {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+function isUnavailable(error: unknown) {
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ELOOP");
 }
 
 export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: string): ArtworkCacheAccess {
@@ -24,13 +24,20 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
     return root && /^[0-9a-f]{64}$/u.test(versionId) ? join(root, versionId.slice(0, 2), versionId) : null;
   }
 
-  async function hasFile(versionId: string) {
+  async function readExactBytes(versionId: string, expectedDigest: string) {
     const path = versionPath(versionId);
-    if (!path) return false;
+    if (!path) return null;
     try {
-      return (await lstat(path)).isFile();
+      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        if (!(await file.stat()).isFile()) return null;
+        const bytes = await file.readFile();
+        return digest(bytes) === expectedDigest ? bytes : null;
+      } finally {
+        await file.close();
+      }
     } catch (error) {
-      if (isMissing(error)) return false;
+      if (isUnavailable(error)) return null;
       throw error;
     }
   }
@@ -51,24 +58,15 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
         .where(subjectMatch(subject)).get();
       return discovery ?? null;
     },
-    hasFile,
+    async hasFile(versionId) {
+      const version = findVersion(versionId);
+      return version !== null && await readExactBytes(versionId, version.digest) !== null;
+    },
     async readFile(versionId) {
-      const path = versionPath(versionId);
-      if (!path) return null;
       const version = findVersion(versionId);
       if (!version) return null;
-      try {
-        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        try {
-          if (!(await file.stat()).isFile()) return null;
-          return { bytes: await file.readFile(), contentType: version.contentType };
-        } finally {
-          await file.close();
-        }
-      } catch (error) {
-        if (isMissing(error)) return null;
-        throw error;
-      }
+      const bytes = await readExactBytes(versionId, version.digest);
+      return bytes && { bytes, contentType: version.contentType };
     },
     recordPreviewDiscovery(subject, checkedAt, versionId) {
       database.insert(artworkPreviewDiscoveries).values({ ...subject, checkedAt, versionId })
@@ -85,7 +83,7 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
       const path = versionPath(versionId);
       if (!path) throw new Error("Artwork requires a persistent application data volume.");
 
-      if (!(await hasFile(versionId))) {
+      if (!(await readExactBytes(versionId, byteDigest))) {
         await mkdir(dirname(path), { recursive: true });
         const partial = join(dirname(path), `.${randomUUID()}.partial`);
         try {
@@ -105,7 +103,9 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
 
       database.insert(artworkVersions).values({ ...input, versionId, digest: byteDigest, acquiredAt: Date.now() })
         .onConflictDoNothing().run();
-      return { ...input, versionId };
+      const version = findVersion(versionId);
+      if (!version) throw new Error("Artwork version was not committed.");
+      return version;
     },
   };
 }

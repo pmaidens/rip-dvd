@@ -20,7 +20,7 @@ export COMPOSE_PROJECT_NAME="$project_name"
 export COMPOSE_FILE="$repository_root/compose.yaml"
 export RIP_DVD_MEDIA_LIBRARY_HOST_PATH=rip-dvd-media
 export RIP_DVD_ORIGINALS_LIBRARY_HOST_PATH=rip-dvd-originals
-export TMDB_ARTWORK_PERMISSION=
+export TMDB_API_KEY= TMDB_API_TOKEN= TMDB_ARTWORK_PERMISSION=
 ./install.sh --bin-dir "$temporary_directory/bin" >/dev/null
 installed_cli="$temporary_directory/bin/rip-dvd"
 
@@ -191,6 +191,29 @@ query_id="$(printf '%s\n' "$search_result" | node -p 'JSON.parse(require("node:f
 preview_handle="$(printf '%s\n' "$search_result" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).local.candidates[0].previewHandle')"
 printf '%s\n' "$(invoke disc-identification preview "$record_id" --query-id "$query_id" --handle "$preview_handle")" |
   assert_json_fields 'state=permission_unavailable' "discRecordId=$record_id" "queryId=$query_id"
+preview="$(docker compose --project-name "$project_name" --profile maintenance run --rm --no-deps --no-TTY \
+  -e TMDB_ARTWORK_PERMISSION=true -e TMDB_API_TOKEN=synthetic-artwork-token --entrypoint node operator-cli \
+  --input-type=module - "$record_id" "$query_id" "$preview_handle" <<'JAVASCRIPT'
+const [recordId, queryId, handle] = process.argv.slice(2);
+const entry = './apps/operator-cli/dist/entry.js';
+const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mMwqiwEAAH9AR1GV+5fAAAAAElFTkSuQmCC', 'base64');
+globalThis.fetch = async (input) => {
+  const url = new URL(input);
+  if (url.pathname === '/3/movie/17') return Response.json({ poster_path: '/synthetic.png' });
+  if (url.pathname === '/3/configuration') return Response.json({ images: {
+    secure_base_url: 'https://image.tmdb.org/t/p/', poster_sizes: ['w92', 'w154', 'original'],
+  } });
+  if (url.href === 'https://image.tmdb.org/t/p/w154/synthetic.png') {
+    return new Response(bytes, { headers: { 'Content-Type': 'image/png' } });
+  }
+  throw new Error('Unexpected synthetic artwork request');
+};
+process.argv = [process.execPath, entry, 'disc-identification', 'preview', recordId, '--query-id', queryId, '--handle', handle];
+await import(entry);
+JAVASCRIPT
+)"
+printf '%s\n' "$preview" | assert_json_fields 'state=available' 'media.contentType=image/png' 'provenance.rendition=w154'
+[ "$preview" = "$(TMDB_ARTWORK_PERMISSION=true invoke disc-identification preview "$record_id" --query-id "$query_id" --handle "$preview_handle")" ]
 candidate_decision="$(printf '%s\n' "$search_result" | node -e '
   const result = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   process.stdout.write(JSON.stringify({expectedDecisionRevision: 2, candidate: result.local.candidates[0].selection}));

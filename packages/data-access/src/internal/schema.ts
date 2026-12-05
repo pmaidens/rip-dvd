@@ -955,6 +955,7 @@ export const artworkVersions = sqliteTable("artwork_versions", {
   providerAssetId: text("provider_asset_id").notNull(),
   rendition: text("rendition").notNull(),
   digest: text("digest").notNull(),
+  language: text("language"),
   contentType: text("content_type", { enum: ["image/jpeg", "image/png", "image/webp"] }).notNull(),
   width: integer("width").notNull(),
   height: integer("height").notNull(),

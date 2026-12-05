@@ -16,6 +16,7 @@ CREATE TABLE `artwork_versions` (
 	`provider_asset_id` text NOT NULL,
 	`rendition` text NOT NULL,
 	`digest` text NOT NULL,
+	`language` text,
 	`content_type` text NOT NULL,
 	`width` integer NOT NULL,
 	`height` integer NOT NULL,

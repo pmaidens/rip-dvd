@@ -1,4 +1,4 @@
-import { unlink } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 
@@ -77,16 +77,28 @@ it("shares poster versions with the CLI and serves the immutable provider bytes"
     currentBytes = newerBytes;
     const newer = await (await httpPreview()).json();
     expect(newer.media.versionId).not.toBe(originalId);
+    expect(newer.provenance.language).toBeNull();
     expect((await runPreview()).result).toEqual(newer);
     expect(Buffer.from(await (await media(originalId)).arrayBuffer())).toEqual(firstBytes);
+    expect(Buffer.from(await (await media(newer.media.versionId)).arrayBuffer())).toEqual(newerBytes);
+
+    const cachePath = (id: string) => join(dirname(fixture.databasePath), "artwork", "v1", id.slice(0, 2), id);
+    await writeFile(cachePath(newer.media.versionId), firstBytes);
+    expect((await media(newer.media.versionId)).status).toBe(404);
+    expect(await (await httpPreview()).json()).toEqual(newer);
+    expect(Buffer.from(await (await media(newer.media.versionId)).arrayBuffer())).toEqual(newerBytes);
+
+    await unlink(cachePath(originalId));
+    expect((await media(originalId)).status).toBe(404);
+    await mkdir(cachePath(originalId)); // Make replacing the old version's path fail.
+    vi.setSystemTime(new Date("2026-04-11T12:00:00Z"));
+    currentBytes = firstBytes;
+    expect(await (await httpPreview()).json()).toEqual(newer);
     expect(Buffer.from(await (await media(newer.media.versionId)).arrayBuffer())).toEqual(newerBytes);
 
     vi.stubEnv("TMDB_ARTWORK_PERMISSION", "");
     expect(await (await httpPreview()).json()).toMatchObject({ state: "permission_unavailable" });
     expect((await media(newer.media.versionId)).status).toBe(404);
-    vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
-    await unlink(join(dirname(fixture.databasePath), "artwork", "v1", originalId.slice(0, 2), originalId));
-    expect((await media(originalId)).status).toBe(404);
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();
