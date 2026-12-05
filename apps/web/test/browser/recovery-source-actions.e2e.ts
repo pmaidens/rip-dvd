@@ -49,6 +49,7 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   const verificationInputs = { archiveRecoveryId: recoveryId, discInspectionId: firstInspection, checkpointRevision: 1, checkpointDigest: digest };
   let status: "queued" | "running" | "completed" | null = null;
   let revision = 1;
+  let observedRevision = 1;
   let currentness: "current" | "stale" | "unavailable" = "current";
   let recorded = false;
   const evidence = () => ({
@@ -101,15 +102,22 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
       await route.fulfill({ status: 201, json: { confirmation } });
       return;
     }
+    const reviewedInsertion = {
+      discInspectionId: preview().discInspectionId,
+      detectedDiscId: preview().detectedDiscId,
+      mediaGeneration: preview().mediaGeneration,
+    };
+    const preferredInsertion = {
+      discInspectionId: "synthetic-preferred-inspection",
+      detectedDiscId: "synthetic-preferred-disc",
+      mediaGeneration: "synthetic-preferred-insertion",
+    };
     const available = status === "completed" && currentness === "current" && !recorded;
     await route.fulfill({ json: {
       archiveRecovery: { attemptOrdinal: revision, attemptId: preview().archiveRecoveryAttemptId },
-      checkpoint: { revision, digest },
-      insertion: currentness === "stale" ? null : {
-        discInspectionId: preview().discInspectionId,
-        detectedDiscId: preview().detectedDiscId,
-        mediaGeneration: preview().mediaGeneration,
-      },
+      checkpoint: currentness === "unavailable" ? null : { revision: observedRevision, digest },
+      insertion: currentness === "current" ? reviewedInsertion : preferredInsertion,
+      insertionCandidates: [reviewedInsertion, preferredInsertion],
       verification: {
         ...evidence(), verificationResultDigest: preview().verificationResultDigest,
         workerExecutionId: preview().verificationWorkerExecutionId,
@@ -147,7 +155,8 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   await expect(submit).toBeEnabled();
 
   currentness = "stale";
-  await expect(dialog).toContainText("The reviewed DVD insertion is no longer current.", { timeout: 8_000 });
+  observedRevision = 2;
+  await expect(dialog).toContainText("The archive checkpoint changed.", { timeout: 8_000 });
   await expect(submit).toBeDisabled();
   await expect(acknowledge).not.toBeChecked();
   await page.keyboard.press("Escape");

@@ -67,10 +67,12 @@ const verificationCurrentness = {
 };
 
 function changedConfirmationEvidence(reviewed: ConfirmationInputs, preview: ConfirmationRead) {
-  const { insertion, checkpoint, verification, action } = preview;
+  const { insertionCandidates, checkpoint, verification, action } = preview;
   if (preview.archiveRecovery.attemptId !== reviewed.archiveRecoveryAttemptId) return "The Recovery attempt changed.";
-  if (insertion?.discInspectionId !== reviewed.discInspectionId || insertion.detectedDiscId !== reviewed.detectedDiscId ||
-      insertion.mediaGeneration !== reviewed.mediaGeneration) return "The reviewed DVD insertion is no longer current.";
+  if (!insertionCandidates.some((insertion) => insertion.discInspectionId === reviewed.discInspectionId &&
+      insertion.detectedDiscId === reviewed.detectedDiscId && insertion.mediaGeneration === reviewed.mediaGeneration)) {
+    return "The reviewed DVD insertion is no longer current.";
+  }
   if (checkpoint && (checkpoint.revision !== reviewed.checkpointRevision || checkpoint.digest !== reviewed.checkpointDigest)) {
     return "The archive checkpoint changed.";
   }
@@ -79,7 +81,7 @@ function changedConfirmationEvidence(reviewed: ConfirmationInputs, preview: Conf
     (action.expectedInputs && action.expectedInputs.verificationResultDigest !== reviewed.verificationResultDigest)) {
     return "The DVD Disc Verification result changed.";
   }
-  return action.available ? null : action.blockingReasons.at(-1)?.message ?? "The reviewed evidence is no longer available.";
+  return action.available ? null : action.blockingReasons[0]?.message ?? "The reviewed evidence is no longer available.";
 }
 
 function ConfirmationDialog({ inputs, attemptOrdinal, label, evidenceChange, checking, onClose, onConfirm }: {
