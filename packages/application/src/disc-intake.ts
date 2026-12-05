@@ -14,7 +14,7 @@ import {
   type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
 import {
-  defaultArchiveImageOwnership,
+  defaultArchiveImageOwnership, type ArchiveImageOwnership,
 } from "@rip-dvd/worker-runtime";
 
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
