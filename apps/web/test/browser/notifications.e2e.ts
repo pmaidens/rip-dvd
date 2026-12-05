@@ -217,8 +217,8 @@ test("opens current Recovery details from a supplied recovery notification", asy
   await expect(page.getByText(recovery.recoveryStatus.replaceAll("_", " "), { exact: true })).toBeVisible();
   await page.getByText("Source and checkpoint evidence", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "Unrecovered Source", exact: true })).toBeVisible();
-  await expect(page.getByText("Checkpoint reconciliation status", { exact: true })).toBeVisible();
-  await expect(page.getByText("CONSISTENCY_FAULT", { exact: true })).toBeVisible();
+  const reconciliation = page.getByRole("region", { name: "Checkpoint reconciliation" });
+  await expect(reconciliation.getByRole("status")).toContainText("Checkpoint fault remains · CONSISTENCY_FAULT");
   expect(context.pages()).toHaveLength(1);
 });
 

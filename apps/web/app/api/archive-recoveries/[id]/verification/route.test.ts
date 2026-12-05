@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { DvdCheckpointReadFault } from "@rip-dvd/data-access";
 
 import { createOperatorWorkflowFixture } from "../../../../../../operator-cli/src/operator-workflow.test-support.js";
 import { seedDvdDiscVerificationFixture } from "../../../../../../operator-cli/src/dvd-disc-verification.test-support.js";
@@ -8,6 +9,7 @@ import {
   createDvdDiscVerificationRoute,
 } from "./route";
 import { createOperationsResponse } from "../../../operations/route.js";
+import { createDvdDiscConfirmationPreviewRoute } from "../confirmation/route.js";
 
 const fixtures: ReturnType<typeof createOperatorWorkflowFixture>[] = [];
 afterEach(() => {
@@ -143,6 +145,92 @@ it("keeps web inspection and replayed submission equal to the JSON CLI", async (
     expect(webActive.status).toBe(409);
     expect(cliActive.exitCode).toBe(2);
     expect(await webActive.json()).toEqual(cliActive.result);
+  } finally {
+    access.close();
+  }
+});
+
+it("distinguishes a blocked checkpoint read from a stale verification", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  fixtures.push(fixture);
+  const seeded = await seedDvdDiscVerificationFixture(fixture);
+  const access = fixture.openAccess();
+  try {
+    const submitted = await fixture.run([
+      "archive-recovery", "verify-disc", seeded.recoveryId,
+      "--key", "00000000-0000-4000-8000-000000000578",
+      "--disc-inspection-id", seeded.inspection.id,
+      "--checkpoint-revision", "1", "--checkpoint-digest", seeded.manifest.manifestDigest,
+    ]);
+    expect(submitted.exitCode).toBe(0);
+    const claim = access.dvdDiscVerifications.claimNext("synthetic-currentness-worker")!;
+    const findings = seeded.sampleManifest.samples.map((sample) => ({
+      ...sample,
+      outcome: "match" as const,
+      referenceDigest: sample.digest,
+      observedDigest: sample.digest,
+      diagnostic: null,
+    }));
+    for (const finding of findings) access.dvdDiscVerifications.appendFinding(claim, finding);
+    access.dvdDiscVerifications.complete(claim, {
+      findings, budgetExhausted: false, interrupted: false, insertionChanged: false, checkpointChanged: false,
+    });
+    const reconciliation = await fixture.run([
+      "archive-recovery", "reconcile", seeded.recoveryId, "--key", "00000000-0000-4000-8000-000000000579",
+    ]);
+    expect(reconciliation.exitCode).toBe(0);
+    const unavailable = await fixture.run(["archive-recovery", "inspect-verification", seeded.recoveryId]);
+    const unavailableWeb = await createDvdDiscVerificationInspectionRoute(seeded.recoveryId, () => access);
+    expect(await unavailableWeb.json()).toEqual(unavailable.result);
+    expect(unavailable.result).toMatchObject({
+      verification: { current: false, currentness: "unavailable" },
+      checkpoint: null,
+    });
+
+    access.discInspections.clearCurrent({ opticalDriveId: seeded.inspection.opticalDriveId });
+    const stale = await fixture.run(["archive-recovery", "inspect-verification", seeded.recoveryId]);
+    const staleWeb = await createDvdDiscVerificationInspectionRoute(seeded.recoveryId, () => access);
+    expect(await staleWeb.json()).toEqual(stale.result);
+    expect(stale.result).toMatchObject({ verification: { current: false, currentness: "stale", outcome: "match" } });
+
+    const preview = await fixture.run(["archive-recovery", "preview-disc-confirmation", seeded.recoveryId]);
+    const webPreview = await createDvdDiscConfirmationPreviewRoute(seeded.recoveryId, () => access);
+    expect(await webPreview.json()).toEqual(preview.result);
+    expect(preview.result).toMatchObject({ action: { available: false, blockingReasons: expect.arrayContaining([
+      expect.objectContaining({ code: "DISC_CONFIRMATION_EXPIRED" }),
+    ]) } });
+    expect(JSON.stringify(preview.result)).not.toContain("DISC_CONFIRMATION_NOT_REQUIRED");
+  } finally {
+    access.close();
+  }
+});
+
+it("returns the durable verification receipt after a post-admission checkpoint fault", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  fixtures.push(fixture);
+  const seeded = await seedDvdDiscVerificationFixture(fixture);
+  const access = fixture.openAccess();
+  try {
+    const read = access.withDvdCurrentCheckpoint.bind(access);
+    vi.spyOn(access, "withDvdCurrentCheckpoint").mockImplementationOnce(async (...args) => {
+      await read(...args);
+      throw new DvdCheckpointReadFault("DVD_EVIDENCE_CHANGED_DURING_READ");
+    });
+    const mutationKey = "00000000-0000-4000-8000-000000000579";
+    const web = await createDvdDiscVerificationRoute(request(seeded.recoveryId, {
+      mutationKey,
+      discInspectionId: seeded.inspection.id,
+      checkpointRevision: 1,
+      checkpointDigest: seeded.manifest.manifestDigest,
+    }), seeded.recoveryId, () => access, () => "http://localhost:3000");
+    const cliReplay = await fixture.run([
+      "archive-recovery", "verify-disc", seeded.recoveryId, "--key", mutationKey,
+      "--disc-inspection-id", seeded.inspection.id,
+      "--checkpoint-revision", "1", "--checkpoint-digest", seeded.manifest.manifestDigest,
+    ]);
+    expect(web.status).toBe(201);
+    expect(await web.json()).toEqual(cliReplay.result);
+    expect(cliReplay.result).toMatchObject({ verification: { status: "queued", attemptOrdinal: 1 } });
   } finally {
     access.close();
   }

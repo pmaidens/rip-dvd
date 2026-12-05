@@ -210,15 +210,9 @@ export async function inspectDvdDiscVerification(
       ? null
       : access.discInspections.list({ ids: [latest.discInspectionId] })[0] ??
         null;
-    const latestCurrent = latest !== null &&
+    const latestInsertionAndAttemptMatch = latest !== null &&
       latest.archiveRecoveryAttemptId === recovery.attemptId &&
-      dvdDiscVerificationInsertionIsCurrent(latest, latestInspection) &&
-      dvdDiscVerificationCheckpointIsCurrent(latest, checkpoint) &&
-      header !== null &&
-      dvdDiscVerificationCheckpointIsCurrent(latest, {
-        revision: header.currentManifestRevision,
-        digest: header.currentManifestDigest,
-      });
+      dvdDiscVerificationInsertionIsCurrent(latest, latestInspection);
     const checkpointReason = checkpointFailure ?? (checkpoint === null ||
       header === null ||
       header.currentManifestRevision !== checkpoint.revision ||
@@ -228,6 +222,14 @@ export async function inspectDvdDiscVerification(
           message: "The archive has no current DVD recovery checkpoint.",
         }
       : null);
+    const latestCurrentness = !latestInsertionAndAttemptMatch
+      ? "stale" as const
+      : checkpointReason !== null
+      ? "unavailable" as const
+      : dvdDiscVerificationCheckpointIsCurrent(latest, checkpoint)
+      ? "current" as const
+      : "stale" as const;
+    const latestCurrent = latestCurrentness === "current";
     const blockingReasons: Array<{ code: string; message: string }> = [];
     if (checkpointReason !== null) {
       blockingReasons.push(checkpointReason);
@@ -276,12 +278,14 @@ export async function inspectDvdDiscVerification(
       sourceSampleManifest,
       verification: latest === null
         ? null
-        : visibleVerification(latest, latestCurrent),
+        : { ...visibleVerification(latest, latestCurrent), currentness: latestCurrentness },
       writeAuthority: (() => {
         const storageReason = dvdRecoveryStorageBlockingReason(
           access.dvdRecoveryStorage.readCurrent(),
         );
-        const verificationReason = latest === null
+        const verificationReason = latestCurrentness === "unavailable"
+          ? null
+          : latest === null
           ? {
               code: "DISC_VERIFICATION_REQUIRED",
               message: "The current insertion has not been verified.",
@@ -433,6 +437,9 @@ export async function requestDvdDiscVerification(
   } catch (error) {
     const failure = checkpointAvailabilityFailure(error);
     if (failure === null) throw error;
+    // The final ownership or checkpoint check can fail after admission commits.
+    const committed = access.dvdDiscVerifications.replaySubmission(input);
+    if (committed !== null) return { verification: visibleVerification(committed, true) };
     throw new DvdDiscVerificationUnavailableError(
       failure.code,
       failure.message,

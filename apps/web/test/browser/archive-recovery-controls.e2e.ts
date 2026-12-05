@@ -21,6 +21,104 @@ async function fetchInstalledRoute(route: Route) {
   return route.fetch({ url: url.href, headers: { ...await route.request().allHeaders(), host } });
 }
 
+test("keeps a pending source request scoped to its Recovery across carousel navigation", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const access = createDataAccess({ databasePath: resolve(browserData, "rip-dvd.sqlite") });
+  const recoveryId = "browser-damage-recovery-desktop-recovery" as ArchiveRecoveryId;
+  const recovery = access.catalog.findArchiveRecoveryById(recoveryId)!;
+  const archive = access.catalog.listOriginalDiscArchives({ ids: [recovery.originalDiscArchiveId] })[0]!;
+  const disc = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] })[0]!;
+  access.close();
+
+  const reconcileUrl = `**/api/archive-recoveries/${recoveryId}/reconciliation`;
+  const release = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  await page.addInitScript(() => {
+    class SyntheticIntakeSource extends EventTarget {
+      constructor() {
+        super();
+        Object.assign(window, { syntheticIntakeSource: this });
+      }
+      close() { /* The fixture publishes observations explicitly. */ }
+    }
+    Object.defineProperty(window, "EventSource", { value: SyntheticIntakeSource });
+  });
+  const observe = (overview: DiscIntakeOverview) => page.evaluate((snapshot) => {
+    const { syntheticIntakeSource } = window as unknown as { syntheticIntakeSource: EventTarget };
+    syntheticIntakeSource.dispatchEvent(new MessageEvent("disc-intake", { data: JSON.stringify(snapshot) }));
+  }, overview);
+  await page.route(reconcileUrl, async (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: {
+        reconciliation: null,
+        requirement: null,
+        action: { available: true, expectedInputs: { archiveRecoveryId: recoveryId }, blockingReasons: [] },
+      } });
+    }
+    requests.push(route.request().postData()!);
+    if (requests.length === 1) await release.promise;
+    return route.fulfill({ status: 201, json: { reconciliation: {
+      id: "synthetic-reconciliation-navigation", archiveRecoveryId: recoveryId,
+      attemptOrdinal: 1, status: "queued", phase: "queued", updatedAt: "2026-01-01T00:00:00.000Z",
+    } } });
+  });
+
+  try {
+    await page.goto(`/discs/archives/${archive.id}?drive=${disc.opticalDriveId}`);
+    const submitted = page.waitForRequest((request) =>
+      request.method() === "POST" && request.url().endsWith(`/${recoveryId}/reconciliation`));
+    await page.getByRole("button", { name: "Reconcile checkpoint" }).click();
+    await submitted;
+    const overviewResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/disc-intake");
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    const overview: DiscIntakeOverview = await (await overviewResponse).json();
+    const stop = page.getByRole("button", { name: "Stop and keep archive" });
+    await expect(stop).toHaveAccessibleDescription("A source request is awaiting confirmation.");
+    await expect(stop).toBeDisabled();
+    const lateResponse = page.waitForResponse((response) =>
+      response.request().method() === "POST" && response.url().endsWith(`/${recoveryId}/reconciliation`));
+    release.resolve();
+    const accepted = await lateResponse;
+    expect(accepted.status()).toBe(201);
+    await accepted.finished();
+    await expect(stop).toHaveAccessibleDescription("A source request is awaiting confirmation.");
+
+    const original = overview.drives.find(({ id }) => id === disc.opticalDriveId);
+    const other = overview.drives.find(({ insertion }) => insertion.state === "inserted" &&
+      insertion.archiveRecovery?.controls?.target.id === "browser-damage-recovery-tablet-recovery");
+    if (original?.insertion.state !== "inserted" || other?.insertion.state !== "inserted") {
+      throw new Error("Expected two inserted Recovery discs");
+    }
+    const originalInsertion = original.insertion;
+    const otherInsertion = other.insertion;
+    await page.locator(`[data-drive-id="${other.id}"]`).click();
+    await stop.click();
+    const review = page.getByRole("dialog", { name: "Stop and keep archive" });
+    await expect(review.getByRole("button", { name: "Confirm Stop" })).toBeEnabled();
+    await observe({ ...overview, drives: overview.drives.map((drive) => {
+      if (drive.id === other.id) return { ...drive, insertion: originalInsertion };
+      if (drive.id === original.id) return { ...drive, insertion: otherInsertion };
+      return drive;
+    }) });
+    await expect(review.getByText("The selected drive changed.", { exact: false })).toBeVisible();
+    await expect(review.getByRole("button", { name: "Confirm Stop" })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await observe(overview);
+    await page.locator(`[data-drive-id="${original.id}"]`).click();
+
+    await page.getByRole("link", { name: "Open archive to recover source request" }).click();
+    await page.getByRole("button", { name: "Replay original request" }).click();
+    await expect(page.getByText("Checkpoint reconciliation accepted.", { exact: false })).toBeVisible();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toBe(requests[0]);
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(stop).toBeEnabled();
+  } finally {
+    release.resolve();
+  }
+});
+
 for (const variant of ["desktop", "tablet", "mobile"] as const) {
   test(`reviews, settles and replays Recovery actions on ${variant}`, async ({ page }, info) => {
     test.skip(info.project.name !== (variant === "mobile" ? "narrow-mobile" : "desktop"));
