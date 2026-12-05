@@ -41,7 +41,7 @@ function collectLocalCandidates(access: DataAccess, query: string, candidates: M
         : null;
       candidates.set(key, {
         subject: { source: "catalog", kind: item.kind, id: item.id },
-        title: item.title.trim(), aliases: [], query, providerId: null, providerOrder: null, year: item.year, originalDate: null,
+        title: item.title.trim(), catalogUpdatedAt: item.updatedAt, aliases: [], query, providerId: null, providerOrder: null, year: item.year, originalDate: null,
         runtimeMinutes: null, seasonNumbers, popularity: null,
       });
     }
@@ -52,6 +52,7 @@ function mergeLocalTitle(candidate: MatchCandidate, local: MediaItem): void {
   if (local.kind !== candidate.subject.kind || !usableTitle(local.title)) return;
   candidate.aliases.push(candidate.title);
   candidate.title = local.title.trim();
+  candidate.catalogUpdatedAt = local.updatedAt;
   candidate.subject = { source: "catalog", kind: local.kind, id: local.id };
   candidate.year ??= local.year;
 }
@@ -75,7 +76,7 @@ async function collectProviderCandidates(
         continue;
       }
       const candidate: MatchCandidate = {
-        subject: { source: "tmdb", kind, id }, title: title.trim(), aliases, query,
+        subject: { source: "tmdb", kind, id }, title: title.trim(), catalogUpdatedAt: null, aliases, query,
         providerId: id, providerOrder: queryIndex * searchLimit + index, year, originalDate: originalDate ?? null,
         popularity: popularity ?? null, runtimeMinutes: null, seasonNumbers: known?.seasonNumbers ?? null,
       };
@@ -132,6 +133,7 @@ async function identify(
     if (result.winner && (result.clearExact || index === availableQueries.length - 1)) {
       return {
         state: "selected", identity: matchIdentity(result.winner),
+        catalogUpdatedAt: result.winner.candidate.catalogUpdatedAt,
         evidence: { policyVersion: "disc-identification-v1", decisive: result.decisive,
           ...input, queries, candidate: result.winner.evidence },
       };

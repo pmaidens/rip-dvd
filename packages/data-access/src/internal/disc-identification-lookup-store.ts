@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
-import type { DiscIdentificationLookupAccess } from "../disc-identification-lookup.js";
+import type { DiscIdentificationLookupAccess, DiscIdentificationLookupResult } from "../disc-identification-lookup.js";
 import type { DiscInspectionId, DiscRecordId } from "../types.js";
-import { discIdentificationLookups as lookups, discInspectionScans, discRecords } from "./schema.js";
+import {
+  discIdentificationLookups as lookups, discInspectionScans, discRecords, mediaItems, mediaItemTmdbIdentities,
+} from "./schema.js";
 
 type Transaction = Parameters<Parameters<NodeSQLiteDatabase["transaction"]>[0]>[0];
 const maxAttempts = 3;
@@ -42,9 +44,32 @@ export function settleLookupForOperator(transaction: Transaction, id: DiscRecord
     .where(and(eq(lookups.discRecordId, id), eq(lookups.isCurrent, true), unfinished())).run();
 }
 
+function catalogSubjectStillCurrent(transaction: Transaction, result: Extract<DiscIdentificationLookupResult, { state: "selected" }>) {
+  const { subject } = result.identity;
+  if (subject?.source !== "catalog") return true;
+  const row = transaction.select({
+    kind: mediaItems.kind, title: mediaItems.title, updatedAt: mediaItems.updatedAt,
+    tmdbId: mediaItemTmdbIdentities.tmdbId,
+  }).from(mediaItems).leftJoin(mediaItemTmdbIdentities, eq(mediaItems.id, mediaItemTmdbIdentities.mediaItemId))
+    .where(eq(mediaItems.id, subject.id)).get();
+  return row?.kind === subject.kind && row.title.trim() === result.identity.title &&
+    row.updatedAt.getTime() === result.catalogUpdatedAt?.getTime() &&
+    (result.evidence.candidate.providerId === null || result.evidence.candidate.providerId === row.tmdbId);
+}
+
 export function createDiscIdentificationLookupAccess(database: NodeSQLiteDatabase, now: () => Date): DiscIdentificationLookupAccess {
+  function nextDue(reader: Pick<NodeSQLiteDatabase, "select">, timestamp: Date) {
+    // SQLite matches these literals to the partial ready index. A bound
+    // state/flag here would scan the entire lookup history before each claim.
+    return reader.select().from(lookups).where(and(
+      sql`${lookups.isCurrent} = 1 and ${lookups.state} in ('pending', 'searching')`,
+      lte(lookups.availableAt, timestamp),
+    )).orderBy(asc(lookups.availableAt), asc(lookups.id)).limit(1).get();
+  }
+
   return {
     claim() {
+      if (!nextDue(database, now())) return null;
       return database.transaction((transaction) => {
         const timestamp = now();
         const pause = transaction.select({ until: lookups.providerPausedUntil }).from(lookups)
@@ -52,9 +77,7 @@ export function createDiscIdentificationLookupAccess(database: NodeSQLiteDatabas
           .limit(1).get();
         if (pause) return null;
 
-        const job = transaction.select().from(lookups)
-          .where(and(eq(lookups.isCurrent, true), unfinished(), lte(lookups.availableAt, timestamp)))
-          .orderBy(asc(lookups.availableAt), asc(lookups.id)).limit(1).get();
+        const job = nextDue(transaction, timestamp);
         if (!job) return null;
         if (job.attemptCount >= maxAttempts) {
           transaction.update(lookups).set({ state: "unavailable", reason: "interrupted", claimToken: null })
@@ -75,12 +98,19 @@ export function createDiscIdentificationLookupAccess(database: NodeSQLiteDatabas
 
     finish(claim, result) {
       database.transaction((transaction) => {
+        const timestamp = now();
+        const guard = eq(lookups.id, claim.id);
+        if (result.state === "retry" && result.reason === "rate_limited") {
+          // Provider cooldown applies even if the operator took over while the request was in flight.
+          const until = timestamp.getTime() + result.delayMs;
+          transaction.update(lookups).set({
+            providerPausedUntil: sql`max(coalesce(${lookups.providerPausedUntil}, 0), ${until})`,
+          }).where(guard).run();
+        }
         const job = transaction.select().from(lookups).where(and(
-          eq(lookups.id, claim.id), eq(lookups.claimToken, claim.token), eq(lookups.state, "searching"),
+          guard, eq(lookups.claimToken, claim.token), eq(lookups.state, "searching"),
         )).get();
         if (!job) return;
-        const timestamp = now();
-        const guard = eq(lookups.id, job.id);
         if (result.state === "retry") {
           const due = new Date(timestamp.getTime() + result.delayMs);
           const retry = job.attemptCount < maxAttempts;
@@ -88,11 +118,17 @@ export function createDiscIdentificationLookupAccess(database: NodeSQLiteDatabas
             state: retry ? "pending" : "unavailable",
             reason: retry && result.reason !== "rate_limited" ? "retry_scheduled" : result.reason,
             availableAt: due, claimToken: null,
-            providerPausedUntil: result.reason === "rate_limited" ? due : null,
           }).where(guard).run();
           return;
         }
         if (result.state === "selected") {
+          if (!catalogSubjectStillCurrent(transaction, result)) {
+            transaction.update(lookups).set({
+              state: job.attemptCount < maxAttempts ? "pending" : "unavailable",
+              reason: "catalog_changed", claimToken: null, availableAt: timestamp,
+            }).where(guard).run();
+            return;
+          }
           // An older input or an explicit decision can win while provider I/O is in flight.
           const saved = job.isCurrent && transaction.update(discRecords).set({
             identificationIdentity: result.identity,

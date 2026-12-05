@@ -4,7 +4,7 @@ export type DiscIdentificationLookupReason =
   | "queued" | "searching" | "retry_scheduled" | "rate_limited" | "matched"
   | "no_usable_title" | "no_plausible_match" | "ambiguous_catalog_match"
   | "provider_unconfigured" | "provider_unavailable" | "interrupted"
-  | "inspection_evidence_unavailable" | "operator_decision";
+  | "catalog_changed" | "inspection_evidence_unavailable" | "operator_decision";
 
 export type DiscIdentificationLookup = {
   state: "pending" | "searching" | "selected" | "no_match" | "unavailable";
@@ -28,6 +28,7 @@ export interface DiscIdentificationMatchEvidence {
     discCount: number | null;
     layout: "movie" | "tv_show" | "unknown";
     titleDurationsSeconds: number[];
+    featureRuntimeSeconds: number | null;
   };
   candidate: {
     subject: DiscIdentificationSubject;
@@ -61,7 +62,12 @@ export interface DiscIdentificationLookupClaim {
 }
 
 export type DiscIdentificationLookupResult =
-  | { state: "selected"; identity: DiscIdentificationIdentity; evidence: DiscIdentificationMatchEvidence }
+  | {
+      state: "selected";
+      identity: DiscIdentificationIdentity;
+      evidence: DiscIdentificationMatchEvidence;
+      catalogUpdatedAt: Date | null;
+    }
   | { state: "no_match" | "unavailable"; reason: DiscIdentificationLookupReason }
   | { state: "retry"; reason: "provider_unavailable" | "rate_limited"; delayMs: number };
 

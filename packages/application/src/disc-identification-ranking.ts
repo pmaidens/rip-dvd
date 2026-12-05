@@ -17,15 +17,18 @@ export function matchInput(observedLabel: string, query: string, titles: readonl
   const meaningfulWords = [...titleWords(normalizedTitle)];
   const { year, seasonNumber, discNumber, discCount, likelyKind: layout } = hints;
   const titleDurationsSeconds = titles.map((title) => title.durationSeconds);
+  const longest = titleDurationsSeconds.reduce((length, duration) => Math.max(length, duration), 0);
+  const featureRuntimeSeconds = layout === "tv_show" || longest === 0 ? null : longest;
   return {
     observedLabel, normalizedTitle, meaningfulWords,
-    observed: { year, seasonNumber, discNumber, discCount, layout, titleDurationsSeconds },
+    observed: { year, seasonNumber, discNumber, discCount, layout, titleDurationsSeconds, featureRuntimeSeconds },
   };
 }
 
 export interface MatchCandidate {
   subject: DiscIdentificationSubject;
   title: string;
+  catalogUpdatedAt: Date | null;
   aliases: string[];
   query: string;
   providerId: number | null;
@@ -109,9 +112,8 @@ function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
   const markers = observed.seasonNumber === null || candidate.seasonNumbers === null ? "unknown" as const
     : seasonNumber !== null ? "corroborated" as const : "contradictory" as const;
   const yearFit = compareFit(observed.year, candidate.year);
-  const featureMinutes = Math.max(0, ...observed.titleDurationsSeconds) / 60;
-  const runtimeFit = tv || candidate.runtimeMinutes === null || observed.layout !== "movie" ? "unknown" as const
-    : Math.abs(featureMinutes - candidate.runtimeMinutes) <= Math.max(10, candidate.runtimeMinutes * 0.15)
+  const runtimeFit = tv || candidate.runtimeMinutes === null || observed.featureRuntimeSeconds === null ? "unknown" as const
+    : Math.abs(observed.featureRuntimeSeconds / 60 - candidate.runtimeMinutes) <= Math.max(10, candidate.runtimeMinutes * 0.15)
       ? "corroborated" as const : "contradictory" as const;
   const layoutFit = compareFit(observed.layout === "unknown" ? null : observed.layout, candidate.subject.kind);
   const evidence: Evidence["candidate"] = {
@@ -140,18 +142,20 @@ function fitsDisc(candidate: Ranked) {
 }
 
 function recencyLeaders(candidates: Ranked[]) {
-  const years = candidates.map(({ evidence }) => evidence.year);
-  const knownYears = years.filter((year): year is number => year !== null);
-  if (knownYears.length !== years.length) return candidates;
-  const latestYear = Math.max(...knownYears);
-  const leaders = candidates.filter(({ evidence }) => evidence.year === latestYear);
-  if (leaders.some(({ evidence }) => evidence.originalDate === null)) return leaders;
-  const latestDate = leaders.map(({ evidence }) => evidence.originalDate!).sort().at(-1);
-  return leaders.filter(({ evidence }) => evidence.originalDate === latestDate);
+  const recentYear = Math.max(...candidates.map(({ evidence }) => evidence.year ?? -Infinity));
+  const leaders = candidates.filter(({ evidence }) => evidence.year === null || evidence.year === recentYear);
+  const recentDate = leaders.flatMap(({ evidence }) => evidence.originalDate ?? []).sort().at(-1);
+  return leaders.filter(({ evidence }) => evidence.originalDate === null || evidence.originalDate === recentDate);
 }
 
 export function rankDiscIdentification(input: MatchInput, candidates: MatchCandidate[]) {
-  const plausible = candidates.flatMap((candidate) => scoreCandidate(input, candidate) ?? []);
+  const plausible = candidates.flatMap((candidate) => {
+    const match = scoreCandidate(input, candidate);
+    if (!match) return [];
+    const { markers, yearFit, runtimeFit, layoutFit } = match.evidence;
+    const corroborated = [markers, runtimeFit, layoutFit].includes("corroborated");
+    return yearFit === "contradictory" && !corroborated ? [] : [match];
+  });
   // A year, Season or layout disagreement can be an edition clue. It prevents
   // an exact-title shortcut, but the candidate can still lose or win on evidence.
   const exact = plausible.filter(({ evidence }) => evidence.titleMatch === "exact");
@@ -171,10 +175,6 @@ export function rankDiscIdentification(input: MatchInput, candidates: MatchCandi
   if (leaders.length === 1) {
     const winner = leaders[0]!;
     const evidence = winner.evidence;
-    if (evidence.yearFit === "contradictory" && evidence.markers !== "corroborated" &&
-        evidence.runtimeFit !== "corroborated" && evidence.layoutFit !== "corroborated") {
-      return { winner: null, reason: "no_plausible_match" as const };
-    }
     return { winner, decisive,
       clearExact: titleBand === "exact" && fitsDisc(winner) && evidence.runtimeFit !== "contradictory" };
   }

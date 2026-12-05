@@ -246,7 +246,9 @@ it("observes automatic lookup transitions and evidence through both adapters", a
     vi.setSystemTime(Date.now() + 5001);
     const id = inspection.discRecordId!;
     const url = `http://operator.example/api/disc-identification/${id}`;
-    const { promise, resolve } = Promise.withResolvers<Array<{ id: number; kind: "movie"; title: string; year: null }>>();
+    type Candidates = Array<{ id: number; kind: "movie"; title: string; year: null }>;
+    let resolve!: (candidates: Candidates) => void;
+    const promise = new Promise<Candidates>((accept) => { resolve = accept; });
     const get = async (state: string) => {
       const response = await createDiscIdentificationRoute(new Request(url), id, () => access);
       expect(response.status).toBe(200);

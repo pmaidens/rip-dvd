@@ -208,15 +208,15 @@ export function catalogDiscLabelHints(discLabel: string): Omit<CatalogDiscHints,
   const combined = consumeMarker(formattedLabel, COMBINED_SEASON_DISC_MARKER);
   const season = consumeMarker(combined.remainder, SEASON_MARKER);
   const disc = consumeMarker(season.remainder, DISC_MARKER);
+  const withoutEdition = disc.remainder.replace(/(?:^|\s)(?:special|collector'?s?)\s+edition(?=\s|$)/gi, " ");
   const seasonNumber = markerNumber(combined.match, "season") ??
     markerNumber(season.match, "season") ??
-    (/\bspecials?\b/i.test(formattedLabel) ? 0 : null);
+    (/\bspecials?\b/i.test(withoutEdition) ? 0 : null);
   const discNumber = markerNumber(combined.match, "disc") ??
     markerNumber(disc.match, "disc");
   const discCount = markerNumber(combined.match, "count") ??
     markerNumber(disc.match, "count");
-  const titleAndYear = disc.remainder
-    .replace(/(?:^|\s)(?:special|collector'?s?)\s+edition(?=\s|$)/gi, " ")
+  const titleAndYear = withoutEdition
     .replace(/(?:^|\s)specials?(?=\s|$)/gi, " ")
     .replace(/\s+/g, " ")
     .trim();

@@ -163,7 +163,8 @@ it.each(["save", "mark-unidentified"] as const)("keeps an explicit %s through a 
   const w = workflow();
   try {
     const { id } = w.inspect("PAPER_OBSERVATORY");
-    const { promise, resolve } = Promise.withResolvers<ReturnType<typeof movie>[]>();
+    let resolve!: (results: ReturnType<typeof movie>[]) => void;
+    const promise = new Promise<ReturnType<typeof movie>[]>((accept) => { resolve = accept; });
     const tmdb = provider(() => promise);
     const work = runDiscIdentificationLookup(w.access, tmdb);
     expect(await w.show(id)).toMatchObject({ result: { lookup: { state: "searching" } } });
@@ -218,5 +219,95 @@ it("honors the provider Retry-After across lookups and worker restart", async ()
       expect(await runDiscIdentificationLookup(restarted, tmdb)).toBe(true);
       expect(fetcher).toHaveBeenCalledTimes(2);
     } finally { restarted.close(); }
+  } finally { w.close(); }
+});
+
+it("uses a short feature’s runtime without assuming a Movie layout or treating an edition as a Season", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY_SPECIAL_EDITION", "short-movie", 62 * 60);
+    const tmdb = provider(async () => [movie(7, "Paper Observatory"), movie(8, "Paper Observatory")],
+      async ({ id }) => ({ aliases: [], runtimeMinutes: id === 7 ? 110 : 62, seasonNumbers: null }));
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { subject: { id: 8 } }, provenance: { evidence: {
+        decisive: "runtime", observed: { seasonNumber: null, layout: "unknown", featureRuntimeSeconds: 3720 },
+      } },
+    } });
+  } finally { w.close(); }
+});
+
+it("rules out uncorroborated year contradictions before applying any tie-breaker", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY_1992", "year-mismatch", 45 * 60);
+    const tmdb = provider(async () => [
+      movie(7, "Paper Observatory", { year: 2001 }), movie(8, "Paper Observatory", { year: 2012 }),
+    ]);
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: null, lookup: { state: "no_match", reason: "no_plausible_match" },
+    } });
+  } finally { w.close(); }
+});
+
+it("compares known release years before falling back to provider order for an undated match", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY");
+    const tmdb = provider(async () => [
+      movie(7, "Paper Observatory", { year: 2001 }), movie(8, "Paper Observatory", { year: 2012 }),
+      movie(9, "Paper Observatory"),
+    ]);
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: { identity: { subject: { id: 8 } } } });
+  } finally { w.close(); }
+});
+
+it("revalidates a Catalog title changed during provider work", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("PAPER_OBSERVATORY");
+    const local = w.access.catalog.createMediaItem({
+      kind: "movie", title: "An Observatory of Paper", tmdbIdentity: { mediaType: "movie", tmdbId: 7 },
+    });
+    let completeDetails!: (result: null) => void;
+    let detailsStarted!: () => void;
+    const started = new Promise<void>((resolve) => { detailsStarted = resolve; });
+    const details = new Promise<null>((resolve) => { completeDetails = resolve; });
+    const tmdb = provider(async () => [movie(7, "Paper Observatory")], () => {
+      detailsStarted();
+      return details;
+    });
+    const work = runDiscIdentificationLookup(w.access, tmdb);
+    await started;
+    w.access.catalog.updateMediaItem(local.id, { title: "The Observatory of Paper" });
+    completeDetails(null);
+    await work;
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: null, lookup: { state: "pending", reason: "catalog_changed" },
+    } });
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { title: "The Observatory of Paper", subject: { source: "catalog", id: local.id } },
+    } });
+  } finally { w.close(); }
+});
+
+it("keeps provider cooldown when a 429 arrives after an explicit operator choice", async () => {
+  const w = workflow();
+  try {
+    const first = w.inspect("PAPER_OBSERVATORY");
+    const second = w.inspect("CLOCKWORK_ISLAND", "a-different-disc");
+    let respond!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { respond = resolve; });
+    const tmdb = createTmdbCatalogLookup({ kind: "bearer_token", bearerToken: "synthetic" }, () => response);
+    const work = runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.choose(first.id, "mark-unidentified")).toMatchObject({ exitCode: 0 });
+    respond(new Response(null, { status: 429, headers: { "Retry-After": "30" } }));
+    await work;
+    expect(await runDiscIdentificationLookup(w.access, tmdb)).toBe(false);
+    expect(await w.show(second.id)).toMatchObject({ result: { lookup: { state: "pending", reason: "queued" } } });
+    expect(await w.show(first.id)).toMatchObject({ result: { lookup: { reason: "operator_decision" }, identity: null } });
   } finally { w.close(); }
 });

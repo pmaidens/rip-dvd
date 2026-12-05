@@ -10056,6 +10056,7 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
       ).toEqual([
         { name: "20261206000650_disc-catalog-persistence" },
         { name: "20261205224632_artwork-preview-cache" },
+        { name: "20261205223244_disc-identification-lookup" },
         { name: "20261205202335_disc-identification-candidate-signing" },
         { name: "20261205181438_disc-identification" },
         { name: "20261205160916_disc-records" },

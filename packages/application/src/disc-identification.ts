@@ -110,6 +110,7 @@ const lookupMessages: Record<DiscIdentificationLookup["reason"], string | null> 
   provider_unconfigured: "No title provider is configured.",
   provider_unavailable: "The title provider is unavailable.",
   interrupted: "Automatic lookup was interrupted.",
+  catalog_changed: "The Catalog title changed during lookup.",
   inspection_evidence_unavailable: null,
   operator_decision: null,
 };
