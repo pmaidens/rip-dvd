@@ -319,6 +319,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
       observedAt: inspection.updatedAt.toISOString(),
       label: usableObservedLabel(disc?.volumeLabel) ?? usableObservedLabel(inspection.volumeLabel),
       discRecord: describeInspectionDiscRecord(inspection),
+      identification: inspection.discRecordId ? access.discIdentification.find(inspection.discRecordId)?.identity ?? null : null,
       inspection: describeInspection(access, inspection),
       detectedDisc: disc ? { id: disc.id } : null,
       archiveRequest: request ? {

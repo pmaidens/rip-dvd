@@ -2716,6 +2716,33 @@ export interface RegisteredOpticalDrive extends OpticalDrive {
   registrationNumber: number;
 }
 
+export type DiscIdentificationIdentity =
+  | { kind: "movie"; title: string; seasonNumber: null }
+  | { kind: "tv_show"; title: string; seasonNumber: number | null };
+
+export interface DiscIdentificationDecision {
+  discRecordId: DiscRecordId;
+  identity: DiscIdentificationIdentity | null;
+  subjectRevision: number;
+  decisionRevision: number;
+  provenance: { kind: "operator"; decidedAt: string } | null;
+}
+
+export interface DiscIdentificationAccess {
+  find(id: DiscRecordId): DiscIdentificationDecision | null;
+  findObservation(id: DiscRecordId, inspectionId?: DiscInspectionId): {
+    volumeLabel: string | null;
+    detectedVolumeLabel: string | null;
+  } | null;
+  findArchiveAttempt(id: DiscRecordId): { job: ArchiveJob; requestStatus: ArchiveRequestStatus } | null;
+  save(input: {
+    discRecordId: DiscRecordId;
+    mutationKey: string;
+    expectedDecisionRevision: number;
+    identity: DiscIdentificationIdentity | null;
+  }): DiscIdentificationDecision;
+}
+
 export interface OpticalDriveOrderAccess {
   read(): OpticalDriveOrder & { registrations: RegisteredOpticalDrive[] };
   save(input: SaveOpticalDriveOrderInput): OpticalDriveOrder;
@@ -3125,6 +3152,7 @@ export type SnapshotCatalogAccess = Pick<
 
 export interface ConsistentReadAccess {
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
+  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findObservation" | "findArchiveAttempt">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
   readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list">;
   readonly dvdTitleDamageAssessments: Pick<
@@ -3316,6 +3344,7 @@ export interface DataAccess {
     set(input: ArchivingSettings & { mutationKey: string }): ArchivingSettings;
   };
   readonly opticalDriveOrder: OpticalDriveOrderAccess;
+  readonly discIdentification: DiscIdentificationAccess;
   readonly archiveJobs: ArchiveJobAccess;
   readonly archiveRecoveryWork: ArchiveRecoveryWorkAccess;
   readonly encodeJobs: EncodeJobAccess;

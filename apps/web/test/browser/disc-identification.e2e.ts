@@ -1,0 +1,236 @@
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { expect, test, type Page } from "@playwright/test";
+import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
+
+const browserDataRoot = resolve("test-results/catalog-review-browser-data");
+const reviewDirectory = process.env.RIP_DVD_DISC_IDENTIFICATION_REVIEW_DIR;
+
+test.use({ video: reviewDirectory ? "on" : "retain-on-failure" });
+
+async function inspectDvd(access: DataAccess, opticalDriveId: OpticalDriveId, volumeLabel: string, durationSeconds: number) {
+  const observation = { opticalDriveId, mediaGeneration: `synthetic-${durationSeconds}`, mediaCapacityBytes: 4096 };
+  let { claim } = access.discInspections.beginOrResume(observation);
+  if (!claim) throw new Error("Missing Disc Inspection claim");
+  for (let count = 0; count < 2; count += 1) {
+    await setTimeout(2505);
+    claim = access.discInspections.recordSettlingObservation(claim, observation).claim;
+  }
+  const titles = [{ number: 1, durationSeconds, chapters: 2, audioStreams: [], subtitles: [] }];
+  const { createDvdMetadataFingerprint } = await import("@rip-dvd/data-access/dvd-metadata-fingerprint");
+  const fingerprint = createDvdMetadataFingerprint({ sizeBytes: observation.mediaCapacityBytes, volumeLabel, titles });
+  const disc = access.catalog.registerDetectedDisc({
+    opticalDriveId, discKind: "dvd", fingerprint, volumeLabel,
+    scanData: { schemaVersion: 2, contentId: fingerprint, titles },
+  });
+  access.discInspections.record(claim, {
+    type: "metadata", volumeLabel, titleCount: 1, chapterCount: 2, audioStreamCount: 0, subtitleStreamCount: 0,
+    totalBytes: observation.mediaCapacityBytes,
+  });
+  const inspection = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id, publishScanned: true });
+  return { disc, inspection };
+}
+
+async function capture(page: Page, name: string) {
+  if (!reviewDirectory) return;
+  mkdirSync(reviewDirectory, { recursive: true });
+  await page.screenshot({ path: resolve(reviewDirectory, `${name}.png`), animations: "disabled" });
+}
+
+async function openAccess() {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  return createDataAccess({
+    databasePath: resolve(browserDataRoot, "rip-dvd.sqlite"),
+    originalsLibraryPath: resolve(browserDataRoot, "originals"),
+    mediaLibraryPath: resolve(browserDataRoot, "media"),
+  });
+}
+
+test("keeps the original draft and save through Archiving, removal and replacement", async ({ page }, info) => {
+  test.setTimeout(55_000);
+  const access = await openAccess();
+  try {
+    const driveName = "Synthetic identification drive";
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-identification-${info.project.name}`,
+      displayName: driveName, isEnabled: true, isPresent: true,
+    });
+    access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-identification-neighbor-${info.project.name}`,
+      isEnabled: true, isPresent: true,
+    });
+    const originalLabel = "Synthetic harbour disc";
+    const original = await inspectDvd(access, drive.id, originalLabel, info.project.name === "desktop" ? 2700 : 2710);
+    access.archiveRequests.create({ detectedDiscId: original.disc.id });
+    const claim = access.archiveJobs.startForInspection(original.inspection.id, "synthetic-identification-worker")!;
+    access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 } });
+    const driveUrl = `/discs/candidate?drive=${drive.id}`;
+    await page.goto(driveUrl);
+    const action = page.getByRole("button", { name: "Identify disc", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+    const close = dialog.getByRole("button", { name: "Close", exact: true });
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    const title = dialog.getByLabel("Title");
+    const selectedDriveHeading = page.locator("main h2");
+
+    await action.press("ArrowRight");
+    await expect(action).toBeFocused();
+    await expect(page).toHaveURL(driveUrl);
+    await action.click();
+    await expect(close).toBeFocused();
+    await expect(dialog.getByText(originalLabel, { exact: true })).toBeVisible();
+    await expect(title).toBeVisible();
+    if (info.project.name === "narrow-mobile") {
+      expect((await dialog.boundingBox())?.height).toBeGreaterThan(page.viewportSize()!.height * 0.95);
+    }
+    await page.keyboard.press("Shift+Tab");
+    await expect(save).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(action).toBeFocused();
+
+    await action.click();
+    await page.goBack();
+    await expect(dialog).toBeHidden();
+    await expect(action).toBeFocused();
+
+    await action.click();
+    await dialog.getByLabel("Type").selectOption("tv_show");
+    await title.fill("Lantern Harbour");
+    await dialog.getByLabel(/Season/).fill("2");
+    await expect(dialog.getByRole("progressbar", { name: "Archiving progress" })).toHaveAttribute("value", "37");
+    await capture(page, `disc-identification-${info.project.name}-archiving`);
+    if (info.project.name === "desktop") {
+      await page.setViewportSize({ width: 820, height: 900 });
+      await capture(page, "disc-identification-tablet-archiving");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+    }
+
+    const keep = dialog.getByRole("button", { name: "Keep editing" });
+    for (const dismiss of [() => close.click(), () => page.keyboard.press("Escape"), () => page.goBack()]) {
+      await dismiss();
+      await expect(keep).toBeFocused();
+      await keep.click();
+      await expect(title).toHaveValue("Lantern Harbour");
+    }
+
+    access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 75, copyExtent: { processedBytes: 3072, requestedBytes: 4096 } });
+    await expect(dialog.getByRole("progressbar")).toHaveAttribute("value", "75");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    await expect(dialog.getByText(/Disc removed/)).toBeVisible();
+    await expect(title).toHaveValue("Lantern Harbour");
+
+    access.archiveJobs.fail(claim, "Synthetic copy failure");
+    const replacementLabel = "Synthetic replacement disc";
+    const replacement = await inspectDvd(access, drive.id, replacementLabel, info.project.name === "desktop" ? 1150 : 1160);
+    await expect(dialog.getByText("Archive failed", { exact: true })).toBeVisible();
+    await expect(dialog.getByText(/Another disc is in the drive/)).toBeVisible();
+    await expect(dialog.getByText(originalLabel, { exact: true })).toBeVisible();
+    await expect(dialog.getByLabel(/Season/)).toHaveValue("2");
+
+    const keys: string[] = [];
+    let releaseResponse!: () => void;
+    const heldResponse = new Promise<void>((release) => { releaseResponse = release; });
+    await page.route("**/api/disc-identification/*", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      keys.push(route.request().postDataJSON().mutationKey);
+      if (keys.length !== 1) return route.continue();
+      const upstream = new URL(route.request().url());
+      const host = upstream.host;
+      upstream.hostname = "127.0.0.1";
+      const committed = await route.fetch({
+        url: upstream.href, headers: { ...await route.request().allHeaders(), host },
+      });
+      expect(committed.ok()).toBe(true);
+      await heldResponse;
+      await route.abort();
+    });
+    await title.press("Enter");
+    await expect(dialog.getByText("Saving identification…")).toBeVisible();
+    await expect(save).toBeFocused();
+    releaseResponse();
+    await expect(dialog.getByRole("alert")).toContainText("The save could not be confirmed");
+    await expect(title).toHaveValue("Lantern Harbour");
+    await capture(page, `disc-identification-${info.project.name}-replacement`);
+    await save.click();
+    await expect(dialog).toBeHidden();
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    await expect(selectedDriveHeading).toBeFocused();
+    await expect(page.getByRole("heading", { name: replacementLabel })).toBeVisible();
+    await expect(page.getByText("Identification saved for Lantern Harbour.")).toBeVisible();
+
+    await action.click();
+    await expect(dialog.getByText("No identification saved", { exact: true })).toBeVisible();
+    await expect(dialog.getByText(replacementLabel, { exact: true })).toBeVisible();
+    await title.fill("Pending title");
+
+    const newer = await page.evaluate(async ({ id, key }) => {
+      const response = await fetch(`/api/disc-identification/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save", mutationKey: key, expectedDecisionRevision: 0, kind: "movie", title: "The Paper Observatory" }),
+      });
+      return response.status;
+    }, { id: replacement.inspection.discRecordId, key: `synthetic-newer-${info.project.name}` });
+    expect(newer).toBe(200);
+    await save.click();
+    await expect(dialog.getByRole("alert")).toContainText("Close and reopen");
+    await expect(title).toHaveValue("Pending title");
+    await close.click();
+    await dialog.getByRole("button", { name: "Discard changes" }).click();
+    await expect(dialog).toBeHidden();
+    const edit = page.getByRole("button", { name: "Edit identification" });
+    await expect(edit).toBeFocused();
+    await edit.click();
+    await expect(dialog.getByText("Operator decision")).toBeVisible();
+    await expect(title).toHaveValue("The Paper Observatory");
+    await dialog.getByRole("button", { name: "Mark unidentified" }).click();
+    await expect(dialog).toBeHidden();
+    await action.click();
+    await expect(dialog.getByText("Marked unidentified", { exact: true })).toBeVisible();
+    await close.click();
+    await expect(action).toBeFocused();
+  } finally {
+    access.close();
+  }
+});
+
+test("moves restored action focus to the drive heading when a delayed observation reports replacement", async ({ page }, info) => {
+  const access = await openAccess();
+  try {
+    const driveName = `Synthetic delayed observation drive ${info.project.name}`;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-identification-focus-${info.project.name}`,
+      displayName: driveName, isEnabled: true, isPresent: true,
+    });
+    await inspectDvd(access, drive.id, "Synthetic focus disc", 1720);
+    await page.route("**/api/disc-intake/events", (route) => route.abort());
+    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    const action = page.getByRole("button", { name: "Identify disc", exact: true });
+    await action.click();
+
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    const replacementLabel = "Synthetic focus replacement";
+    await inspectDvd(access, drive.id, replacementLabel, 1140);
+    const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+    let releaseRefresh!: () => void;
+    const held = new Promise<void>((resolveRefresh) => { releaseRefresh = resolveRefresh; });
+    await page.route("**/api/disc-intake", async (route) => {
+      await held;
+      await route.continue();
+    });
+
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(action).toBeFocused();
+    releaseRefresh();
+    await expect(page.getByRole("heading", { name: replacementLabel })).toBeVisible();
+    await expect(page.getByRole("heading", { name: driveName, exact: true })).toBeFocused();
+  } finally {
+    access.close();
+  }
+});
