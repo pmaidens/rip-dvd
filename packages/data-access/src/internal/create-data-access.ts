@@ -356,7 +356,6 @@ import type {
   DiscInspectionAttemptId,
   DiscInspection,
   DiscInspectionId,
-  DiscInspection,
   DiscRecordId,
   DiscInspectionReasonCode,
   DiscSelection,
