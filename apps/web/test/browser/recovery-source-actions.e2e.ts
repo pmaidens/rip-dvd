@@ -195,6 +195,10 @@ test("replays a lost reconciliation request after reload and shows its recorded 
     journal: "removed", uncommittedManifest: "absent",
   } };
   const latest = { ...original, id: "synthetic-later-reconciliation", attemptOrdinal: 2, status: "running", phase: "rolling_back", outcome: null, updatedAt: "2026-01-01T00:00:02.000Z", evidence: null };
+  const newQueued = {
+    ...latest, id: "synthetic-new-reconciliation", attemptOrdinal: 3, status: "queued", phase: "queued",
+    updatedAt: "2026-01-01T00:00:03.000Z",
+  };
   let record: ((typeof original | typeof latest) & { failureCode?: string }) | null = null;
   let submitted: string | null = null;
   let rateLimited = false;
@@ -212,10 +216,7 @@ test("replays a lost reconciliation request after reload and shows its recorded 
       if (originalRecovered) {
         expect(route.request().postData()).not.toBe(submitted);
         readUnavailable = true;
-        await route.fulfill({ status: 201, json: { reconciliation: {
-          ...latest, id: "synthetic-new-reconciliation", attemptOrdinal: 3, status: "queued", phase: "queued",
-          updatedAt: "2026-01-01T00:00:03.000Z",
-        } } });
+        await route.fulfill({ status: 201, json: { reconciliation: newQueued } });
         return;
       }
       expect(route.request().postData()).toBe(submitted);
@@ -236,7 +237,7 @@ test("replays a lost reconciliation request after reload and shows its recorded 
     await route.fulfill({ json: {
       reconciliation: record,
       requirement: { code: "CONSISTENCY_FAULT", message: "Recovery Stop could not settle the archive." },
-      action: { available: record === null || record.status === "failed", expectedInputs: { archiveRecoveryId: recoveryId }, blockingReasons: [] },
+      action: { available: record === null || record.status === "failed" || record.status === "completed", expectedInputs: { archiveRecoveryId: recoveryId }, blockingReasons: [] },
     } });
   });
 
@@ -274,4 +275,9 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   await expect(reconciliation).toContainText("Queued");
   await expect(reconciliation).not.toContainText("Checkpoint fault remains");
   await expect(reconciliation).not.toContainText("Result of the original request");
+
+  record = { ...newQueued, status: "completed", phase: "completed", outcome: "rolled_back", evidence: original.evidence };
+  readUnavailable = false;
+  await expect(reconciliation).toContainText("Checkpoint rolled back");
+  await expect(reconcile).toBeEnabled();
 });

@@ -180,6 +180,21 @@ function ReconciliationResult({ record }: { record: Reconciliation }) {
   </>;
 }
 
+function reconciliationIsPending(record: Reconciliation | null | undefined) {
+  return record?.status === "queued" || record?.status === "running";
+}
+
+function latestReconciliation(observed: Reconciliation | null | undefined, receipt: Reconciliation | null) {
+  if (!observed || !receipt) return observed ?? receipt;
+  if (observed.attemptOrdinal !== receipt.attemptOrdinal) {
+    return observed.attemptOrdinal > receipt.attemptOrdinal ? observed : receipt;
+  }
+  // A terminal result cannot become pending again, even when timestamps tie.
+  if (!reconciliationIsPending(observed)) return observed;
+  if (!reconciliationIsPending(receipt)) return receipt;
+  return receipt.updatedAt > observed.updatedAt ? receipt : observed;
+}
+
 const operationLabel = {
   verification: "DVD Disc Verification",
   confirmation: "Operator Disc Confirmation",
@@ -263,12 +278,8 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const reconciliationReceipt = receipt && "reconciliation" in receipt ? receipt.reconciliation : null;
   const replayedReconciliation = observedReconciliation && reconciliationReceipt &&
     observedReconciliation.attemptOrdinal > reconciliationReceipt.attemptOrdinal ? reconciliationReceipt : null;
-  const receiptIsLatest = reconciliationReceipt && !replayedReconciliation && (!observedReconciliation ||
-    reconciliationReceipt.attemptOrdinal > observedReconciliation.attemptOrdinal ||
-    reconciliationReceipt.updatedAt >= observedReconciliation.updatedAt);
-  const lastReconciliation = receiptIsLatest ? reconciliationReceipt : observedReconciliation;
-  const reconciliationPending = lastReconciliation?.status === "queued" || lastReconciliation?.status === "running";
-  const reconcileInputs = !reconciliationPending && reconcileAction?.available && reconcileAction.expectedInputs;
+  const lastReconciliation = latestReconciliation(observedReconciliation, reconciliationReceipt);
+  const reconcileInputs = !reconciliationIsPending(lastReconciliation) && reconcileAction?.available && reconcileAction.expectedInputs;
 
   useLayoutEffect(() => {
     if (evidenceChange) setReviewChanged((recorded) => recorded ?? evidenceChange);
