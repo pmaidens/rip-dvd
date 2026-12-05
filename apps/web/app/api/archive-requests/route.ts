@@ -9,6 +9,7 @@ import type { DataAccess } from "@rip-dvd/data-access";
 import { getDataAccess } from "../../../lib/data-access";
 import {
   noStoreJsonResponse,
+  recoveryMutationResponse,
   runTrustedMutationRoute,
 } from "../../../lib/server/trusted-mutation-route";
 
@@ -56,14 +57,14 @@ export async function createArchiveRequestsRoute(
           ? (body as Record<string, unknown>).evidenceFormat
           : undefined;
       const evidenceFormat = evidenceFormatValue;
-      return noStoreJsonResponse(
-        createApplicationOperations(getAccess()).submitArchiveRequest({
+      const review = (body as Record<string, unknown>).review;
+      const submit = () => createApplicationOperations(getAccess()).submitArchiveRequest({
           mutationKey,
           detectedDiscId,
+          review,
           ...(evidenceFormat === undefined ? {} : { evidenceFormat }),
-        }),
-        201,
-      );
+        });
+      return review === undefined ? noStoreJsonResponse(submit(), 201) : recoveryMutationResponse(submit, 201);
     },
   );
 }

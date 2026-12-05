@@ -12,6 +12,7 @@ import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { ArchiveSourceEvidence } from "./archive-source-evidence";
 import { DetailHistoryPage, DisplayedReport, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
+import { DiscIntakeActions } from "./disc-intake-actions";
 import { RecoverySourceActions } from "./recovery-source-actions";
 import styles from "./disc-intake-details.module.css";
 
@@ -164,8 +165,9 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
 
   const dashboard = origin === "overview" || origin === "discs";
   const returnPath = origin === "overview" ? "/" : "/discs";
+  const intakeFocus = focus ?? `archive:${id}`;
   const returnHref = dashboard ? `${returnPath}${focus ? `?${new URLSearchParams({ focus })}` : ""}`
-    : candidateHref(driveId, focus ?? `archive:${id}`, previousCursor);
+    : candidateHref(driveId, intakeFocus, previousCursor);
   const returnLabel = origin === "overview" ? "Back to Overview" : "Back to Disc intake";
   return <main className={styles.details}>
     <header className={styles.header}>
@@ -182,6 +184,14 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
     {item && ("savedArchiveId" in item
       ? <RequestState item={item} lastKnown={lastKnown} archiveHref={(archiveId) => archiveDetailHref("original-disc-archives", archiveId, routeOptions)} />
       : <ArchiveState item={item} />)}
+
+    {kind === "archive-requests" && <DiscIntakeActions
+      actions={item && "savedArchiveId" in item ? item.intakeActions.filter((action) =>
+        action.operation !== "investigate_problem" || action.attemptId !== attemptId) : []}
+      scope={`request:${id}`} label={item?.label ?? null} driveId={driveId} lastKnown={lastKnown}
+      reportHref={({ attemptId }) => archiveDetailHref(kind, id, { ...routeOptions, attemptId })}
+      returnOptions={{ origin, focus: dashboard ? focus : intakeFocus, previousCursor }}
+      refresh={() => read.reload()} focusFallback={() => heading.current} />}
 
     {attemptId && <section className={styles.panel} aria-labelledby="archive-report-heading">
       <h2 id="archive-report-heading" ref={reportHeading} tabIndex={-1}>Attempt report</h2>

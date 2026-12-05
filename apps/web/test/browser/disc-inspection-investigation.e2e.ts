@@ -77,15 +77,8 @@ test("keeps an open report through retry, reload and navigation, and restores in
       await capture(page, "inspection-report-tablet");
     }
 
-    const retryStatus = await page.evaluate(async (inspectionId) => {
-      const response = await fetch(`/api/disc-inspections/${inspectionId}/retry`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mutationKey: `synthetic-browser-report-retry:${inspectionId}` }),
-      });
-      return response.status;
-    }, id);
-    expect(retryStatus).toBe(200);
+    await page.getByRole("button", { name: "Retry inspection", exact: true }).click();
+    await expect(page.getByText("Retry requested.", { exact: false })).toBeVisible();
     const later = access.discInspections.beginOrResume(input);
     expect(later.inspection.id).toBe(id);
     expect(later.inspection.attemptCount).toBe(2);
@@ -154,7 +147,8 @@ test("returns focus to the original carousel link after opening or closing a rep
     const reportHeading = page.getByRole("heading", { name: "Attempt report", exact: true });
 
     await view.click();
-    await page.getByRole("link", { name: "View report for attempt 1" }).click();
+    await expect(heading).toBeFocused();
+    await page.getByRole("link", { name: "Investigate problem", exact: true }).click();
     await expect(reportHeading).toBeFocused();
     await back.click();
     await expect(view).toBeFocused();
