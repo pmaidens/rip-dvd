@@ -3816,6 +3816,13 @@ h3 {
 .settings-section-navigation { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-block: 1rem 2rem; }
 .settings-section-navigation a { padding: 0.7rem 1rem; border: 1px solid #45635c; border-radius: 0.65rem; color: #f5d99f; }
 .settings-section-navigation a:focus-visible { outline: 3px solid #d2a14b; outline-offset: 3px; }
+.optical-drive-order { margin-block: 2rem; }
+.optical-drive-order-list { padding-inline-start: 1.75rem; }
+.optical-drive-order-list li { padding: 0.75rem 0.25rem; border-bottom: 1px solid #45635c; }
+.optical-drive-order-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem 1rem; overflow-wrap: anywhere; }
+.optical-drive-order-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.optical-drive-order button { min-block-size: 44px; scroll-margin-block: 12rem 1rem; }
+.optical-drive-order button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
 .notification-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-block: 1rem; }
 .notification-controls button:disabled { opacity: 0.5; cursor: not-allowed; }
 

@@ -2668,6 +2668,28 @@ export interface ArchivingSettings {
   automaticallyArchiveInsertedDvds: boolean;
 }
 
+export interface OpticalDriveOrder {
+  revision: number;
+  membershipToken: string;
+  driveIds: string[];
+}
+
+export interface SaveOpticalDriveOrderInput {
+  mutationKey: string;
+  expectedRevision: number;
+  membershipToken: string;
+  driveIds: string[];
+}
+
+export interface RegisteredOpticalDrive extends OpticalDrive {
+  registrationNumber: number;
+}
+
+export interface OpticalDriveOrderAccess {
+  read(): OpticalDriveOrder & { registrations: RegisteredOpticalDrive[] };
+  save(input: SaveOpticalDriveOrderInput): OpticalDriveOrder;
+}
+
 export interface ArchiveRequestWaitingStatus {
   code:
     | "dvd_recovery_evidence_admission_closed"
@@ -3068,6 +3090,7 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
+  readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
   readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list">;
   readonly dvdTitleDamageAssessments: Pick<
@@ -3248,6 +3271,7 @@ export interface DataAccess {
     read(): ArchivingSettings;
     set(input: ArchivingSettings & { mutationKey: string }): ArchivingSettings;
   };
+  readonly opticalDriveOrder: OpticalDriveOrderAccess;
   readonly archiveJobs: ArchiveJobAccess;
   readonly archiveRecoveryWork: ArchiveRecoveryWorkAccess;
   readonly encodeJobs: EncodeJobAccess;

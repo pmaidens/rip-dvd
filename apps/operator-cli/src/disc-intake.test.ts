@@ -17,13 +17,12 @@ it("reports every registered Optical Drive in registration order through the pub
     const laterPath = access.catalog.upsertOpticalDrive({
       devicePath: "/dev/synthetic-z", displayName: "Twin drive", isEnabled: true, isPresent: true,
     });
-    // Drive IDs break ties when multiple registrations share the same timestamp.
+    // Each registration commits separately and keeps its place in the order.
     const historical = Array.from({ length: 130 }, (_, index) => access.catalog.upsertOpticalDrive({
       devicePath: `/dev/synthetic-history-${index}`, displayName: "Twin drive",
       isEnabled: index === 0, isPresent: false,
     }));
-    const inRegistrationOrder = [laterPath, ...historical].sort((left, right) =>
-      left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id));
+    const inRegistrationOrder = [laterPath, ...historical];
     const response = await fixture.run(["disc-intake", "overview"]);
 
     expect(response).toMatchObject({

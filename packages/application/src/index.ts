@@ -1,6 +1,8 @@
 export { describeArchiveJobTiming, type ArchiveJobTiming } from "./archive-job-timing.js";
 export type { DiscIntakeDrive, DiscIntakeOverview } from "./disc-intake.js";
+export type { OpticalDriveOrderReview } from "./optical-drive-order.js";
 import { readDiscIntakeOverview } from "./disc-intake.js";
+import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
 import { inspectEncodeOutputRenditionAvailability, requestEncodeOutputRendition, inspectBrowserRendition } from "./encode-output-rendition.js";
 import { inspectEncodingReadiness, listEncodingReadinessArchives } from "./encoding-readiness.js";
@@ -359,6 +361,8 @@ export function createApplicationOperations(
     health: () => access.checkHealth(),
     readiness: () => access.readConsistentSnapshot(readDeploymentReadiness),
     readDiscIntakeOverview: () => access.readConsistentSnapshot(readDiscIntakeOverview),
+    readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),
+    setOpticalDriveOrder: (input: unknown) => setOpticalDriveOrder(access, input),
     readArchivingSettings: () => ({
       schemaVersion: 1,
       ...access.archivingSettings.read(),

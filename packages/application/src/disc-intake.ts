@@ -2,10 +2,10 @@ import type {
   ArchiveJob,
   ConsistentReadAccess,
   DiscInspection,
-  OpticalDrive,
 } from "@rip-dvd/data-access";
 import { DomainInvariantError } from "@rip-dvd/data-access";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
+import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
 
 function describeJob(job: ArchiveJob, observedAt: Date) {
   return {
@@ -91,33 +91,14 @@ function readInsertedDisc(access: ConsistentReadAccess, inspection: DiscInspecti
   };
 }
 
-function driveNames(drives: readonly OpticalDrive[]): string[] {
-  const labels = drives.map((drive) => drive.displayName?.trim() || "Optical Drive");
-  const counts = new Map<string, number>();
-  for (const label of labels) {
-    const key = label.toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  const usedNames = new Set(counts.keys());
-  return labels.map((label, index) => {
-    if (counts.get(label.toLowerCase()) === 1) return label;
-    const numbered = `${label} (drive ${index + 1})`;
-    let name = numbered;
-    let suffix = 2;
-    while (usedNames.has(name.toLowerCase())) name = `${numbered} (${suffix++})`;
-    usedNames.add(name.toLowerCase());
-    return name;
-  });
-}
-
 function readInsertion(
   access: ConsistentReadAccess,
-  drive: OpticalDrive,
+  drive: OpticalDriveOrderReview["drives"][number],
   inspection: DiscInspection | undefined,
   emptyObservedAt: Date | undefined,
   observedAt: Date,
 ) {
-  if (drive.isPresent && drive.isEnabled) {
+  if (drive.connection.state === "connected" && drive.configuration.enabled) {
     if (inspection) {
       const awaitingCapacity = (inspection.phase === "settling" || inspection.phase === "retry_wait") &&
         inspection.mediaCapacityBytes === null && inspection.settlingBaselineCapacityBytes === null;
@@ -135,9 +116,7 @@ function readInsertion(
 
 export function readDiscIntakeOverview(access: ConsistentReadAccess) {
   const observedAt = new Date();
-  const drives = access.catalog.listOpticalDrives().sort((left, right) =>
-    left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id));
-  const names = driveNames(drives);
+  const { revision, drives } = readOpticalDriveOrder(access);
   const inspections = new Map(access.discInspections.list({ currentOnly: true })
     .map((inspection) => [inspection.opticalDriveId, inspection]));
   const emptyObservations = access.catalog.listOpticalDriveEmptyObservations();
@@ -145,15 +124,9 @@ export function readDiscIntakeOverview(access: ConsistentReadAccess) {
   return {
     schemaVersion: 1 as const,
     observedAt: observedAt.toISOString(),
-    drives: drives.map((drive, index) => ({
-      id: drive.id,
-      name: names[index]!,
-      hardwareName: [drive.vendor, drive.product].filter(Boolean).join(" ") || null,
-      configuration: { enabled: drive.isEnabled },
-      connection: {
-        state: drive.isPresent ? "connected" as const : "disconnected" as const,
-        lastSeenAt: drive.lastSeenAt.toISOString(),
-      },
+    driveOrderRevision: revision,
+    drives: drives.map((drive) => ({
+      ...drive,
       insertion: readInsertion(access, drive, inspections.get(drive.id), emptyObservations.get(drive.id), observedAt),
     })),
   };

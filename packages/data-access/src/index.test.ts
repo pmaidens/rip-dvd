@@ -1379,12 +1379,13 @@ describe("data-access facade", () => {
         "validation_failed_encode_outputs",
         "filesystem_verification_runs",
         "mutation_invocations",
+        "optical_drive_order",
         "rearchive_mapping_proposal_items",
         "rearchive_mapping_proposals",
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(58);
+    expect(identifierTables).toHaveLength(59);
     expect(
       identifierTables.every(({ name, sql }) =>
         name === "dvd_recovery_storage_preflights"
@@ -1411,7 +1412,9 @@ describe("data-access facade", () => {
                             ? sql.includes("`target_archive_id` text PRIMARY KEY")
                             : name === "mutation_invocations"
                               ? sql.includes("mutation_invocations_key_not_null")
-                              : sql.includes(`${name}_id_not_null`),
+                              : name === "optical_drive_order"
+                                ? sql.includes("`id` integer PRIMARY KEY") && sql.includes("optical_drive_order_singleton")
+                                : sql.includes(`${name}_id_not_null`),
       ),
     ).toBe(true);
     const insertRendition = sqlite.prepare("INSERT INTO browser_renditions (id, source_identity, status, record, created_at) VALUES (?, ?, ?, ?, ?)");
@@ -10003,10 +10006,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 22",
+          "select name from __drizzle_migrations order by id desc limit 23",
         )
         .all(),
       ).toEqual([
+        { name: "20261205055113_optical-drive-order" },
         { name: "20261205044845_optical-drive-empty-observation" },
         { name: "20261127002011_automatic-dvd-archiving" },
         { name: "20261029052209_worthless_gwen_stacy" },

@@ -137,7 +137,16 @@ export function DiscIntakeCandidate() {
     };
     readLocation();
     window.addEventListener("popstate", readLocation);
-    watcher.current = watchDiscIntake({ onOverview: setOverview, onStatus: setObservationStatus });
+    watcher.current = watchDiscIntake({
+      onOverview: (snapshot) => {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && driveStrip.current?.contains(focused)) {
+          focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
+        }
+        setOverview(snapshot);
+      },
+      onStatus: setObservationStatus,
+    });
     return () => {
       watcher.current?.dispose();
       window.removeEventListener("popstate", readLocation);
@@ -150,6 +159,7 @@ export function DiscIntakeCandidate() {
     : drives.find((drive) => drive.id === selection?.remembered) ??
       drives.find((drive) => drive.configuration.enabled) ?? drives[0];
   const selectedId = selected?.id;
+  const selectedIndex = selected ? drives.indexOf(selected) : -1;
   const lastKnown = overview !== null && observationStatus !== "current";
   const multiple = drives.length > 1;
 
@@ -170,9 +180,22 @@ export function DiscIntakeCandidate() {
   }, [selection, selectedId]);
 
   useEffect(() => {
+    if (!overview || !selection || !focusToRestore.current) return;
+    const key = focusToRestore.current;
+    focusToRestore.current = null;
+    const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
+      .find((element) => element.dataset.intakeFocus === key);
+    if (!document.activeElement || document.activeElement === document.body) control?.focus({ preventScroll: true });
+  }, [overview, selection]);
+
+  const driveOrderRevision = overview?.driveOrderRevision;
+  useEffect(() => {
     const strip = driveStrip.current;
-    const chip = selectedId && document.getElementById(`intake-drive-${selectedId}`);
-    if (!strip || !chip) return;
+    if (!strip) return;
+    const focused = document.activeElement;
+    const chip = focused instanceof HTMLButtonElement && strip.contains(focused)
+      ? focused : selectedId ? document.getElementById(`intake-drive-${selectedId}`) : null;
+    if (!chip) return;
     const railBounds = strip.getBoundingClientRect();
     const chipBounds = chip.getBoundingClientRect();
     const padding = 5;
@@ -181,16 +204,7 @@ export function DiscIntakeCandidate() {
     } else if (chipBounds.right > railBounds.right - padding) {
       strip.scrollLeft += chipBounds.right - railBounds.right + padding;
     }
-  }, [selectedId]);
-
-  useEffect(() => {
-    if (!overview || !selection || !focusToRestore.current) return;
-    const key = focusToRestore.current;
-    focusToRestore.current = null;
-    const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
-      .find((element) => element.dataset.intakeFocus === key);
-    if (!document.activeElement || document.activeElement === document.body) control?.focus({ preventScroll: true });
-  }, [overview, selection]);
+  }, [selectedId, selectedIndex, driveOrderRevision]);
 
   function adjacent(id: string, shift: number) {
     const index = drives.findIndex((drive) => drive.id === id);

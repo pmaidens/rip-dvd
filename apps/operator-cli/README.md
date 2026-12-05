@@ -910,7 +910,8 @@ it does not report later worker completion or perform an unlink in the CLI.
 
 `rip-dvd disc-intake overview` reads a versioned snapshot of all registered
 Optical Drives, including disabled and disconnected drives. `observedAt` is
-the time of the snapshot. Drives are ordered by registration time and ID.
+the time of the snapshot. `driveOrderRevision` identifies the shared saved
+order. The initial order is by registration time and ID.
 Each drive reports configuration, connection and insertion separately. An
 `inserted` observation includes the current Disc Inspection and available
 durable work IDs. `archiveJob` is the attempt bound to that insertion.
@@ -922,6 +923,21 @@ observation for that drive.
 
 The same snapshot powers the monitoring candidate at `/discs/candidate`.
 Open `/discs` for operator actions.
+
+## Optical Drive order
+
+Use Settings → Optical Drive order or `rip-dvd optical-drive-order get` to
+review the complete order. To save, pass the reviewed `revision` as
+`expectedRevision`, the `membershipToken`, and a reordered copy of `driveIds`
+to `rip-dvd optical-drive-order set --key <key> --file <reviewed-order.json>`.
+Use `--json` or `--stdin` for the same JSON object. Include each reviewed drive
+exactly once, including disabled and disconnected drives. Registrations added
+since the review are appended automatically.
+
+If the revision changed or a reviewed drive disappeared, the conflict includes
+the current revision, membership token and drive IDs under `error.current`.
+If the save response was lost, retry the same input and key. A replay returns
+the original result, so use `get` to check the current order.
 
 ## Automatic DVD archiving
 
