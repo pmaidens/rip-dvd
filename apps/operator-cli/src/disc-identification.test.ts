@@ -1,0 +1,99 @@
+import { join } from "node:path";
+import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
+import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
+import { expect, it } from "vitest";
+
+import { inspectSyntheticDvd } from "./disc-record.test-support.js";
+import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
+
+it("keeps explicit decisions and keyed results on the original record through replacement and restart", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const driveName = "identification";
+    const original = inspectSyntheticDvd(access, { driveName, volumeLabel: "Synthetic harbour disc" });
+    const id = original.inspection.discRecordId!;
+    const show = (record = id) => fixture.run(["disc-identification", "show", record]);
+    const write = (action: string, key: string, input: object, record = id) =>
+      fixture.run(["disc-identification", action, record, "--key", key, "--json", JSON.stringify(input)]);
+    expect(await show()).toMatchObject({ exitCode: 0, result: {
+      discRecordId: id, observedLabel: "Synthetic harbour disc", identity: null,
+      decisionRevision: 0, subjectRevision: 0, provenance: null,
+    } });
+
+    access.discInspections.clearCurrent({ opticalDriveId: original.drive.id });
+    const replacement = inspectSyntheticDvd(access, {
+      driveName, volumeLabel: "Synthetic replacement disc", durationSeconds: 1180,
+    });
+    const manual = { expectedDecisionRevision: 0, kind: "tv_show", title: "Lantern Harbour", seasonNumber: 0 };
+    const saved = await write("save", "synthetic-identify", { ...manual, title: " Lantern Harbour " });
+    expect(saved).toMatchObject({ exitCode: 0, result: {
+      discRecordId: id, identity: { kind: "tv_show", title: "Lantern Harbour", seasonNumber: 0 },
+      decisionRevision: 1, subjectRevision: 1, provenance: { kind: "operator", decidedAt: expect.any(String) },
+    } });
+    expect(await write("save", "synthetic-stale", manual)).toMatchObject({ exitCode: 2, result: {
+      error: { code: "DISC_IDENTIFICATION_REVISION_CHANGED", message: expect.stringMatching(/reopen/i) },
+    } });
+
+    const cleared = { expectedDecisionRevision: 1 };
+    expect(await write("mark-unidentified", "synthetic-clear", cleared)).toMatchObject({ exitCode: 0, result: {
+      discRecordId: id, identity: null, decisionRevision: 2, subjectRevision: 2, provenance: { kind: "operator" },
+    } });
+    // The public runner opens a new SQLite connection for each replay.
+    expect(await write("save", "synthetic-identify", manual)).toEqual(saved);
+    expect(await write("save", "synthetic-identify", { ...manual, seasonNumber: 1 })).toMatchObject({
+      exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } },
+    });
+    expect(await write("mark-unidentified", "synthetic-identify", { expectedDecisionRevision: 0 })).toMatchObject({
+      exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } },
+    });
+    expect(await show()).toMatchObject({ exitCode: 0, result: {
+      discRecordId: id, identity: null, decisionRevision: 2, provenance: { kind: "operator" },
+    } });
+    expect(await show(replacement.inspection.discRecordId!)).toMatchObject({ exitCode: 0, result: {
+      observedLabel: "Synthetic replacement disc", identity: null, decisionRevision: 0, provenance: null,
+    } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("reads Archiving and its saved outcome for the reviewed original inspection", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const original = inspectSyntheticDvd(access, { driveName: "identification-archiving" });
+    const id = original.inspection.discRecordId!;
+    const read = (inspectionId: string) =>
+      fixture.run(["disc-identification", "show", id, "--inspection", inspectionId]);
+    const request = await fixture.run([
+      "submit-archive-request", "--key", "synthetic-identification-archive", "--detected-disc-id", original.disc.id,
+    ]);
+    expect(request.exitCode).toBe(0);
+    const claim = access.archiveJobs.startForInspection(original.inspection.id, "synthetic-identification-worker")!;
+    expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: {
+      archive: { state: "archiving", percent: null },
+    } });
+    access.archiveJobs.updateProgress(claim, {
+      phase: "copying", progressPercent: 100, copyExtent: { processedBytes: 4096, requestedBytes: 4096 },
+    });
+    expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: {
+      archive: { state: "archiving", percent: 99 },
+    } });
+    access.archiveJobs.publish(claim, {
+      archivePath: join(fixture.originalsLibraryPath, "synthetic-identification.iso"), sizeBytes: 4096,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+    });
+    access.discInspections.clearCurrent({ opticalDriveId: original.drive.id });
+    const replacement = inspectSyntheticDvd(access, { driveName: "identification-archiving", durationSeconds: 1170 });
+    expect(await read(original.inspection.id)).toMatchObject({ exitCode: 0, result: {
+      archive: { state: "saved" },
+    } });
+    expect(await read(replacement.inspection.id)).toMatchObject({ exitCode: 2, result: { error: { code: "NOT_FOUND" } } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});

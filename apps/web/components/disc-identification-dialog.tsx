@@ -1,0 +1,268 @@
+"use client";
+
+import type { DiscIdentificationReview } from "@rip-dvd/application";
+import type { DiscIdentificationDecision } from "@rip-dvd/data-access";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+
+import { createMutationKey } from "../lib/mutation-key";
+import styles from "./disc-identification-dialog.module.css";
+
+export const discIdentificationHistoryKey = "discIdentificationRecord";
+
+export type DiscIdentificationTarget = {
+  discRecordId: string;
+  inspectionId: string;
+  driveId: string;
+  historyId: string;
+  label: string | null;
+};
+
+type Draft = { kind: "movie" | "tv_show"; title: string; season: string };
+type Archive = DiscIdentificationReview["archive"];
+
+function draftFor(identity: DiscIdentificationReview["identity"]): Draft {
+  return { kind: identity?.kind ?? "movie", title: identity?.title ?? "", season: String(identity?.seasonNumber ?? "") };
+}
+
+function ArchiveStatus({ archive, lastKnown }: { archive: Archive; lastKnown: boolean }) {
+  const label = archive?.state === "saved" ? "Archive saved" : archive?.state === "failed" ? "Archive failed" :
+    archive?.state === "cancelled" ? "Archiving cancelled" : archive?.state === "archiving" ?
+      archive.percent === null ? "Archiving · progress unavailable" : `Archiving · ${archive.percent}%` : "";
+  return <>
+    <p className={styles.archiveStatus} role="status">{label && (lastKnown ? "Last known. " + label : label)}</p>
+    {archive?.state === "archiving" &&
+      <progress className={styles.progress} aria-label={lastKnown ? "Last known Archiving progress" : "Archiving progress"}
+        max={100} value={archive.percent ?? undefined} />}
+  </>;
+}
+
+export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
+  target: DiscIdentificationTarget;
+  driveMessage: string;
+  onDismiss(saved: DiscIdentificationDecision | null): void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const finishing = useRef(false);
+  const receipt = useRef<DiscIdentificationDecision | null>(null);
+  const pending = useRef<{ input: string; key: string } | null>(null);
+  const inFlight = useRef(false);
+  const [review, setReview] = useState<DiscIdentificationReview | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [archive, setArchive] = useState<Archive>(null);
+  const [lastKnown, setLastKnown] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [saveState, setSaveState] = useState<"ready" | "saving" | "retry" | "conflict">("ready");
+  const [saveError, setSaveError] = useState("");
+  const url = `/api/disc-identification/${encodeURIComponent(target.discRecordId)}`;
+  const initial = draftFor(review?.identity ?? null);
+  const fields = draft ?? initial;
+  const dirty = fields.kind !== initial.kind || fields.title !== initial.title || fields.season !== initial.season;
+  const saving = saveState === "saving";
+  const canSave = review !== null && !saving && saveState !== "conflict";
+
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    closeButton.current?.focus();
+    return () => element.close();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (confirming) keepEditing.current?.focus();
+  }, [confirming]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let nextRead: ReturnType<typeof setTimeout>;
+    const readUrl = `${url}?inspection=${encodeURIComponent(target.inspectionId)}`;
+    async function read() {
+      try {
+        const response = await fetch(readUrl, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]) });
+        if (!response.ok) throw new Error("Disc Identification unavailable");
+        const current: DiscIdentificationReview = await response.json();
+        if (controller.signal.aborted) return;
+        setReview((previous) => previous ?? current);
+        setArchive(current.archive);
+        setLastKnown(false);
+        setReadFailed(false);
+      } catch {
+        if (controller.signal.aborted) return;
+        setReadFailed(true);
+        setLastKnown(true);
+      }
+      nextRead = setTimeout(() => void read(), 1_000);
+    }
+    void read();
+    return () => {
+      controller.abort();
+      clearTimeout(nextRead);
+    };
+  }, [url, target.inspectionId]);
+
+  function confirmDismissal() {
+    if (confirming) return;
+    const focused = document.activeElement;
+    returnTo.current = focused instanceof HTMLElement && dialog.current?.contains(focused) ? focused : null;
+    setConfirming(true);
+  }
+
+  useLayoutEffect(() => {
+    function back(event: PopStateEvent) {
+      if (event.state?.[discIdentificationHistoryKey] === target.historyId) return;
+      if (!finishing.current && (dirty || inFlight.current)) {
+        window.history.pushState({ ...window.history.state, [discIdentificationHistoryKey]: target.historyId }, "");
+        if (!inFlight.current) confirmDismissal();
+        return;
+      }
+      dialog.current?.close();
+      onDismiss(receipt.current);
+    }
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  });
+
+  function close() {
+    if (inFlight.current || finishing.current) return;
+    if (dirty) confirmDismissal();
+    else finish();
+  }
+
+  function finish(saved: DiscIdentificationDecision | null = null) {
+    if (finishing.current) return;
+    finishing.current = true;
+    receipt.current = saved;
+    window.history.back();
+  }
+
+  function continueEditing() {
+    setConfirming(false);
+    // Wait until the form is visible again before restoring focus.
+    requestAnimationFrame(() => (returnTo.current?.isConnected ? returnTo.current : closeButton.current)?.focus());
+  }
+
+  function trapTab(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.key !== "Tab") return;
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      "button:enabled, input:enabled, select:enabled",
+    )).filter((control) => control.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  }
+
+  async function save(action: "save" | "mark-unidentified") {
+    if (!review || !canSave || inFlight.current || finishing.current) return;
+    const title = fields.title.trim();
+    const seasonNumber = fields.kind === "tv_show" && fields.season !== "" ? Number(fields.season) : null;
+    if (action === "save" && (!title || (seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)))) {
+      setSaveError(!title ? "Enter a title." : "Enter a non-negative whole Season number, or leave it blank.");
+      return;
+    }
+    const input = {
+      action,
+      expectedDecisionRevision: review.decisionRevision,
+      ...(action === "save" ? { kind: fields.kind, title, seasonNumber } : {}),
+    };
+    const serialized = JSON.stringify(input);
+    const key = pending.current?.input === serialized ? pending.current.key : createMutationKey();
+    pending.current = { input: serialized, key };
+    inFlight.current = true;
+    setSaveState("saving");
+    setSaveError("");
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...input, mutationKey: key }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (response.status >= 500) throw new Error("Save unavailable");
+      if (!response.ok) {
+        const failure = await response.json();
+        setSaveState(response.status === 409 ? "conflict" : "ready");
+        setSaveError(failure?.error?.message ?? "Disc Identification could not be saved.");
+        return;
+      }
+      const saved: DiscIdentificationDecision = await response.json();
+      finish(saved);
+    } catch {
+      setSaveState("retry");
+      setSaveError("The save could not be confirmed. Submit the same decision to check the original save.");
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  return <dialog ref={dialog} className={styles.dialog} aria-labelledby="disc-identification-heading"
+    onCancel={(event) => {
+      event.preventDefault();
+      if (confirming) continueEditing();
+      else close();
+    }} onKeyDown={trapTab}>
+    <header className={styles.header}>
+      <h2 id="disc-identification-heading">Disc Identification</h2>
+      {!confirming && <button ref={closeButton} type="button" onClick={close} aria-disabled={saving}>Close</button>}
+    </header>
+    {confirming && <>
+      <p role="status">Discard unsaved identification changes?</p>
+      <div className={styles.actions}>
+        <button ref={keepEditing} type="button" onClick={continueEditing}>Keep editing</button>
+        <button type="button" onClick={() => finish()}>Discard changes</button>
+      </div>
+    </>}
+    <div hidden={confirming}>
+      <ArchiveStatus archive={archive} lastKnown={lastKnown} />
+      <dl className={styles.facts}>
+        <div><dt>Observed label</dt><dd>{(review ? review.observedLabel : target.label) ?? "Unavailable"}</dd></div>
+        {review && <>
+          <div><dt>Saved identity</dt><dd>
+            {review.identity ? <>
+              {review.identity.title} · {review.identity.kind === "movie" ? "Movie" : "TV Show"}
+              {review.identity.seasonNumber !== null && ` · Season ${review.identity.seasonNumber}`}
+            </> : review.provenance ? "Marked unidentified" : "No identification saved"}
+          </dd></div>
+          {review.provenance && <div><dt>Provenance</dt><dd>Operator decision</dd></div>}
+        </>}
+      </dl>
+      <p role="status" className={styles.driveMessage}>{driveMessage}</p>
+      {!review && <p role="status">{readFailed ? "Disc Identification is unavailable. Retrying…" : "Loading identification…"}</p>}
+      {review && <form onSubmit={(event) => { event.preventDefault(); void save("save"); }}>
+        <fieldset disabled={saving} className={styles.fields}>
+          <legend>Manual identification</legend>
+          <label>Type
+            <select value={fields.kind} onChange={(event) => setDraft({
+              ...fields, kind: event.target.value === "tv_show" ? "tv_show" : "movie",
+            })}>
+              <option value="movie">Movie</option>
+              <option value="tv_show">TV Show</option>
+            </select>
+          </label>
+          <label>Title
+            <input type="text" required value={fields.title}
+              onChange={(event) => setDraft({ ...fields, title: event.target.value })} />
+          </label>
+          {fields.kind === "tv_show" && <label><span className={styles.fieldLabel}>Season <small>(optional)</small></span>
+            <input type="number" min="0" step="1" value={fields.season}
+              onChange={(event) => setDraft({ ...fields, season: event.target.value })} />
+          </label>}
+        </fieldset>
+        {saveError && <p role="alert" className={styles.error}>{saveError}</p>}
+        <p className={styles.saveStatus} role="status">{saving ? "Saving identification…" : ""}</p>
+        <div className={styles.actions}>
+          <button type="button" aria-disabled={!canSave} onClick={() => void save("mark-unidentified")}>Mark unidentified</button>
+          <button type="submit" className={styles.save} aria-disabled={!canSave}>Save</button>
+        </div>
+      </form>}
+    </div>
+  </dialog>;
+}

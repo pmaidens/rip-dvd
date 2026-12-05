@@ -279,6 +279,7 @@ import {
   DvdRecoveryStorageUnavailableError,
   InvalidStatusTransitionError,
   MutationKeyConflictError,
+  DiscIdentificationRevisionChangedError,
   OpticalDriveOrderSaveError,
   RecordNotFoundError,
   StaleCatalogRevisionError,
@@ -356,6 +357,7 @@ import type {
   DiscInspectionAttemptId,
   DiscInspection,
   DiscInspectionId,
+  DiscIdentificationDecision,
   DiscRecordId,
   DiscInspectionReasonCode,
   DiscSelection,
@@ -6298,6 +6300,22 @@ export function createDataAccessInternal(
     return outcome;
   }
 
+  function findDiscIdentification(
+    id: DiscRecordId,
+    reader: Pick<typeof database, "select"> = database,
+  ): DiscIdentificationDecision | null {
+    const record = reader.select({
+      discRecordId: discRecords.id,
+      identity: discRecords.identificationIdentity,
+      subjectRevision: discRecords.identificationSubjectRevision,
+      decisionRevision: discRecords.identificationDecisionRevision,
+      decidedAt: discRecords.identificationDecidedAt,
+    }).from(discRecords).where(eq(discRecords.id, id)).get();
+    if (!record) return null;
+    const { decidedAt, ...decision } = record;
+    return { ...decision, provenance: decidedAt ? { kind: "operator", decidedAt: decidedAt.toISOString() } : null };
+  }
+
   function readArchivingSettings(
     reader: Pick<typeof database, "select"> = database,
   ) {
@@ -12173,6 +12191,56 @@ export function createDataAccessInternal(
       }
     },
     notifications: createNotificationAccess(database, now),
+    discIdentification: {
+      find: findDiscIdentification,
+      findObservation(id, inspectionId) {
+        return database.select({
+          inspectionId: discInspections.id,
+          volumeLabel: discInspections.volumeLabel,
+          detectedVolumeLabel: detectedDiscs.volumeLabel,
+        }).from(discInspections)
+          .leftJoin(detectedDiscs, eq(discInspections.detectedDiscId, detectedDiscs.id))
+          .where(and(
+            eq(discInspections.discRecordId, id),
+            inspectionId === undefined ? undefined : eq(discInspections.id, inspectionId),
+          ))
+          .orderBy(desc(discInspections.createdAt), desc(discInspections.id))
+          .limit(1).get() ?? null;
+      },
+      save({ discRecordId, mutationKey, expectedDecisionRevision, identity }) {
+        const operation = "disc_identification.save";
+        const semanticInput = JSON.stringify({ discRecordId, expectedDecisionRevision, identity });
+        return database.transaction((transaction) => {
+          const previous = readMutationInvocation<DiscIdentificationDecision>(
+            transaction, mutationKey, operation, semanticInput, (stored) => JSON.parse(stored) as DiscIdentificationDecision,
+          );
+          if (previous !== undefined) return previous;
+
+          const current = findDiscIdentification(discRecordId, transaction);
+          if (!current) throw new RecordNotFoundError("Disc Record", discRecordId);
+          if (current.decisionRevision !== expectedDecisionRevision) {
+            throw new DiscIdentificationRevisionChangedError();
+          }
+
+          const subjectChanged = current.identity?.kind !== identity?.kind ||
+            current.identity?.title !== identity?.title || current.identity?.seasonNumber !== identity?.seasonNumber;
+          const subjectRevision = current.subjectRevision + Number(subjectChanged);
+          const decisionRevision = current.decisionRevision + 1;
+          const decidedAt = now();
+          transaction.update(discRecords).set({
+            identificationIdentity: identity,
+            identificationSubjectRevision: subjectRevision,
+            identificationDecisionRevision: decisionRevision,
+            identificationDecidedAt: decidedAt,
+          }).where(eq(discRecords.id, discRecordId)).run();
+
+          return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, {
+            discRecordId, identity, subjectRevision, decisionRevision,
+            provenance: { kind: "operator" as const, decidedAt: decidedAt.toISOString() },
+          }, decidedAt);
+        }, { behavior: "immediate" });
+      },
+    },
     opticalDriveOrder: {
       read: () => database.transaction(readOpticalDriveOrder),
       save({ mutationKey, expectedRevision, membershipToken, driveIds }) {
@@ -15606,6 +15674,10 @@ export function createDataAccessInternal(
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
+        discIdentification: {
+          find: findDiscIdentification,
+          findObservation: access.discIdentification.findObservation,
+        },
         browserRenditions: { active: () => access.browserRenditions.active() },
         damagePreviews: { find: (id) => access.damagePreviews.find(id), list: (id) => access.damagePreviews.list(id) },
         dvdTitleDamageAssessments: {

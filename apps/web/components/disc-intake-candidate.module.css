@@ -216,3 +216,12 @@
   color: #f4d184;
   text-underline-offset: .22em;
 }
+
+.discIdentity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem .85rem;
+}
+.identificationStatus { color: #a7e1bd; }

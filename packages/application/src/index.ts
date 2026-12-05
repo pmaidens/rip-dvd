@@ -26,6 +26,8 @@ export {
 export { describeArchiveJobTiming, type ArchiveJobTiming } from "./archive-job-timing.js";
 export type { DiscIntakeDrive, DiscIntakeOverview } from "./disc-intake.js";
 export type { OpticalDriveOrderReview } from "./optical-drive-order.js";
+export { InvalidDiscIdentificationInputError, type DiscIdentificationReview } from "./disc-identification.js";
+import { readDiscIdentification, saveDiscIdentification } from "./disc-identification.js";
 import { readDiscIntakeOverview } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
@@ -386,6 +388,10 @@ export function createApplicationOperations(
     health: () => access.checkHealth(),
     readiness: () => access.readConsistentSnapshot(readDeploymentReadiness),
     readDiscIntakeOverview: (signal?: AbortSignal) => readDiscIntakeOverview(access, dependencies.archiveImageOwnership, signal),
+    readDiscIdentification: (id: string | undefined, inspection?: string) =>
+      access.readConsistentSnapshot((snapshot) => readDiscIdentification(snapshot, id, inspection)),
+    saveDiscIdentification: (id: string | undefined, action: "save" | "mark-unidentified", input: unknown) =>
+      saveDiscIdentification(access, id, action, input),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),
     setOpticalDriveOrder: (input: unknown) => setOpticalDriveOrder(access, input),
     readArchivingSettings: () => ({

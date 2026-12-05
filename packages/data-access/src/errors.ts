@@ -29,6 +29,13 @@ export class MutationKeyConflictError extends DomainInvariantError {
   }
 }
 
+export class DiscIdentificationRevisionChangedError extends DomainInvariantError {
+  constructor() {
+    super("A newer identification decision was saved. Close and reopen Disc Identification to review it.");
+    this.name = "DiscIdentificationRevisionChangedError";
+  }
+}
+
 export class OpticalDriveOrderSaveError extends DomainInvariantError {
   constructor(
     readonly code: "INVALID_ARGUMENTS" | "DRIVE_ORDER_REVISION_CHANGED" | "DRIVE_ORDER_MEMBERSHIP_CHANGED",

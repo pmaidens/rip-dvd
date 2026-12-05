@@ -6,6 +6,7 @@ import {
   CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
   DiscIntakeEvidenceError,
+  InvalidDiscIdentificationInputError,
   readDiscIntakeHistory,
   supportsOperationSummary,
   readDiscIntakeReport,
@@ -54,6 +55,7 @@ import {
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
 import {
+  DiscIdentificationRevisionChangedError,
   DomainInvariantError,
   EncodeWorkConflictError,
   DvdRecoveryStorageUnavailableError,
@@ -185,6 +187,18 @@ const commandDefinitions = [
       options: ["--collection", "--title (required for chapters, audio and subtitles)", "--limit (default 20)", "--cursor"],
     },
     example: "rip-dvd disc-intake overview",
+  },
+  {
+    name: "disc-identification",
+    description: "Read or save the identification of a durable Disc Record.",
+    usage: "rip-dvd disc-identification show <disc-record-id> [--inspection <disc-inspection-id>] | save|mark-unidentified <disc-record-id> --key <key> (--json <object>|--stdin|--file <path>)",
+    inputs: {
+      arguments: ["show|save|mark-unidentified", "disc-record-id"],
+      options: ["--inspection (show)", "--key", "--json", "--stdin", "--file"],
+      saveBody: { expectedDecisionRevision: "non-negative integer", kind: "movie|tv_show", title: "required", seasonNumber: "optional non-negative integer for TV" },
+      markUnidentifiedBody: ["expectedDecisionRevision"],
+    },
+    example: `rip-dvd disc-identification save synthetic-record --key synthetic-decision --json '{"expectedDecisionRevision":0,"kind":"movie","title":"The Tern Signal"}'`,
   },
   {
     name: "optical-drive-order",
@@ -1773,6 +1787,41 @@ function runArchivingSettings(args: readonly string[], io: CommandIO) {
   }
 }
 
+function runDiscIdentification(args: readonly string[], io: CommandIO) {
+  const [action, id, ...flags] = args;
+  const invalidOptions = "Invalid Disc Identification options.";
+  try {
+    if (action === "show") {
+      const options = parseNamedOptions(flags, ["--inspection"], invalidOptions);
+      return withAccess(io.openAccess, (access) =>
+        createApplicationOperations(access).readDiscIdentification(id, options.get("--inspection")));
+    }
+    if (action !== "save" && action !== "mark-unidentified") {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-identification show, save or mark-unidentified.", 2);
+    }
+    const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], invalidOptions);
+    const mutationKey = mutationKeyFromOptions(options);
+    const decision = readStructuredObject(options, io) as Record<string, unknown> | undefined;
+    if (!decision || "mutationKey" in decision) {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Provide the decision as JSON and supply the mutation key through --key.", 2);
+    }
+    return withAccess(io.openAccess, (access) =>
+      createApplicationOperations(access).saveDiscIdentification(id, action, { ...decision, mutationKey }));
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof InvalidDiscIdentificationInputError || error instanceof StructuredInputError) {
+      throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    }
+    if (error instanceof InvalidMutationKeyError) throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);
+    if (error instanceof RecordNotFoundError) throw new CommandFailure("NOT_FOUND", error.message, 2);
+    if (error instanceof DiscIdentificationRevisionChangedError) {
+      throw new CommandFailure("DISC_IDENTIFICATION_REVISION_CHANGED", error.message, 2);
+    }
+    if (error instanceof MutationKeyConflictError) throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
+    throw new CommandFailure("DISC_IDENTIFICATION_UNAVAILABLE", "Disc Identification is unavailable.", 1);
+  }
+}
+
 function runOpticalDriveOrder(args: readonly string[], io: CommandIO) {
   const [action, ...flags] = args;
   try {
@@ -2407,6 +2456,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "archiving-settings") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : runArchivingSettings(rest, io));
+      return 0;
+    }
+    if (name === "disc-identification") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : runDiscIdentification(rest, io));
       return 0;
     }
     if (name === "optical-drive-order") {

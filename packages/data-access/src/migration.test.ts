@@ -22,6 +22,7 @@ import {
   type ArchiveJobId,
   type ArchiveRequestId,
   type DetectedDiscId,
+  type DiscRecordId,
   type EncodeJobId,
   type OriginalDiscArchiveId,
 } from "./index.js";
@@ -197,6 +198,30 @@ it("preserves historical DVD observations and archives when adding Disc Record l
     expect(upgraded.catalog.listOriginalDiscArchives({ detectedDiscId })).toMatchObject([{
       id: `${key}-archive`, detectedDiscId, fingerprint: rawFingerprint,
     }]);
+  } finally {
+    upgraded.close();
+  }
+});
+
+it("makes existing Disc Records editable with no prior decision on upgrade", () => {
+  const databasePath = createDatabasePath("rip-dvd-pre-disc-identification-");
+  createDataAccess({ databasePath,
+    migrationsFolder: createMigrationsThrough("20261205160916_disc-records"),
+  }).close();
+  const discRecordId = "synthetic-existing-disc-record" as DiscRecordId;
+  const sqlite = new DatabaseSync(databasePath);
+  try {
+    sqlite.prepare("INSERT INTO disc_records (id, dvd_metadata_fingerprint, created_at) VALUES (?, ?, ?)")
+      .run(discRecordId, `dvdmeta-sha256:${"e".repeat(64)}`, 1);
+  } finally {
+    sqlite.close();
+  }
+
+  const upgraded = createDataAccess({ databasePath });
+  try {
+    expect(upgraded.discIdentification.find(discRecordId)).toEqual({
+      discRecordId, identity: null, decisionRevision: 0, subjectRevision: 0, provenance: null,
+    });
   } finally {
     upgraded.close();
   }

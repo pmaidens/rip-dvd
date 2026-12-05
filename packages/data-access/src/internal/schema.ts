@@ -1,6 +1,6 @@
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
-import type { ArchiveCopyExtent, EncodeSourceDecision } from "../types.js";
+import type { ArchiveCopyExtent, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
@@ -227,6 +227,10 @@ export const opticalDriveOrder = sqliteTable(
 export const discRecords = sqliteTable("disc_records", {
   id: text("id").$type<DiscRecordId>().notNull().primaryKey(),
   dvdMetadataFingerprint: text("dvd_metadata_fingerprint").notNull().unique(),
+  identificationIdentity: text("identification_identity", { mode: "json" }).$type<DiscIdentificationIdentity>(),
+  identificationSubjectRevision: integer("identification_subject_revision").notNull().default(0),
+  identificationDecisionRevision: integer("identification_decision_revision").notNull().default(0),
+  identificationDecidedAt: integer("identification_decided_at", { mode: "timestamp_ms" }),
   createdAt: createdAt(),
 }, (table) => [check("disc_records_id_not_null", sql`${table.id} is not null`)]);
 
@@ -356,6 +360,7 @@ export const discInspections = sqliteTable(
       table.detectedDiscId, table.updatedAt, table.id,
     ),
     index("disc_inspections_status_idx").on(table.status, table.updatedAt),
+    index("disc_inspections_record_created_idx").on(table.discRecordId, table.createdAt, table.id),
     check(
       "disc_inspections_status_check",
       sql`${table.status} in (${sqliteStringLiterals(DISC_INSPECTION_STATUSES)})`,

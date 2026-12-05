@@ -150,6 +150,27 @@ inspection_report="$(invoke disc-intake report disc-inspections "$inspection_id"
 printf '%s\n' "$inspection_report" | assert_json_fields "inspectionId=$inspection_id" \
   "attempt.id=$inspection_attempt" 'availability=available'
 
+# Exercise the installed identification commands against a synthetic Disc Record.
+docker compose --project-name "$project_name" --profile maintenance run --rm --no-deps --no-TTY --entrypoint node operator-cli --input-type=module <<'JAVASCRIPT'
+import { DatabaseSync } from 'node:sqlite';
+import { loadConfig } from './apps/operator-cli/node_modules/@rip-dvd/config/dist/index.js';
+const sqlite = new DatabaseSync(loadConfig().databasePath);
+try {
+  sqlite.prepare('INSERT INTO disc_records (id, dvd_metadata_fingerprint, created_at) VALUES (?, ?, ?)')
+    .run('synthetic-installed-disc-record', `dvdmeta-sha256:${"1".repeat(64)}`, 1000);
+} finally { sqlite.close(); }
+JAVASCRIPT
+record_id=synthetic-installed-disc-record
+printf '%s\n' "$(invoke disc-identification show "$record_id")" | assert_json_fields \
+  "discRecordId=$record_id" 'decisionRevision=0' 'provenance=null'
+decision='{"expectedDecisionRevision":0,"kind":"movie","title":"The Tern Signal"}'
+identified="$(invoke disc-identification save "$record_id" --key synthetic-installed-identify --json "$decision")"
+printf '%s\n' "$identified" | assert_json_fields 'decisionRevision=1' 'identity.title=The Tern Signal'
+printf '%s\n' "$(invoke disc-identification mark-unidentified "$record_id" --key synthetic-installed-unidentify \
+  --json '{"expectedDecisionRevision":1}')" | assert_json_fields 'decisionRevision=2' 'identity=null' 'provenance.kind=operator'
+[ "$identified" = "$(invoke disc-identification save "$record_id" --key synthetic-installed-identify --json "$decision")" ]
+printf '%s\n' "$(invoke disc-identification show "$record_id")" | assert_json_fields 'decisionRevision=2' 'identity=null'
+
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \
   'schemaVersion=1' 'automaticallyArchiveInsertedDvds=false'
