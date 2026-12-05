@@ -1351,6 +1351,7 @@ describe("data-access facade", () => {
         "browser_renditions",
         "catalog_review_evidence_choices",
         "disc_inspection_attempts",
+        "disc_inspection_scans",
         "disc_inspections",
         "damage_previews",
         "disc_selection_supersessions",
@@ -1385,7 +1386,7 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(59);
+    expect(identifierTables).toHaveLength(60);
     expect(
       identifierTables.every(({ name, sql }) =>
         name === "dvd_recovery_storage_preflights"
@@ -10008,10 +10009,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 24",
+          "select name from __drizzle_migrations order by id desc limit 25",
         )
         .all(),
       ).toEqual([
+        { name: "20261205154553_disc-inspection-evidence" },
         { name: "20261205145819_archive-job-copy-extent" },
         { name: "20261205055113_optical-drive-order" },
         { name: "20261205044845_optical-drive-empty-observation" },
@@ -13118,6 +13120,32 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
       access.close();
     },
   );
+
+  it("does not revive an inspection measurement after replacement metadata", () => {
+    const access = openTestDatabase();
+    try {
+      const drive = access.catalog.upsertOpticalDrive({
+        devicePath: "/dev/synthetic-inspection-metadata", isEnabled: true, isPresent: true,
+      });
+      const { claim, inspection } = beginSettledDiscInspection(access, {
+        opticalDriveId: drive.id, mediaGeneration: "synthetic-metadata-reset", mediaCapacityBytes: 2048,
+      });
+      const metadata = { type: "metadata", volumeLabel: null, titleCount: 0, chapterCount: 0,
+        audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 2048 } as const;
+      access.discInspections.record(claim, metadata);
+      access.discInspections.record(claim, {
+        type: "hash_progress", bytesHashed: 1024, bytesPerSecond: null, etaSeconds: null,
+      });
+      access.discInspections.record(claim, { ...metadata, totalBytes: 512 });
+      const failed = access.discInspections.record(claim, { type: "fail", reasonCode: "invalid_metadata" });
+      expect(failed.bytesHashed).toBeNull();
+      expect(access.discInspections.listAttempts(inspection.id)).toMatchObject([
+        { outcome: "failed", bytesHashed: null, totalBytes: null },
+      ]);
+    } finally {
+      access.close();
+    }
+  });
 
   it("defers a manual inspection retry until current media evidence is verified", () => {
     const access = openTestDatabase();

@@ -112,6 +112,36 @@ drive_order_replayed="$(invoke optical-drive-order set --key synthetic-installed
 [ "$drive_order_saved" = "$drive_order_replayed" ]
 printf '%s\n' "$(invoke disc-intake overview)" | assert_json_fields 'driveOrderRevision=1' 'drives.length=1'
 
+# Exercise inspection history and an explicit attempt report through the installed executable.
+inspection_id="$(docker compose --project-name "$project_name" --profile maintenance run --rm --no-deps --no-TTY --entrypoint node operator-cli --input-type=module <<'JAVASCRIPT'
+import { createDataAccess } from './apps/operator-cli/node_modules/@rip-dvd/data-access/dist/index.js';
+import { loadConfig } from './apps/operator-cli/node_modules/@rip-dvd/config/dist/index.js';
+const access = createDataAccess({ databasePath: loadConfig().databasePath });
+try {
+  const drive = access.catalog.upsertOpticalDrive({
+    devicePath: '/dev/synthetic-inspection-report', isPresent: true, isEnabled: true,
+  });
+  const { inspection, claim } = access.discInspections.beginOrResume({
+    opticalDriveId: drive.id, mediaGeneration: 'synthetic-installed-investigation', mediaCapacityBytes: 2048,
+  });
+  access.discInspections.record(claim, { type: 'fail', reasonCode: 'drive_not_ready' });
+  process.stdout.write(inspection.id);
+} finally { access.close(); }
+JAVASCRIPT
+)"
+inspection_summary="$(invoke inspect disc-inspections "$inspection_id" --view summary)"
+printf '%s\n' "$inspection_summary" | assert_json_fields "item.id=$inspection_id" 'item.status=failed'
+inspection_history="$(invoke disc-intake history disc-inspections "$inspection_id" --limit 1)"
+printf '%s\n' "$inspection_history" | assert_json_fields "inspectionId=$inspection_id" \
+  'items.0.attemptNumber=1' 'items.0.outcome=failed'
+inspection_attempt="$(printf '%s\n' "$inspection_history" | node -e '
+  const history = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  process.stdout.write(history.items[0].id);
+')"
+inspection_report="$(invoke disc-intake report disc-inspections "$inspection_id" "$inspection_attempt")"
+printf '%s\n' "$inspection_report" | assert_json_fields "inspectionId=$inspection_id" \
+  "attempt.id=$inspection_attempt" 'availability=available'
+
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \
   'schemaVersion=1' 'automaticallyArchiveInsertedDvds=false'

@@ -1,3 +1,7 @@
+import {
+  describeCurrentDiscInspectionAttempt,
+  describeDiscInspectionCollectionAvailability,
+} from "./disc-inspection-evidence.js";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import {
   activeEncodeWorkIdentities,
@@ -88,6 +92,7 @@ export type WaitableKind = Extract<OperationKind,
 
 export interface OperationInspectionOptions {
   id?: string;
+  view?: "summary";
   limit?: number;
   offset?: number;
   originalsLibraryPath?: string;
@@ -525,6 +530,38 @@ function inspectionActions(inspection: DiscInspection) {
   return [recoveryAction("retry", eligible, reason, "discInspectionId")];
 }
 
+function summarizeDiscInspection(
+  access: ConsistentReadAccess,
+  inspection: DiscInspection,
+  observedAt: Date,
+) {
+  const {
+    id, opticalDriveId, detectedDiscId, status, phase, isCurrent, volumeLabel,
+    titleCount, chapterCount, audioStreamCount, subtitleStreamCount,
+    manualRetryRequestedAt, retryAt, startedAt, completedAt, bytesHashed, totalBytes, reasonCode,
+  } = inspection;
+  const [drive] = access.catalog.listOpticalDrives({ ids: [opticalDriveId] });
+  const hasActiveProgress = isCurrent && status === "running" && phase !== "retry_wait";
+  return {
+    id, opticalDriveId, detectedDiscId, status, phase, isCurrent, volumeLabel,
+    titleCount, chapterCount, audioStreamCount, subtitleStreamCount,
+    retryRequested: manualRetryRequestedAt !== null,
+    retryAt: retryAt?.toISOString() ?? null,
+    startedAt: startedAt.toISOString(),
+    completedAt: completedAt?.toISOString() ?? null,
+    observedAt: observedAt.toISOString(),
+    driveName: drive?.displayName ?? null,
+    bytesHashed: hasActiveProgress ? bytesHashed : null,
+    totalBytes: hasActiveProgress ? totalBytes : null,
+    reasonCode,
+    ...describeCurrentDiscInspectionAttempt(access, inspection),
+    availableActions: inspectionActions(inspection),
+    collectionAvailability: describeDiscInspectionCollectionAvailability(access, id),
+  };
+}
+
+export type DiscInspectionSummary = ReturnType<typeof summarizeDiscInspection>;
+
 function recoveryAction(
   name: "cancel" | "retry",
   eligible: boolean,
@@ -781,6 +818,7 @@ function readDetail(
     limit: number;
     offset: number;
     observedAt: Date;
+    view?: "summary";
     originalsLibraryPath?: string;
     archiveImageOwnership?: Pick<ArchiveImageOwnership, "inspect">;
   },
@@ -823,6 +861,7 @@ function readDetail(
     case "disc-inspections": {
       const inspection = access.discInspections.list({ ids: [id as DiscInspectionId] })[0];
       if (!inspection) return null;
+      if (options.view === "summary") return summarizeDiscInspection(access, inspection, options.observedAt);
       return {
         ...visibleInspection(inspection),
         attempts: access.discInspections.listAttempts(inspection.id),
@@ -1208,7 +1247,9 @@ function inspectOperationsAt(
   if (!validOperationLimit(limit) || !Number.isSafeInteger(offset) || offset < 0 ||
     (options.offset !== undefined &&
       (kind !== "encode-jobs" || options.id === undefined)) ||
-    (kind === "activity" && options.id !== undefined)) {
+    (kind === "activity" && options.id !== undefined) ||
+    (options.view !== undefined && (options.view !== "summary" || kind !== "disc-inspections" ||
+      options.id === undefined || options.limit !== undefined))) {
     throw new RangeError("Invalid operation query.");
   }
   return access.readConsistentSnapshot((snapshot) =>
@@ -1225,6 +1266,7 @@ function inspectOperationsAt(
             limit,
             offset,
             observedAt: options.observedAt,
+            view: options.view,
             ...(options.originalsLibraryPath === undefined
               ? {}
               : { originalsLibraryPath: options.originalsLibraryPath }),

@@ -386,6 +386,8 @@ export interface DiscInspectionAttempt {
   phase: DiscInspectionPhase;
   reasonCode: DiscInspectionReasonCode | null;
   diagnostic: string | null;
+  bytesHashed: number | null;
+  totalBytes: number | null;
   startedAt: Date;
   endedAt: Date;
 }
@@ -2623,6 +2625,15 @@ export interface DiscInspectionAccess {
     limit?: number;
   }): DiscInspection[];
   listAttempts(id: DiscInspectionId): DiscInspectionAttempt[];
+  findAttempt(id: DiscInspectionId, attempt: DiscInspectionAttemptId | number): DiscInspectionAttempt | undefined;
+  pageAttempts(id: DiscInspectionId, options: {
+    after: number;
+    through: number;
+    order: "newest" | "oldest";
+    limit: number;
+  }): DiscInspectionAttempt[];
+  readScan(id: DiscInspectionId): unknown;
+  readScanFormat(id: DiscInspectionId): "title-map" | "legacy-counts" | null;
 }
 
 export interface ArchiveRequestAccess {
@@ -3123,7 +3134,7 @@ export interface ConsistentReadAccess {
   readonly dvdDiscVerifications: Pick<DvdDiscVerificationAccess, "findLatestForRecovery">;
   readonly catalog: SnapshotCatalogAccess;
   readonly encodingProfiles: Pick<EncodingProfileAccess, "list">;
-  readonly discInspections: Pick<DiscInspectionAccess, "list" | "listAttempts">;
+  readonly discInspections: Pick<DiscInspectionAccess, "list" | "listAttempts" | "findAttempt" | "pageAttempts" | "readScan" | "readScanFormat">;
   readonly archiveRequests: Pick<
     ArchiveRequestAccess,
     | "find"

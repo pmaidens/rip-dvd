@@ -1,3 +1,4 @@
+import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
 import { matchesEncodeOutputFilesystemIdentity } from "../encode-output-filesystem-identity.js";
 import type { EncodeJobClaimOptions } from "../encode-claim-snapshot.js";
@@ -89,6 +90,7 @@ import {
   correctedEncodePublicationAuthorities,
   detectedDiscs,
   discInspectionAttempts,
+  discInspectionScans,
   discInspections,
   discSelectionSupersessions,
   discSelections,
@@ -247,6 +249,7 @@ import {
   isDvdMetadataFingerprint,
   MAX_DVD_SCAN_INTEGER,
   MAX_DVD_TITLES,
+  DVD_TITLE_MAP_SCHEMA_VERSION,
 } from "../dvd-scan.js";
 import {
   ARCHIVE_FAILURE_DETAIL_VERSIONS,
@@ -350,6 +353,7 @@ import type {
   DiscInspectionClaimToken,
   DiscInspectionEvent,
   DiscInspectionAttemptId,
+  DiscInspection,
   DiscInspectionId,
   DiscInspectionReasonCode,
   DiscSelection,
@@ -1458,6 +1462,22 @@ export function createDataAccessInternal(
 
   function now(): Date {
     return new Date();
+  }
+
+  // For older inspections, the linked Detected Disc is evidence only if a
+  // later observation has not overwritten the row with the same fingerprint.
+  const discInspectionScan = sql`case
+    when ${discInspectionScans.discInspectionId} is not null then ${discInspectionScans.scanData}
+    else ${detectedDiscs.scanData} end`;
+
+  function readDiscInspectionScan<T>(id: DiscInspectionId, projection: SQL<T>): T | null {
+    return database.select({ value: projection }).from(discInspections)
+      .leftJoin(discInspectionScans, eq(discInspectionScans.discInspectionId, discInspections.id))
+      .leftJoin(detectedDiscs, and(
+        eq(detectedDiscs.id, discInspections.detectedDiscId),
+        eq(detectedDiscs.discKind, "dvd"),
+        lte(detectedDiscs.detectedAt, discInspections.completedAt),
+      )).where(eq(discInspections.id, id)).get()?.value ?? null;
   }
 
   function expireInvalidDvdDiscConfirmations(
@@ -8105,6 +8125,17 @@ export function createDataAccessInternal(
       token: DiscInspectionClaimToken;
     }
   >();
+
+  function findCurrentInspectionProgress(inspection: DiscInspection) {
+    const progress = inspectionProgress.get(inspection.id);
+    return progress?.token === inspection.claimToken ? progress : undefined;
+  }
+
+  function snapshotInspectionAttemptProgress(inspection: DiscInspection) {
+    const bytesHashed = findCurrentInspectionProgress(inspection)?.latestBytes ?? inspection.bytesHashed;
+    return { bytesHashed, totalBytes: bytesHashed === null ? null : inspection.totalBytes };
+  }
+
   let expiredCancellationCursor:
     | { id: ArchiveJobId; updatedAt: Date }
     | undefined;
@@ -15652,6 +15683,10 @@ export function createDataAccessInternal(
         discInspections: {
           list: (options) => access.discInspections.list(options),
           listAttempts: (id) => access.discInspections.listAttempts(id),
+          findAttempt: (id, attempt) => access.discInspections.findAttempt(id, attempt),
+          pageAttempts: (id, options) => access.discInspections.pageAttempts(id, options),
+          readScan: (id) => access.discInspections.readScan(id),
+          readScanFormat: (id) => access.discInspections.readScanFormat(id),
         },
         archiveRequests: {
           find: (id) => access.archiveRequests.find(id),
@@ -21314,12 +21349,13 @@ export function createDataAccessInternal(
               transaction
                 .insert(discInspectionAttempts)
                 .values({
-                  id: newId<DiscInspectionAttemptId>(),
+                  id: discInspectionAttemptId(current.id, current.attemptCount),
                   discInspectionId: current.id,
                   attemptNumber: current.attemptCount,
                   outcome: "aborted",
                   phase: current.phase,
                   reasonCode: "media_changed",
+                  ...snapshotInspectionAttemptProgress(current),
                   startedAt: current.attemptStartedAt,
                   endedAt: timestamp,
                 })
@@ -21393,6 +21429,9 @@ export function createDataAccessInternal(
                     ),
                     attemptCount: current.attemptCount + 1,
                     consecutiveFailureCount: 0,
+                    bytesHashed: null,
+                    bytesPerSecond: null,
+                    etaSeconds: null,
                     retryAt: null,
                     manualRetryRequestedAt: null,
                     reasonCode: null,
@@ -21445,12 +21484,13 @@ export function createDataAccessInternal(
                 transaction
                   .insert(discInspectionAttempts)
                   .values({
-                    id: newId<DiscInspectionAttemptId>(),
+                    id: discInspectionAttemptId(current.id, current.attemptCount),
                     discInspectionId: current.id,
                     attemptNumber: current.attemptCount,
                     outcome: "interrupted",
                     phase: "settling",
                     reasonCode: "worker_interrupted",
+                    ...snapshotInspectionAttemptProgress(current),
                     startedAt: current.attemptStartedAt,
                     endedAt: timestamp,
                   })
@@ -21589,12 +21629,13 @@ export function createDataAccessInternal(
               transaction
                 .insert(discInspectionAttempts)
                 .values({
-                  id: newId<DiscInspectionAttemptId>(),
+                  id: discInspectionAttemptId(current.id, current.attemptCount),
                   discInspectionId: current.id,
                   attemptNumber: current.attemptCount,
                   outcome: "interrupted",
                   phase: current.phase,
                   reasonCode: "worker_interrupted",
+                  ...snapshotInspectionAttemptProgress(current),
                   startedAt: current.attemptStartedAt,
                   endedAt: timestamp,
                 })
@@ -21933,13 +21974,14 @@ export function createDataAccessInternal(
             transaction
               .insert(discInspectionAttempts)
               .values({
-                id: newId<DiscInspectionAttemptId>(),
+                id: discInspectionAttemptId(current.id, current.attemptCount),
                 discInspectionId: current.id,
                 attemptNumber: current.attemptCount,
                 outcome,
                 phase: current.phase,
                 reasonCode,
                 diagnostic,
+                ...snapshotInspectionAttemptProgress(current),
                 startedAt: current.attemptStartedAt,
                 endedAt: timestamp,
               })
@@ -21991,6 +22033,7 @@ export function createDataAccessInternal(
               "disc inspection",
               current.id,
             );
+            inspectionProgress.delete(current.id);
             return updated;
           }
 
@@ -22117,6 +22160,7 @@ export function createDataAccessInternal(
             );
           }
 
+          const latestProgress = findCurrentInspectionProgress(current);
           if (event.type === "retry") {
             const failureCount = Math.min(
               current.consecutiveFailureCount + 1,
@@ -22124,10 +22168,6 @@ export function createDataAccessInternal(
             );
             recordAttempt("failed", event.reasonCode);
             const terminal = failureCount >= 5;
-            const cachedProgress = inspectionProgress.get(current.id);
-            const latestProgress = cachedProgress?.token === claim.claimToken
-              ? cachedProgress
-              : undefined;
             const updated = requireRow(
               transaction
                 .update(discInspections)
@@ -22187,6 +22227,11 @@ export function createDataAccessInternal(
                 .set({ status: "scanned", updatedAt: timestamp })
                 .where(eq(detectedDiscs.id, disc.id)).run();
             }
+            if (disc.discKind === "dvd") {
+              transaction.insert(discInspectionScans)
+                .values({ discInspectionId: current.id, scanData: disc.scanData })
+                .run();
+            }
             recordAttempt("completed", null);
             inspectionProgress.delete(current.id);
             return requireRow(
@@ -22222,10 +22267,6 @@ export function createDataAccessInternal(
 
           if (event.type === "fail") {
             recordAttempt("failed", event.reasonCode);
-            const cachedProgress = inspectionProgress.get(current.id);
-            const latestProgress = cachedProgress?.token === claim.claimToken
-              ? cachedProgress
-              : undefined;
             const updated = requireRow(
               transaction
                 .update(discInspections)
@@ -22268,10 +22309,6 @@ export function createDataAccessInternal(
           recordAttempt("aborted", event.reasonCode);
           updateOpticalDriveEmptyObservation(transaction, current.opticalDriveId,
             event.reasonCode === "no_medium" ? timestamp : null);
-          const cachedProgress = inspectionProgress.get(current.id);
-          const latestProgress = cachedProgress?.token === claim.claimToken
-            ? cachedProgress
-            : undefined;
           const updated = requireRow(
             transaction
               .update(discInspections)
@@ -22386,6 +22423,7 @@ export function createDataAccessInternal(
           updateOpticalDriveEmptyObservation(transaction, input.opticalDriveId,
             reasonCode === "no_medium" ? timestamp : null);
           if (!current) return null;
+          const attemptProgress = snapshotInspectionAttemptProgress(current);
           inspectionProgress.delete(current.id);
           if (
             reasonCode === "no_medium" &&
@@ -22452,12 +22490,13 @@ export function createDataAccessInternal(
           transaction
             .insert(discInspectionAttempts)
             .values({
-              id: newId<DiscInspectionAttemptId>(),
+              id: discInspectionAttemptId(current.id, current.attemptCount),
               discInspectionId: current.id,
               attemptNumber: current.attemptCount,
               outcome: "aborted",
               phase: current.phase,
               reasonCode,
+              ...attemptProgress,
               startedAt: current.attemptStartedAt,
               endedAt: timestamp,
             })
@@ -22516,6 +22555,44 @@ export function createDataAccessInternal(
         return query
           .limit(requirePositiveSafeInteger(options.limit, "limit"))
           .all();
+      },
+
+      findAttempt(id, attempt) {
+        return database.select().from(discInspectionAttempts)
+          .where(and(
+            eq(discInspectionAttempts.discInspectionId, id),
+            typeof attempt === "number"
+              ? eq(discInspectionAttempts.attemptNumber, attempt)
+              : eq(discInspectionAttempts.id, attempt),
+          )).get();
+      },
+
+      pageAttempts(id, { after, through, order, limit }) {
+        const orderBy = order === "newest" ? desc : asc;
+        return database.select().from(discInspectionAttempts)
+          .where(and(
+            eq(discInspectionAttempts.discInspectionId, id),
+            gt(discInspectionAttempts.attemptNumber, after),
+            lte(discInspectionAttempts.attemptNumber, through),
+          ))
+          .orderBy(orderBy(discInspectionAttempts.attemptNumber))
+          .limit(requirePositiveSafeInteger(limit, "limit")).all();
+      },
+
+      readScan(id) {
+        return readDiscInspectionScan(id, sql`case
+          when json_valid(${discInspectionScan}) then ${discInspectionScan}
+        end`.mapWith(discInspectionScans.scanData));
+      },
+
+      readScanFormat(id) {
+        return readDiscInspectionScan(id, sql<"title-map" | "legacy-counts">`case
+          when not json_valid(${discInspectionScan}) then null
+          when json_type(${discInspectionScan}, '$.titles') is not 'array' then null
+          when json_extract(${discInspectionScan}, '$.schemaVersion') = ${DVD_TITLE_MAP_SCHEMA_VERSION}
+            and json_array_length(${discInspectionScan}, '$.titles') > 0 then 'title-map'
+          when json_extract(${discInspectionScan}, '$.legacySchemaVersion') in (1, 2) then 'legacy-counts'
+        end`);
       },
 
       listAttempts(id) {

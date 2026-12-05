@@ -295,3 +295,31 @@ export function decodeArchivedDvdTitles(
   }
   return titles;
 }
+
+export interface RecordedDvdTitle {
+  number: number;
+  durationSeconds: number | null;
+  chapters: number | null;
+  audioStreams: readonly DvdAudioStream[] | null;
+  subtitles: readonly DvdSubtitleStream[] | null;
+}
+
+export function decodeRecordedDvdTitles(value: unknown): readonly RecordedDvdTitle[] | null {
+  const scan = decodeDvdTitleMap(value);
+  if (scan) return scan.titles;
+  if (!isRecord(value) || !Array.isArray(value.titles)) return null;
+  const records: unknown[] = value.titles;
+  const legacy = decodeArchivedDvdTitles(value);
+  // Catalog compatibility supplies defaults for omitted legacy fields. Preserve
+  // their absence when presenting observations from an actual inspection.
+  return legacy?.map((title, index) => {
+    const record = records[index];
+    return {
+      number: title.number,
+      durationSeconds: isRecord(record) && record.seconds !== undefined ? title.durationSeconds : null,
+      chapters: isRecord(record) && record.chapters !== undefined ? title.chapters : null,
+      audioStreams: null,
+      subtitles: null,
+    };
+  }) ?? null;
+}
