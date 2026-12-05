@@ -103,7 +103,17 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
     }
     const available = status === "completed" && currentness === "current" && !recorded;
     await route.fulfill({ json: {
-      archiveRecovery: { attemptOrdinal: revision },
+      archiveRecovery: { attemptOrdinal: revision, attemptId: preview().archiveRecoveryAttemptId },
+      checkpoint: { revision, digest },
+      insertion: currentness === "stale" ? null : {
+        discInspectionId: preview().discInspectionId,
+        detectedDiscId: preview().detectedDiscId,
+        mediaGeneration: preview().mediaGeneration,
+      },
+      verification: {
+        ...evidence(), verificationResultDigest: preview().verificationResultDigest,
+        workerExecutionId: preview().verificationWorkerExecutionId,
+      },
       confirmation: recorded ? confirmation : null,
       provenance: { imageUsesConfirmedSource: recorded, confirmations: recorded ? [{ confirmation, recoveredSectorCount: 2 }] : [] },
       action: { available, blockingReasons: [], expectedInputs: available ? preview() : null },
@@ -137,7 +147,7 @@ test("verifies the reviewed insertion and requires fresh acknowledgement when co
   await expect(submit).toBeEnabled();
 
   currentness = "stale";
-  await expect(dialog).toContainText("The evidence or availability changed.", { timeout: 8_000 });
+  await expect(dialog).toContainText("The reviewed DVD insertion is no longer current.", { timeout: 8_000 });
   await expect(submit).toBeDisabled();
   await expect(acknowledge).not.toBeChecked();
   await page.keyboard.press("Escape");
@@ -169,20 +179,21 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   if (info.project.name === "desktop") await page.setViewportSize({ width: 820, height: 900 });
   const digest = "c".repeat(64);
   const checkpoint = { revision: 2, manifestDigest: digest };
-  const original = { id: "synthetic-reconciliation-original", archiveRecoveryId: recoveryId, status: "completed", phase: "completed", outcome: "rolled_forward", evidence: {
+  const original = { id: "synthetic-reconciliation-original", archiveRecoveryId: recoveryId, status: "completed", phase: "completed", outcome: "rolled_forward", updatedAt: "2026-01-01T00:00:01.000Z", evidence: {
     authoritativeCheckpoint: checkpoint, databaseProjectionBefore: { revision: 1 }, databaseProjectionAfter: checkpoint,
     journal: "removed", uncommittedManifest: "absent",
   } };
-  const latest = { ...original, id: "synthetic-later-reconciliation", status: "running", phase: "rolling_back", outcome: null, evidence: null };
+  const latest = { ...original, id: "synthetic-later-reconciliation", status: "running", phase: "rolling_back", outcome: null, updatedAt: "2026-01-01T00:00:02.000Z", evidence: null };
   let record: object | null = null;
   let submitted: string | null = null;
   let rateLimited = false;
+  let readUnavailable = false;
   await page.route(`${apiUrl}/reconciliation`, async (route) => {
     if (route.request().method() === "POST") {
       if (submitted === null) {
         expect(route.request().postDataJSON()).toEqual({ archiveRecoveryId: recoveryId, mutationKey: expect.any(String) });
         submitted = route.request().postData();
-        record = { ...original, status: "queued", phase: "queued", outcome: null, evidence: null };
+        record = { ...original, status: "queued", phase: "queued", outcome: null, updatedAt: "2026-01-01T00:00:00.000Z", evidence: null };
         await route.abort("failed");
         return;
       }
@@ -192,7 +203,12 @@ test("replays a lost reconciliation request after reload and shows its recorded 
         await route.fulfill({ status: 429, body: "Synthetic intermediary rate limit" });
         return;
       }
+      readUnavailable = true;
       await route.fulfill({ status: 201, json: { reconciliation: original } });
+      return;
+    }
+    if (readUnavailable) {
+      await route.fulfill({ status: 503 });
       return;
     }
     await route.fulfill({ json: {
@@ -209,15 +225,20 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   await reconcile.click();
   await expect(page.getByText("Outcome not yet confirmed", { exact: false })).toBeVisible();
   await expect(reconciliation).toContainText("Queued");
-  record = latest;
   await page.reload();
-  await expect(reconciliation).toContainText("Running · Rolling back the interrupted update");
+  await expect(reconciliation).toContainText("Queued");
   await expect(reconcile).toBeDisabled();
   const replay = page.getByRole("button", { name: "Replay original request" });
   await replay.click();
   await expect(page.getByText("Outcome not yet confirmed", { exact: false })).toBeVisible();
   await expect(reconcile).toBeDisabled();
   await replay.click();
+  await expect(reconciliation).toContainText("Checkpoint reconciliation is temporarily unavailable.");
+  await expect(reconciliation).toContainText("Checkpoint rolled forward");
+
+  record = latest;
+  readUnavailable = false;
+  await expect(reconciliation).toContainText("Running · Rolling back the interrupted update");
   await expect(reconciliation).toContainText("Checkpoint rolled forward");
   await expect(reconciliation).toContainText("Result of the original request");
   await reconciliation.getByText("Reconciliation evidence", { exact: true }).last().click();

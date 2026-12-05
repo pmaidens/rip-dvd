@@ -437,6 +437,9 @@ export async function requestDvdDiscVerification(
   } catch (error) {
     const failure = checkpointAvailabilityFailure(error);
     if (failure === null) throw error;
+    // The final ownership or checkpoint check can fail after admission commits.
+    const committed = access.dvdDiscVerifications.replaySubmission(input);
+    if (committed !== null) return { verification: visibleVerification(committed, true) };
     throw new DvdDiscVerificationUnavailableError(
       failure.code,
       failure.message,

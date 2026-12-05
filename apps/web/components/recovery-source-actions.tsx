@@ -66,11 +66,27 @@ const verificationCurrentness = {
   unavailable: "Could not validate the current checkpoint",
 };
 
-function ConfirmationDialog({ inputs, attemptOrdinal, label, evidenceChanged, checking, onClose, onConfirm }: {
+function changedConfirmationEvidence(reviewed: ConfirmationInputs, preview: ConfirmationRead) {
+  const { insertion, checkpoint, verification, action } = preview;
+  if (preview.archiveRecovery.attemptId !== reviewed.archiveRecoveryAttemptId) return "The Recovery attempt changed.";
+  if (insertion?.discInspectionId !== reviewed.discInspectionId || insertion.detectedDiscId !== reviewed.detectedDiscId ||
+      insertion.mediaGeneration !== reviewed.mediaGeneration) return "The reviewed DVD insertion is no longer current.";
+  if (checkpoint && (checkpoint.revision !== reviewed.checkpointRevision || checkpoint.digest !== reviewed.checkpointDigest)) {
+    return "The archive checkpoint changed.";
+  }
+  if (verification?.id !== reviewed.verificationId || verification.workerExecutionId !== reviewed.verificationWorkerExecutionId ||
+    verification.outcome !== reviewed.verificationOutcome ||
+    (action.expectedInputs && action.expectedInputs.verificationResultDigest !== reviewed.verificationResultDigest)) {
+    return "The DVD Disc Verification result changed.";
+  }
+  return action.available ? null : action.blockingReasons.at(-1)?.message ?? "The reviewed evidence is no longer available.";
+}
+
+function ConfirmationDialog({ inputs, attemptOrdinal, label, evidenceChange, checking, onClose, onConfirm }: {
   inputs: ConfirmationInputs;
   attemptOrdinal: number;
   label: string;
-  evidenceChanged: boolean;
+  evidenceChange: string | null;
   checking: boolean;
   onClose(): void;
   onConfirm(): void;
@@ -78,6 +94,7 @@ function ConfirmationDialog({ inputs, attemptOrdinal, label, evidenceChanged, ch
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const [acknowledged, setAcknowledged] = useState(false);
+  const evidenceChanged = evidenceChange !== null;
 
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -111,7 +128,7 @@ function ConfirmationDialog({ inputs, attemptOrdinal, label, evidenceChanged, ch
         onChange={(event) => setAcknowledged(event.target.checked)} />
       I acknowledge the risk of mixing source bytes from different discs.
     </label>
-    <p role="status">{evidenceChanged ? "The evidence or availability changed. Close this dialog and review the current evidence." :
+    <p role="status">{evidenceChanged ? `${evidenceChange} Close this dialog and review the current evidence.` :
       checking ? "Checking whether the reviewed evidence is current." : ""}</p>
     <div className={styles.controls}>
       <button ref={cancel} type="button" onClick={onClose}>Cancel</button>
@@ -212,7 +229,7 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const reconciliationHeading = useRef<HTMLHeadingElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
   const [review, setReview] = useState<{ inputs: ConfirmationInputs; attemptOrdinal: number } | null>(null);
-  const [reviewChanged, setReviewChanged] = useState(false);
+  const [reviewChanged, setReviewChanged] = useState<string | null>(null);
   const mutation = useRecoverySourceSubmission(recoveryId, () => {
     verification.reload();
     confirmation.reload();
@@ -220,13 +237,15 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
     onSettled();
   });
   const verifyAction = current(verification)?.action;
-  const confirmAction = current(confirmation)?.action;
+  const confirmationPreview = current(confirmation);
+  const confirmAction = confirmationPreview?.action;
   const reconcileAction = current(reconciliation)?.action;
   const verifyInputs = verifyAction?.available && verifyAction.expectedInputs;
   const confirmInputs = confirmAction?.available && confirmAction.expectedInputs?.originalDiscArchiveId === archiveId
     ? confirmAction.expectedInputs : null;
   const reconcileInputs = reconcileAction?.available && reconcileAction.expectedInputs;
-  const staleReview = review !== null && !!current(confirmation) && JSON.stringify(review.inputs) !== JSON.stringify(confirmInputs);
+  const evidenceChange = review && confirmationPreview ? changedConfirmationEvidence(review.inputs, confirmationPreview) : null;
+  const reviewChange = reviewChanged ?? evidenceChange;
   const result = mutation.result;
   const receipt = result?.state === "recorded" ? result.receipt : null;
   const lastVerification = verification.value?.verification;
@@ -234,13 +253,17 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const confirmedVerification = confirmation.value?.verification;
   const confirmationUnchecked = lastConfirmation?.expiredAt === null && confirmedVerification?.id === lastConfirmation.verificationId
     ? confirmedVerification.currentness === "unavailable" : false;
-  const lastReconciliation = reconciliation.value?.reconciliation;
-  const replayedReconciliation = receipt && "reconciliation" in receipt &&
-    lastReconciliation?.id !== receipt.reconciliation.id ? receipt.reconciliation : null;
+  const observedReconciliation = reconciliation.value?.reconciliation;
+  const reconciliationReceipt = receipt && "reconciliation" in receipt ? receipt.reconciliation : null;
+  const replayedReconciliation = observedReconciliation && reconciliationReceipt &&
+    observedReconciliation.id !== reconciliationReceipt.id ? reconciliationReceipt : null;
+  const lastReconciliation = reconciliationReceipt && (!observedReconciliation ||
+    (!replayedReconciliation && reconciliationReceipt.updatedAt >= observedReconciliation.updatedAt))
+    ? reconciliationReceipt : observedReconciliation;
 
   useLayoutEffect(() => {
-    if (staleReview) setReviewChanged(true);
-  }, [staleReview]);
+    if (evidenceChange) setReviewChanged((recorded) => recorded ?? evidenceChange);
+  }, [evidenceChange]);
 
   return <>
     <section className={styles.sourceSection} aria-labelledby="disc-verification-heading">
@@ -276,19 +299,18 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
         {confirmation.value.provenance.truncated && <p>Earlier confirmation evidence is outside this list.</p>}
       </details>}
       <button ref={confirmButton} type="button" aria-disabled={!confirmInputs || mutation.blocked} onClick={() => {
-        const preview = current(confirmation);
-        if (confirmInputs && preview && !mutation.blocked) {
+        if (confirmInputs && confirmationPreview && !mutation.blocked) {
           confirmButton.current?.focus();
-          setReviewChanged(false);
-          setReview({ inputs: confirmInputs, attemptOrdinal: preview.archiveRecovery.attemptOrdinal });
+          setReviewChanged(null);
+          setReview({ inputs: confirmInputs, attemptOrdinal: confirmationPreview.archiveRecovery.attemptOrdinal });
         }
       }}>Record Operator Disc Confirmation</button>
       <OperationFeedback operation="confirmation" mutation={mutation} />
       <Reasons reasons={confirmAction?.blockingReasons ?? []} />
       {review && <ConfirmationDialog inputs={review.inputs} attemptOrdinal={review.attemptOrdinal} label={label}
-        evidenceChanged={reviewChanged || staleReview} checking={!current(confirmation) || mutation.blocked}
+        evidenceChange={reviewChange} checking={!confirmationPreview || mutation.blocked}
         onClose={() => setReview(null)} onConfirm={() => {
-          if (!confirmInputs || reviewChanged || staleReview) return;
+          if (!confirmInputs || reviewChange) return;
           mutation.submit("confirmation", review.inputs);
           setReview(null);
         }} />}

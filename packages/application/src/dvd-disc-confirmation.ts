@@ -122,11 +122,12 @@ async function inspectDvdDiscConfirmation(
     verification.outcome === "match" ||
     verification.workerExecutionId === null
   )) {
+    const currentMatch = verification.current && verification.status === "completed" && verification.outcome === "match";
     blockingReasons.push({
-      code: verification.outcome === "match"
+      code: currentMatch
         ? "DISC_CONFIRMATION_NOT_REQUIRED"
         : "DISC_CONFIRMATION_EXPIRED",
-      message: verification.outcome === "match"
+      message: currentMatch
         ? "The current DVD Disc Verification already established a match."
         : "The reviewed DVD Disc Verification is not current and complete.",
     });
