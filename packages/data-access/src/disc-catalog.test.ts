@@ -332,6 +332,10 @@ it("stages proved Movie chapters without turning unsupported TV chapters or lega
     const tvSlice = access.catalog.createDiscSelection({
       originalDiscArchiveId: second.archiveId, mediaItemId: episode.id, sourceIdentity,
     });
+    const tvExtra = access.catalog.createMediaItem({ kind: "bonus_feature", title: "Behind the Camera", parentId: season.id });
+    const tvExtraSlice = access.catalog.createDiscSelection({
+      originalDiscArchiveId: second.archiveId, mediaItemId: tvExtra.id, sourceIdentity: { ...sourceIdentity, titleNumber: 2 },
+    });
     const plan = access.legacyCatalogMigration.plan();
     const movieUnit = plan.find((unit) => unit.archiveIds.includes(first.archiveId))!;
     const tvUnit = plan.find((unit) => unit.archiveIds.includes(second.archiveId))!;
@@ -341,9 +345,8 @@ it("stages proved Movie chapters without turning unsupported TV chapters or lega
       } }),
       expect.objectContaining({ selectionId: oldFeature.id, status: "unresolved", reason: "unproved_main_feature" }),
     ]));
-    expect(tvUnit.selections).toMatchObject([
-      { selectionId: tvSlice.id, status: "unresolved", reason: "unsupported_tv_chapters" },
-    ]);
+    expect(tvUnit.selections).toEqual(expect.arrayContaining([tvSlice, tvExtraSlice].map(({ id }) =>
+      expect.objectContaining({ selectionId: id, status: "unresolved", reason: "unsupported_tv_chapters" }))));
     expect(access.discCatalog.readLegacySelection(movieSlice.id)).toBeNull();
     expect(access.legacyCatalogMigration.apply(movieUnit)).toEqual(movieUnit);
     expect(access.legacyCatalogMigration.apply(movieUnit)).toEqual(movieUnit);
@@ -359,6 +362,11 @@ it("stages proved Movie chapters without turning unsupported TV chapters or lega
     expect(access.catalog.deleteDiscSelection(movieSlice.id)).toMatchObject({ deletionComplete: true });
     expect(access.catalog.deleteDiscSelection(oldFeature.id)).toMatchObject({ deletionComplete: true });
     expect(access.catalog.deleteMediaItem(movie.id)).toMatchObject({ id: movie.id });
+    expect(access.discCatalog.read(first.discRecordId)).toMatchObject({
+      reviewRequired: true,
+      reviewRequiredDispositions: [{ mediaItemId: movie.id }],
+      unresolvedLayoutTitleIds: [expect.any(String), expect.any(String)],
+    });
     const replanned = access.legacyCatalogMigration.plan().find((unit) => unit.key === movieUnit.key)!;
     expect(replanned.selections).toContainEqual(expect.objectContaining({
       selectionId: movieSlice.id, status: "historical", reason: "deleted_during_staging",
@@ -594,5 +602,38 @@ it.each([false, true])("preserves the remaining archive's migration draft in eit
   } finally {
     access.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("can remove an automatic dismissal while accepting the rest of a proposal", () => {
+  const access = createDataAccess({ databasePath: ":memory:" });
+  try {
+    const id = inspect(access, "Synthetic extras proposal", [1, 2]);
+    access.discIdentification.save({
+      discRecordId: id, mutationKey: "identify-proposed-extras", expectedDecisionRevision: 0,
+      identity: { kind: "movie", title: "The Tern Signal", seasonNumber: null },
+    });
+    const before = access.discCatalog.read(id);
+    const [first, second] = before.layout!.titles;
+    const proposed = {
+      discRecordId: id, kind: "movie", intent: "save_draft", expected: before.expected,
+      subject: { create: { title: "The Tern Signal" } },
+      edits: [
+        { action: "dismiss", layoutTitleId: first!.layoutTitleId, reason: "Likely menu" },
+        { action: "dismiss", layoutTitleId: second!.layoutTitleId, reason: "Duplicate clip" },
+      ],
+    } as const;
+    const proposalRef = access.discCatalog.recordProposal(proposed);
+    const saved = access.discCatalog.save({
+      ...proposed, mutationKey: "remove-proposed-dismissal", proposalRef,
+      edits: [{ action: "remove_disposition", layoutTitleId: first!.layoutTitleId }],
+    });
+    expect(saved.unresolvedLayoutTitleIds).toEqual([first!.layoutTitleId]);
+    expect(saved.draft?.dispositions).toEqual([{
+      action: "dismiss", layoutTitleId: second!.layoutTitleId, reason: "Duplicate clip",
+      evidence: { kind: "proposal", proposalRef },
+    }]);
+  } finally {
+    access.close();
   }
 });

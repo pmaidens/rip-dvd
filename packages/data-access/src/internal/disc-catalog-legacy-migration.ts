@@ -51,9 +51,18 @@ function legacyTarget(reader: Reader, item: MediaItem, selection: Selection) {
     };
   }
   if (item.kind !== "trailer" && item.kind !== "bonus_feature" && item.kind !== "other") return null;
-  const subject = parent?.kind === "season" ? parentOf(parent) : parent;
+  const season = parent?.kind === "season" ? parent : null;
+  const subject = season ? parentOf(season) : parent;
   if (!subject || (subject.kind !== "movie" && subject.kind !== "tv_show") || subject.parentId !== null) return null;
-  return { subjectId: subject.id, kind: subject.kind, role: item.kind, seasonId: parent?.kind === "season" ? parent.id : null };
+  if (season) {
+    try {
+      validateTvMediaItem(season.id, season, reader);
+    } catch (error) {
+      if (error instanceof DiscCatalogError) return null;
+      throw error;
+    }
+  }
+  return { subjectId: subject.id, kind: subject.kind, role: item.kind, seasonId: season?.id ?? null };
 }
 
 export function createLegacyCatalogMigrationAccess(
@@ -114,6 +123,7 @@ export function createLegacyCatalogMigrationAccess(
         if (item.kind === "episode" && selection.kind === "dvd_chapters") return unresolved("unsupported_tv_chapters");
         const target = legacyTarget(reader, item, selection);
         if (!target) return unresolved("invalid_media_hierarchy");
+        if (target.kind === "tv_show" && selection.kind === "dvd_chapters") return unresolved("unsupported_tv_chapters");
         subjects.add(target.subjectId);
         if (operatorCatalog) return unresolved("operator_catalog_exists");
         if (acceptedSubject && acceptedSubject !== target.subjectId) return unresolved("conflicting_subject");

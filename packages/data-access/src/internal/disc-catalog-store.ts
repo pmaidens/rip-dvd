@@ -143,6 +143,7 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
       { proposalRef });
   }
   const edits = proposal.edits.filter((prior) => !input.edits.some((edit) => {
+    if (edit.action === "remove_disposition") return false;
     if (edit.action !== "map" || prior.action !== "map") {
       const title = edit.action === "map" ? edit.source.layoutTitleId : edit.layoutTitleId;
       return (prior.action === "map" ? prior.source.layoutTitleId : prior.layoutTitleId) === title;
@@ -220,6 +221,26 @@ function completionEffects(
 
 const completionPreviewOperation = "disc_catalog.preview_completion";
 
+function validImportedTarget(reader: Reader, mapping: Extract<TitleDisposition, { action: "map" }>, revision: DiscCatalogRevision): boolean {
+  const item = reader.select().from(mediaItems).where(eq(mediaItems.id, mapping.mediaItemId)).get();
+  if (!item || (revision.kind === "tv_show" && mapping.source.kind !== "whole_title")) return false;
+  const season = mapping.seasonId ? reader.select().from(mediaItems).where(eq(mediaItems.id, mapping.seasonId)).get() : null;
+  if (mapping.seasonId && (season?.kind !== "season" || season.parentId !== revision.subjectId)) return false;
+  try {
+    if (season) validateTvMediaItem(season.id, season, reader);
+    if (item.kind === "episode") validateTvMediaItem(item.id, item, reader);
+  } catch (error) {
+    if (error instanceof DiscCatalogError) return false;
+    throw error;
+  }
+  if (mapping.role === "main_feature") return item.kind === "movie" && item.id === revision.subjectId;
+  if (mapping.role === "episode") return item.kind === "episode" && season != null && item.parentId === season.id;
+  if (mapping.role === "other" && item.kind === "movie" && item.id === revision.subjectId &&
+    mapping.source.kind === "chapter_range") return true;
+  return item.kind === mapping.role &&
+    (item.parentId === revision.subjectId || (season != null && item.parentId === season.id));
+}
+
 function reviewContext(
   reader: Reader, active: DiscCatalogRevision, layout: DiscCatalogLayout | null,
   resolvedSubjectId: MediaItemId | null, identification: DiscIdentificationDecision,
@@ -234,12 +255,16 @@ function reviewContext(
   const seasonId = seasons.length === 1 ? seasons[0]!.id : null;
   const fits = (item: TitleDisposition) =>
     resolvedSubjectId === active.subjectId && layoutIds.has(dispositionTitleId(item)) &&
-    (correctedSeason === null || item.action !== "map" ||
-      (seasonId !== null && item.seasonId === seasonId));
-  return {
-    carry: active.dispositions.filter(fits),
-    review: [...active.reviewRequiredDispositions, ...active.dispositions.filter((item) => !fits(item))],
-  };
+    (item.action !== "map" || (
+      (correctedSeason === null || (seasonId !== null && item.seasonId === seasonId)) &&
+      (item.evidence.kind !== "legacy" || validImportedTarget(reader, item, active))
+    ));
+  const carry: TitleDisposition[] = [];
+  const review = [...active.reviewRequiredDispositions];
+  for (const disposition of active.dispositions) {
+    (fits(disposition) ? carry : review).push(disposition);
+  }
+  return { carry, review };
 }
 
 export function createDiscCatalogAccess(database: Database, dependencies: {

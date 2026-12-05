@@ -131,11 +131,8 @@ export function readLegacyPlayback(
       eq(dvdArchiveEvidenceManifests.revision, 1))).get();
   // The first archive-local observation corresponds to the optical layout
   // only when it describes the initial saved copy of that inspected source
-  // and the selected source extents were readable in that copy.
-  if (!startingManifest || startingManifest.unrecoveredSourceRanges.some((range) =>
-    initial.sourceExtents.some((extent) =>
-      range.startLba < extent.startLba + extent.sectorCount &&
-      extent.startLba < range.startLba + range.sectorCount))) return null;
+  // and the entire first image was readable, including navigation sectors.
+  if (!startingManifest || startingManifest.unrecoveredSourceRanges.length !== 0) return null;
   if (selection.kind !== "main_feature" && selection.titleNumber !== initial.displayTitleNumber &&
     selection.titleNumber !== evidence.displayTitleNumber) return null;
   const chapterStart = selection.kind === "dvd_chapters" ? selection.chapterStart : 1;

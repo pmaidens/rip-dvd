@@ -6123,7 +6123,7 @@ it("requires the same reviewed metadata change for an Episode linked to a Disc C
     expect(cliPreview.result).toEqual(preview);
     expect(preview).toMatchObject({ requiresAcknowledgement: true, impact: { affectedCatalogCount: 1 } });
     const command = { action: "update_media_item", mediaItemId: episode.id, changes };
-    const request = (body: object) => createCatalogReviewRoute(
+    const request = (body: Record<string, unknown>) => createCatalogReviewRoute(
       catalogReviewMutationRequest(archive.id, body), archive.id, () => access, () => trustedOrigin,
     );
     const key = "synthetic-linked-episode-update";
