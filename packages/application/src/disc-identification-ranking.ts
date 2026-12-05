@@ -89,10 +89,10 @@ function candidateAliases(candidate: MatchCandidate) {
 
 export function titleMatchBand(input: MatchInput, candidate: MatchCandidate) {
   let band = 0;
-  for (const { normalized } of candidateAliases(candidate)) {
-    const evidence = titleEvidence(input, normalized);
-    if (evidence.titleMatch === "exact") return 2;
-    if (evidence.titleMatch === "partial") band = 1;
+  for (const { titleMatch, discFit } of scoreCandidateAliases(input, candidateAliases(candidate))) {
+    if (discFit === "contradictory") continue;
+    if (titleMatch === "exact") return 2;
+    if (titleMatch === "partial") band = 1;
   }
   return band;
 }
@@ -106,21 +106,27 @@ function combinedMarkerFit(...evidence: Fit[]): Fit {
   return evidence.includes("corroborated") ? "corroborated" : "unknown";
 }
 
+function scoreCandidateAliases(input: MatchInput, aliases: ReturnType<typeof candidateAliases>) {
+  const { observed } = input;
+  return aliases
+    .filter((alias) => compareFit(observed.seasonNumber, alias.seasonNumber) !== "contradictory")
+    .map((alias) => ({
+      ...alias,
+      ...titleEvidence(input, alias.normalized),
+      discFit: combinedMarkerFit(compareFit(observed.discNumber, alias.discNumber), compareFit(observed.discCount, alias.discCount)),
+    }))
+    .filter((item) => item.titleMatch !== null);
+}
+
 function scoreCandidate(input: MatchInput, candidate: MatchCandidate) {
   const aliases = candidateAliases(candidate);
   const { observed } = input;
-  const matches = aliases.map((alias) => ({
-    ...alias,
-    ...titleEvidence(input, alias.normalized),
-    discFit: combinedMarkerFit(compareFit(observed.discNumber, alias.discNumber), compareFit(observed.discCount, alias.discCount)),
-  }))
-    .filter((item) => item.titleMatch !== null)
+  const matches = scoreCandidateAliases(input, aliases)
     .sort((a, b) => Number(b.titleMatch === "exact") - Number(a.titleMatch === "exact") ||
       Math.max(b.wordSimilarity, b.spellingSimilarity) - Math.max(a.wordSimilarity, a.spellingSimilarity));
   // Stripping a part number aids title comparison without turning an
   // explicitly different part into evidence for this disc.
-  const match = matches.find(({ discFit, seasonNumber }) =>
-    discFit !== "contradictory" && compareFit(observed.seasonNumber, seasonNumber) !== "contradictory");
+  const match = matches.find(({ discFit }) => discFit !== "contradictory");
   if (!match?.titleMatch) return null;
 
   const tv = candidate.subject.kind === "tv_show";
@@ -206,6 +212,9 @@ export function rankDiscIdentification(input: MatchInput, candidates: MatchCandi
   }
   if (leaders.length === 1) {
     const winner = leaders[0]!;
+    const { discNumber, markers } = winner.evidence;
+    if (decisive === "exact_title" && markers === "corroborated" &&
+        discNumber !== null && discNumber === input.observed.discNumber) decisive = "markers";
     return { winner, decisive, clearExact: titleBand === "exact" && fitsDisc(winner), uniqueExact: exact.length === 1 };
   }
 

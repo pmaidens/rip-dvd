@@ -453,3 +453,19 @@ it("does not let a differently numbered Season supply the only title match", asy
     } });
   } finally { w.close(); }
 });
+
+it("does not borrow a corroborating disc number from a conflicting Season alias", async () => {
+  const w = workflow();
+  try {
+    const { id } = w.inspect("TERN_SIGNAL_S02D02_2006", "season-disc-mismatch", 40 * 60);
+    const tmdb = provider(async () => [
+      { id: 66, kind: "tv_show", title: "Tern Signal", year: 2001, aliases: ["Tern Signal Season 1 Disc 2"] },
+      { id: 67, kind: "tv_show", title: "Tern Signal", year: 2006 },
+    ]);
+    await runDiscIdentificationLookup(w.access, tmdb);
+    expect(await w.show(id)).toMatchObject({ result: {
+      identity: { seasonNumber: null, subject: { id: 67 } },
+      provenance: { evidence: { candidate: { yearFit: "corroborated", markers: "unknown" } } },
+    } });
+  } finally { w.close(); }
+});
