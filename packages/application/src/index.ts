@@ -1,5 +1,15 @@
 export {
-  DiscInspectionEvidenceError,
+  readDiscIntakeHistory,
+  readDiscIntakeReport,
+  type ArchiveAttempt,
+  type ArchiveJobReport,
+  type ArchiveRequestHistoryPage,
+  type RecoveryHistoryPage,
+} from "./archive-investigation.js";
+export { DiscIntakeEvidenceError } from "./disc-intake-pagination.js";
+export { archiveJobFailure, archiveReadFailureEvidence, ARCHIVE_PHASE_LABELS, describeArchiveJobFailure } from "./archive-job-failure.js";
+export { formatFailureDetail } from "./failure-detail.js";
+export {
   readDiscInspectionHistory,
   readDiscInspectionReport,
   type DiscInspectionHistoryItem,
@@ -7,7 +17,12 @@ export {
   type DiscInspectionReport,
 } from "./disc-inspection-evidence.js";
 export { DISC_INSPECTION_FAILURE_PRESENTATIONS, DISC_INSPECTION_PHASE_LABELS } from "./disc-inspection-presentation.js";
-export type { DiscInspectionSummary } from "./operations.js";
+export {
+  supportsOperationSummary,
+  type ArchiveRequestSummary,
+  type DiscInspectionSummary,
+  type OriginalArchiveSummary,
+} from "./operations.js";
 export { describeArchiveJobTiming, type ArchiveJobTiming } from "./archive-job-timing.js";
 export type { DiscIntakeDrive, DiscIntakeOverview } from "./disc-intake.js";
 export type { OpticalDriveOrderReview } from "./optical-drive-order.js";

@@ -247,6 +247,26 @@ after a retry. A history item includes its own recorded byte progress, or
 `progress: null` if no measurement is available. Historical records can also
 have unavailable scan or report evidence.
 
+## Archive investigation
+
+```sh
+rip-dvd inspect archive-requests <request-id> --view summary
+rip-dvd inspect archive-jobs <job-id> --view summary
+rip-dvd inspect original-disc-archives <archive-id> --view summary
+rip-dvd disc-intake history archive-requests <request-id>
+rip-dvd disc-intake report archive-requests <request-id> <job-id>
+rip-dvd disc-intake history original-disc-archives <archive-id> --collection recovery-passes
+rip-dvd archive-recovery ranges <recovery-id>
+rip-dvd archive-evidence <archive-id>
+```
+
+Use the Archive Job summary to resolve the request or saved archive for an
+existing job ID. Request history keeps its initial head while paging. To see a
+newly started job, read history again without a cursor. A report stays with
+the supplied parent and job IDs. Recovery pass pages and source ranges are
+bound to the recorded evidence. If a checkpoint changes, start again without
+the older cursor. The summary views omit the full historical collections.
+
 ## Review a Re-archive Mapping Proposal
 
 Use the proposal revisions returned by `catalog-review show`. Pass exactly one

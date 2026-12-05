@@ -1,7 +1,7 @@
-import { createDiscInspectionEvidenceResponse } from "../../../../lib/server/disc-inspection-evidence-route";
+import { createDiscIntakeEvidenceResponse } from "../../../../lib/server/disc-intake-evidence-route";
 
 export const dynamic = "force-dynamic";
 
 export function GET(request: Request): Response {
-  return createDiscInspectionEvidenceResponse("history", request);
+  return createDiscIntakeEvidenceResponse("history", request);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatFailureDetail } from "./failure-detail";
+import { formatFailureDetail } from "./failure-detail.js";
 
 describe("formatFailureDetail", () => {
   it.each([

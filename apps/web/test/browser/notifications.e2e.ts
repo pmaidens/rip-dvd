@@ -174,7 +174,7 @@ test("uses the Settings fallback for unsafe pushes and revalidates untrusted cli
   }
 });
 
-test("opens a labeled Archive Job target using its current shared operation detail", async ({ page }) => {
+test("opens the exact failed Archive Job on its durable Archive Request", async ({ page }) => {
   const discLabel = "SYNTHETIC_NOTIFICATION_DISC";
   const response = await page.request.get("/api/dashboard");
   const { archiveJobs }: DashboardSnapshot = await response.json();
@@ -184,14 +184,16 @@ test("opens a labeled Archive Job target using its current shared operation deta
   if (!job) throw new Error("Expected the failed notification fixture Archive Job");
   const target = `/notifications/target?kind=archive-jobs&id=${encodeURIComponent(job.id)}&source=synthetic-notification`;
   await page.goto(target);
-  await expect(page).toHaveURL(target);
+  const requestUrl = `/discs/requests/${job.archiveRequestId}?attempt=${job.id}&from=notifications`;
+  await expect(page).toHaveURL(requestUrl);
   await expect(page.getByRole("heading", { name: discLabel })).toBeVisible();
-  await expect(page.getByText("failed", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Attempt report" })).toBeFocused();
+  await expect(page.getByLabel("Selectable report text")).toContainText(job.id);
   await page.getByRole("link", { name: "Notification settings", exact: true }).click();
   await expect(page).toHaveURL("/settings#notifications");
   await page.goBack();
-  await expect(page).toHaveURL(target);
-  await expect(page.getByRole("heading", { name: discLabel })).toBeVisible();
+  await expect(page).toHaveURL(requestUrl);
+  await expect(page.getByLabel("Selectable report text")).toContainText(job.id);
 });
 
 test("opens current Recovery details from a supplied recovery notification", async ({ page, context }) => {
@@ -208,12 +210,13 @@ test("opens current Recovery details from a supplied recovery notification", asy
   const payload = recoveryNotificationPayload(recovery.originalDiscArchiveId, archive.detectedDisc.volumeLabel);
   await deliverPush(worker, JSON.stringify(payload));
   await clickNotification(worker, payload.tag);
-  await expect(page).toHaveURL(new RegExp(`/notifications/target\\?kind=original-disc-archives&id=${recovery.originalDiscArchiveId}$`));
+  await expect(page).toHaveURL(`/discs/archives/${recovery.originalDiscArchiveId}?from=notifications`);
   await expect(page.getByRole("heading", { name: "Archive Recovery", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: archive.detectedDisc.volumeLabel, exact: true })).toBeVisible();
   await expect(page.getByText("Current recovery status", { exact: true })).toBeVisible();
   await expect(page.getByText(recovery.recoveryStatus.replaceAll("_", " "), { exact: true })).toBeVisible();
-  await expect(page.getByText("Unrecovered Source", { exact: true })).toBeVisible();
+  await page.getByText("Source and checkpoint evidence", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Unrecovered Source", exact: true })).toBeVisible();
   await expect(page.getByText("Checkpoint reconciliation status", { exact: true })).toBeVisible();
   await expect(page.getByText("CONSISTENCY_FAULT", { exact: true })).toBeVisible();
   expect(context.pages()).toHaveLength(1);

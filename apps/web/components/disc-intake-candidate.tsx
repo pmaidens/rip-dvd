@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
-import { inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
+import { archiveDetailHref, inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import styles from "./disc-intake-candidate.module.css";
@@ -209,7 +209,7 @@ export function DiscIntakeCandidate() {
   useEffect(() => {
     if (!overview || !selection || !focusToRestore.current) return;
     const key = focusToRestore.current;
-    const recordReturn = key.startsWith("inspection:");
+    const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:");
     if (recordReturn && lastKnown) return;
     focusToRestore.current = null;
     const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
@@ -278,6 +278,11 @@ export function DiscIntakeCandidate() {
   function rememberFocus(key: string) {
     window.history.replaceState({ ...window.history.state, [focusKey]: key }, "");
   }
+
+  const insertion = selected?.insertion.state === "inserted" ? selected.insertion : null;
+  const request = insertion?.archiveRequest;
+  const archive = insertion?.originalDiscArchive;
+  const failedJob = insertion?.archiveJob?.status === "failed" ? insertion.archiveJob : null;
 
   const previous = multiple && selected ? adjacent(selected.id, -1) : null;
   const next = multiple && selected ? adjacent(selected.id, 1) : null;
@@ -375,6 +380,17 @@ export function DiscIntakeCandidate() {
               )}
             </div>
           )}
+          {(request || archive) && <div className={styles.inspectionLinks}>
+            {request && <Link href={archiveDetailHref("archive-requests", request.id, { driveId: selected.id })}
+              onNavigate={() => rememberFocus(`archive:${request.id}`)} data-intake-focus={`archive:${request.id}`}>View Archive Request</Link>}
+            {failedJob && request?.id === failedJob.archiveRequestId &&
+              <Link href={archiveDetailHref("archive-requests", request.id, {
+                driveId: selected.id, attemptId: failedJob.id, focus: `archive:${request.id}:report:${failedJob.id}`,
+              })} onNavigate={() => rememberFocus(`archive:${request.id}:report:${failedJob.id}`)}
+                data-intake-focus={`archive:${request.id}:report:${failedJob.id}`}>Investigate Archive Job</Link>}
+            {archive && <Link href={archiveDetailHref("original-disc-archives", archive.id, { driveId: selected.id })}
+              onNavigate={() => rememberFocus(`archive:${archive.id}`)} data-intake-focus={`archive:${archive.id}`}>View Original Disc Archive</Link>}
+          </div>}
         </section>
       )}
     </main>
