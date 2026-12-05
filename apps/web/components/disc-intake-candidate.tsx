@@ -300,9 +300,8 @@ export function DiscIntakeCandidate() {
 
   const inspection = selected?.insertion.state === "empty" ? null : selected?.insertion.inspection;
   const reportAttemptId = inspection?.reportAttemptId;
-  const insertion = selected?.insertion;
-  const recordId = insertion?.state === "inserted" && insertion.discRecord.state === "associated"
-    ? insertion.discRecord.id : null;
+  const insertion = selected?.insertion.state === "inserted" ? selected.insertion : null;
+  const recordId = insertion?.discRecord.state === "associated" ? insertion.discRecord.id : null;
 
   function openIdentification(target: Omit<DiscIdentificationTarget, "historyId">) {
     const historyId = createMutationKey();
@@ -350,7 +349,6 @@ export function DiscIntakeCandidate() {
     window.history.replaceState({ ...window.history.state, [focusKey]: key }, "");
   }
 
-  const insertion = selected?.insertion.state === "inserted" ? selected.insertion : null;
   const request = insertion?.archiveRequest;
   const archive = insertion?.originalDiscArchive;
   const failedJob = insertion?.archiveJob?.status === "failed" ? insertion.archiveJob : null;
@@ -439,7 +437,7 @@ export function DiscIntakeCandidate() {
               aria-label="Next Optical Drive" onClick={() => selectDrive(next.id)}>›</button>}
           </div>
           <DriveObservation drive={selected} lastKnown={lastKnown} identificationAction={
-            recordId && insertion?.state === "inserted" && <button key={recordId} ref={identifyButton} type="button"
+            recordId && insertion && <button key={recordId} ref={identifyButton} type="button"
               data-disc-record-id={recordId} data-drive-id={selected.id}
               onClick={() => openIdentification({
                 discRecordId: recordId, inspectionId: insertion.inspection.id, driveId: selected.id, label: insertion.label,
