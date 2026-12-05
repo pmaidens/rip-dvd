@@ -1350,6 +1350,7 @@ describe("data-access facade", () => {
         "archiving_settings",
         "browser_renditions",
         "catalog_review_evidence_choices",
+        "disc_identification_signing_key",
         "disc_inspection_attempts",
         "disc_inspection_scans",
         "disc_inspections",
@@ -1387,7 +1388,7 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(61);
+    expect(identifierTables).toHaveLength(62);
     expect(
       identifierTables.every(({ name, sql }) =>
         name === "dvd_recovery_storage_preflights"
@@ -1414,8 +1415,8 @@ describe("data-access facade", () => {
                             ? sql.includes("`target_archive_id` text PRIMARY KEY")
                             : name === "mutation_invocations"
                               ? sql.includes("mutation_invocations_key_not_null")
-                              : name === "optical_drive_order"
-                                ? sql.includes("`id` integer PRIMARY KEY") && sql.includes("optical_drive_order_singleton")
+                              : ["optical_drive_order", "disc_identification_signing_key"].includes(name)
+                                ? sql.includes("`id` integer PRIMARY KEY") && sql.includes(`${name}_singleton`)
                                 : sql.includes(`${name}_id_not_null`),
       ),
     ).toBe(true);
@@ -10010,10 +10011,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 27",
+          "select name from __drizzle_migrations order by id desc limit 28",
         )
         .all(),
       ).toEqual([
+        { name: "20261205202335_disc-identification-candidate-signing" },
         { name: "20261205181438_disc-identification" },
         { name: "20261205160916_disc-records" },
         { name: "20261205154553_disc-inspection-evidence" },
@@ -10072,6 +10074,8 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
           name: "20261023003003_ambiguous_gwen_stacy",
         },
       ]);
+    expect(sqlite.prepare("select id, length(secret) as secretLength from disc_identification_signing_key").all())
+      .toEqual([{ id: 1, secretLength: 64 }]);
     expect(
       sqlite
         .prepare(
