@@ -465,7 +465,7 @@ test("keeps Previous discs reachable without drives and returns focus when a pag
   const inspectionId = (() => {
     try {
       const variant = `${info.project.name}-${info.retry}`;
-      const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-previous-${variant}`, isPresent: true });
+      const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-previous-${variant}`, isEnabled: true, isPresent: true });
       const { claim, inspection } = access.discInspections.beginOrResume({
         opticalDriveId: drive.id, mediaGeneration: `synthetic-previous-${variant}`, mediaCapacityBytes: null,
       });
