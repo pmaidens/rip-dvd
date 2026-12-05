@@ -367,8 +367,9 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess) {
     if (current && inspection) addMembership("inspection", inspection.id, [current]);
     if (disconnected) addMembership("drive", drive.id, [intakeConditions.disconnected]);
     const override = !enabled ? intakeConditions.disabled : disconnected ? intakeConditions.disconnected : null;
+    const observation = !override && inspection ? describeInspection(access, inspection) : null;
     return () => ({
-      insertion: { state: "unknown" as const, inspection: !override && inspection ? describeInspection(access, inspection) : null },
+      insertion: { state: "unknown" as const, inspection: observation },
       presentation: intakePresentation([current ?? intakeConditions.unknown], null, override),
     });
   }

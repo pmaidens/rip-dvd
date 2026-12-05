@@ -80,6 +80,47 @@ it("refresh, updates and reconnection carry the same complete persisted drive me
   }
 });
 
+it("captures the failed report link for an unknown insertion inside the overview snapshot", async () => {
+  const [writer, reader] = fixture.createPair();
+  const drive = writer.catalog.upsertOpticalDrive({
+    devicePath: "/dev/synthetic-capacity-unknown", isEnabled: true, isPresent: true,
+  });
+  const { inspection, claim } = writer.discInspections.beginOrResume({
+    opticalDriveId: drive.id, mediaGeneration: "synthetic-capacity-unknown", mediaCapacityBytes: null,
+  });
+  writer.discInspections.record(claim!, { type: "fail", reasonCode: "drive_not_ready" });
+  const attempt = writer.discInspections.listAttempts(inspection.id)[0]!;
+  const guardedReader: typeof reader = {
+    ...reader,
+    readConsistentSnapshot(read) {
+      return reader.readConsistentSnapshot((snapshot) => {
+        let reading = true;
+        try {
+          return read({
+            ...snapshot,
+            discInspections: {
+              ...snapshot.discInspections,
+              findAttempt(...args) {
+                if (!reading) throw new Error("Attempt read after the overview snapshot closed");
+                return snapshot.discInspections.findAttempt(...args);
+              },
+            },
+          });
+        } finally {
+          reading = false;
+        }
+      });
+    },
+  };
+  const response = await createDiscIntakeRoute(() => guardedReader);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ drives: [{
+    id: drive.id, insertion: {
+      state: "unknown", inspection: { id: inspection.id, status: "failed", reportAttemptId: attempt.id },
+    },
+  }] });
+});
+
 it("fails an unavailable observation rather than sending an empty overview", async () => {
   const unavailable = () => { throw new Error("Synthetic unavailable persistence"); };
   const signal = new AbortController().signal;
