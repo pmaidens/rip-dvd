@@ -94,6 +94,9 @@ test("keeps the Archive Job report through retry, replacement, reload and Overvi
     await expect(report).toHaveText(text!);
     await capture(page, `archive-report-${variant}`);
 
+    await expect(page.getByRole("list", { name: "Current action availability" })).toBeVisible();
+    await expect(page.getByText("Elapsed time", { exact: false })).toBeVisible();
+
     const headerRead = (url: URL) => url.pathname === "/api/operations" && url.searchParams.get("id") === request.id;
     const historyRead = (url: URL) => url.pathname === "/api/disc-intake/history" && url.searchParams.get("id") === request.id;
     for (const match of [headerRead, historyRead]) {
