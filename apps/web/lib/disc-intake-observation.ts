@@ -32,7 +32,7 @@ export function watchDiscIntake({ onOverview, onStatus }: {
     const controller = new AbortController();
     cycle = controller;
     const { signal } = controller;
-    onStatus("connecting");
+    if (refresh) onStatus("connecting");
 
     const apply = (snapshot: unknown) => {
       if (!receivedOverview(snapshot)) throw new Error("Unexpected Disc intake overview");

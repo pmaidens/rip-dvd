@@ -226,16 +226,22 @@ test("retires old observations and keeps progress frozen until fresh facts arriv
   await expect(page.getByText("Estimated time remaining 55s")).toHaveCount(0);
   await expect(page.getByText("Provisional, job status unconfirmed")).toBeVisible();
   await expect(page.getByText("38% of copy processed")).toBeVisible();
+  const retryConnection = page.getByRole("button", { name: "Retry connection", exact: true });
+  await retryConnection.focus();
   await backend.waitForSources(2);
   await backend.dispatch("open");
   await backend.observe(snapshot({ middle: replacement }), 0);
   await expect(page.getByText("38% of copy processed")).toBeVisible();
   await expect(page.getByText("Current observations")).toHaveCount(0);
+  await expect(retryConnection).toBeFocused();
+  await backend.dispatch("error");
+  await backend.waitForSources(3);
+  await expect(retryConnection).toBeFocused();
 
   let release = () => {};
   const held = new Promise<DiscIntakeOverview>((resolve) => { release = () => resolve(snapshot({ middle: replacement })); });
   backend.respondWith(() => held);
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await retryConnection.click();
   await expect.poll(backend.reads).toBe(2);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await expect.poll(backend.reads).toBe(3);
@@ -245,8 +251,8 @@ test("retires old observations and keeps progress frozen until fresh facts arriv
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
   release();
-  await backend.waitForSources(3);
-  await backend.observe(snapshot({ middle: replacement }), 1);
+  await backend.waitForSources(4);
+  await backend.observe(snapshot({ middle: replacement }), 2);
   await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
   await expect(page.getByText("Provisional, job status unconfirmed")).toHaveCount(0);
   await expect(page.getByText("38% of copy processed")).toHaveCount(0);
