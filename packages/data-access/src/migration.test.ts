@@ -542,24 +542,26 @@ it("keeps the fresh and published bounded migration paths intact", () => {
     databasePath,
     migrationsFolder: boundedMigrationsFolder,
   });
-  const drive = boundedAccess.catalog.upsertOpticalDrive({
-    devicePath: "/dev/fixture-bounded",
-    isEnabled: true,
-    isPresent: true,
-  });
   boundedAccess.close();
 
   // Seed the historical schema directly. Today's ORM includes columns that
   // this intentionally bounded migration subset does not have yet.
+  const driveId = "fixture-bounded-drive";
   const inspectionId = "fixture-bounded-inspection";
   const publishedSqlite = new DatabaseSync(databasePath);
+  publishedSqlite.prepare(`
+    INSERT INTO optical_drives (
+      id, device_path, is_enabled, configuration_default_resolved,
+      is_configured_target, is_present, last_seen_at, created_at, updated_at
+    ) VALUES (?, '/dev/fixture-bounded', 1, 1, 0, 1, 1, 1, 1)
+  `).run(driveId);
   publishedSqlite.prepare(`
     INSERT INTO disc_inspections (
       id, optical_drive_id, media_generation, stable_observation_count,
       settling_started_at, settling_reset_count, phase_started_at,
       attempt_started_at, started_at, created_at, updated_at
     ) VALUES (?, ?, 'fixture-bounded-generation', 0, 1, 0, 1, 1, 1, 1, 1)
-  `).run(inspectionId, drive.id);
+  `).run(inspectionId, driveId);
   expect(publishedSqlite.prepare(`
     SELECT phase, stable_observation_count, settling_baseline_capacity_bytes
     FROM disc_inspections WHERE id = ?
@@ -586,6 +588,8 @@ it("keeps the fresh and published bounded migration paths intact", () => {
       settlingBaselineCapacityBytes: null,
     }),
   ]);
+  expect(currentAccess.catalog.listOpticalDrives()).toMatchObject([{ id: driveId }]);
+  expect(currentAccess.catalog.listOpticalDriveEmptyObservations().size).toBe(0);
   currentAccess.close();
 
   const sqlite = new DatabaseSync(databasePath);

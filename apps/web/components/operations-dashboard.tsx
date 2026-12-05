@@ -2865,6 +2865,7 @@ export function OperationsDashboard({
           <p className="dashboard-summary">{copy.summary}</p>
         </div>
         <div className="dashboard-controls">
+          {page === "discs" && <Link href="/discs/candidate">Open Disc intake candidate</Link>}
           <DashboardConnectionStatus
             connectionStatus={pageConnectionStatus}
             streamStatus={streamStatus}

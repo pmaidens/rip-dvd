@@ -1,0 +1,323 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import type { DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
+
+const candidate = "/discs/candidate";
+const observedAt = "2026-01-08T10:00:08Z";
+const startedAt = "2026-01-08T10:00:00Z";
+const empty = { state: "empty", observedAt } as const;
+const unknown = { state: "unknown" } as const;
+const archiving = {
+  state: "inserted", observedAt, label: "Synthetic feature disc",
+  inspection: { id: "synthetic-insertion", status: "completed", phase: "confirming_media", retryRequested: false, rateBytesPerSecond: null, etaSeconds: null },
+  detectedDisc: { id: "synthetic-disc" },
+  archiveRequest: { id: "synthetic-request", status: "running" }, unavailable: [],
+  archiveJob: {
+    id: "synthetic-job", archiveRequestId: "synthetic-request", discInspectionId: "synthetic-insertion", status: "running", phase: "copying",
+    progress: { percent: 38, etaSeconds: 55 },
+    timing: { state: "running", elapsedSeconds: 8, startedAt, completedAt: null, observedAt },
+  },
+  originalDiscArchive: null, archiveRecovery: null, checkpoint: null,
+} as const;
+const replacement = {
+  ...archiving, label: "Synthetic replacement disc",
+  inspection: { ...archiving.inspection, id: "synthetic-replacement-insertion", status: "failed" },
+  detectedDisc: null, archiveRequest: null, archiveJob: null,
+} as const;
+const completedJob = {
+  ...archiving.archiveJob, status: "completed", progress: null,
+  timing: { ...archiving.archiveJob.timing, state: "final", elapsedSeconds: 14, completedAt: "2026-01-08T10:00:14Z" },
+} as const;
+const terminal = {
+  ...archiving, archiveRequest: { ...archiving.archiveRequest, status: "fulfilled" },
+  originalDiscArchive: { id: "synthetic-archive", initialJob: completedJob },
+  archiveJob: completedJob,
+} as const;
+
+function snapshot({ middle = archiving, enabled = true, connected = true }:
+  { middle?: unknown; enabled?: boolean; connected?: boolean } = {}): DiscIntakeOverview {
+  // Fixtures model responses over the wire, including opaque public IDs.
+  return { schemaVersion: 1, observedAt, drives: [
+    { id: "synthetic-a", name: "Optical Drive (drive 1)", hardwareName: null,
+      configuration: { enabled: false }, connection: { state: "disconnected", lastSeenAt: observedAt }, insertion: unknown },
+    { id: "synthetic-b", name: "Optical Drive (drive 2)", hardwareName: "Synthetic DVD drive",
+      configuration: { enabled }, connection: { state: connected ? "connected" : "disconnected", lastSeenAt: observedAt }, insertion: middle },
+    { id: "synthetic-c", name: "Optical Drive (drive 3)", hardwareName: null,
+      configuration: { enabled: true }, connection: { state: "connected", lastSeenAt: observedAt }, insertion: empty },
+  ] as DiscIntakeDrive[] };
+}
+
+const selector = (page: Page) => page.getByRole("group", { name: "Choose an Optical Drive" });
+const chip = (page: Page, index: number) => selector(page).getByRole("button", { name: `Optical Drive (drive ${index})`, exact: false });
+const selected = (page: Page, index: number) => page.getByRole("heading", { name: `Optical Drive (drive ${index})`, exact: true });
+const next = (page: Page) => page.getByRole("button", { name: "Next Optical Drive", exact: true });
+const zoom = (page: Page, width: number) => page.setViewportSize({ width, height: 860 });
+
+async function controlObservations(page: Page, original = snapshot()) {
+  let respond = () => Promise.resolve(original);
+  let reads = 0;
+  await page.route((url) => url.pathname === "/api/disc-intake", async (route) => {
+    reads++;
+    const body = await respond();
+    await route.fulfill({ json: body }).catch(() => {
+      // Superseded fetches are aborted before the held fixture can answer.
+    });
+  });
+  await page.addInitScript(() => {
+    class SyntheticIntakeSource extends EventTarget {
+      close() { /* The test can still deliver a late message to a retired callback. */ }
+      constructor() {
+        super();
+        sources.push(this);
+      }
+    }
+    const sources: SyntheticIntakeSource[] = [];
+    Object.assign(window, { syntheticIntakeSources: sources });
+    Object.defineProperty(window, "EventSource", { value: SyntheticIntakeSource });
+  });
+  const dispatch = async (event: string, value: DiscIntakeOverview | null = null, at = -1) => {
+    await page.evaluate(({ event, value, at }) => {
+      const sources = (window as unknown as { syntheticIntakeSources: EventTarget[] }).syntheticIntakeSources;
+      sources.at(at)!.dispatchEvent(value ? new MessageEvent(event, { data: JSON.stringify(value) }) : new Event(event));
+    }, { event, value, at });
+  };
+  return {
+    dispatch,
+    observe: (value: DiscIntakeOverview, at = -1) => dispatch("disc-intake", value, at),
+    respondWith: (next: () => Promise<DiscIntakeOverview>) => { respond = next; },
+    reads: () => reads,
+    waitForSources: async (count: number) => expect.poll(() => page.evaluate(() =>
+      (window as unknown as { syntheticIntakeSources: EventTarget[] }).syntheticIntakeSources.length)).toBe(count),
+  };
+}
+
+async function capture(page: Page, name: string) {
+  const directory = process.env.RIP_DVD_DISC_INTAKE_REVIEW_DIR;
+  if (!directory) return;
+  mkdirSync(directory, { recursive: true });
+  await page.screenshot({ path: join(directory, `${name}.png`), fullPage: true, animations: "disabled" });
+}
+
+test("opens the installed candidate from Disc intake and can return to operator actions", async ({ page }) => {
+  await page.goto("/discs");
+  await page.getByRole("link", { name: "Open Disc intake candidate" }).click();
+  await expect(page).toHaveURL(/\/discs\/candidate/);
+  await expect(page.getByRole("heading", { name: "Disc intake candidate" })).toBeVisible();
+  await expect(page.getByText("Current observations")).toBeVisible();
+  await page.getByRole("link", { name: "Open Disc intake actions" }).click();
+  await expect(page).toHaveURL("/discs");
+});
+
+test("selects directly and wraps with accessible controls at desktop, tablet and phone widths", async ({ page }, info) => {
+  const desktop = info.project.name === "desktop";
+  await controlObservations(page);
+  await page.goto(candidate);
+  await expect(selected(page, 2)).toBeVisible();
+  const historyLength = await page.evaluate(() => window.history.length);
+
+  for (const width of desktop ? [1440, 820] : [390]) {
+    await zoom(page, width);
+    await chip(page, 2).click();
+    await expect(chip(page, 2)).toHaveAttribute("aria-pressed", "true");
+    if (width === 1440) await capture(page, "disc-intake-desktop-archiving");
+    await chip(page, 1).focus();
+    await expect(chip(page, 1)).toHaveAccessibleName(/Optical Drive \(drive 1\).*Disabled/);
+    await chip(page, 1).press("ArrowLeft");
+    await expect(chip(page, 3)).toBeFocused();
+    await expect(selected(page, 3)).toBeVisible();
+    await next(page).click();
+    await expect(selected(page, 1)).toBeVisible();
+    await expect(next(page)).toBeFocused();
+    await page.getByRole("button", { name: "Show Optical Drive (drive 2)" }).click();
+    await expect(selected(page, 2)).toBeVisible();
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    await refresh.press("ArrowRight");
+    await expect(selected(page, 2)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await expect(page).toHaveURL(/drive=synthetic-b/);
+  expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
+  if (!desktop) {
+    await page.addStyleTag({ content: "html { font-size: 125%; }" });
+    await next(page).click();
+    await expect(selected(page, 3)).toBeVisible();
+    await chip(page, 2).click();
+    await expect(selected(page, 2)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  }
+});
+
+test("keeps selection and focus through empty, replacement, disconnection, refresh and browser history", async ({ page }, info) => {
+  const backend = await controlObservations(page);
+  await page.goto(`${candidate}?drive=synthetic-b`);
+  await backend.waitForSources(1);
+  await chip(page, 2).focus();
+  await backend.observe(snapshot({ middle: empty }));
+  await expect(page.getByRole("status").filter({ hasText: "No disc inserted" })).toBeVisible();
+  await backend.observe(snapshot({ middle: replacement }));
+  await expect(page.getByRole("heading", { name: "Synthetic replacement disc" })).toBeVisible();
+  await expect(chip(page, 2)).toBeFocused();
+  if (info.project.name === "narrow-mobile") await capture(page, "disc-intake-phone-inspection-failure");
+  if (info.project.name === "desktop") {
+    await zoom(page, 820);
+    await capture(page, "disc-intake-tablet-replacement");
+  }
+  const disconnected = snapshot({ middle: unknown, enabled: false, connected: false });
+  await backend.observe(disconnected);
+  await expect(chip(page, 2)).toBeFocused();
+  await expect(selected(page, 2)).toBeVisible();
+  await expect(page.getByText("Disconnected", { exact: true })).toBeVisible();
+  backend.respondWith(async () => disconnected);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("Current observations")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeFocused();
+
+  await chip(page, 2).focus();
+  await page.getByRole("link", { name: "Open Disc intake actions" }).click();
+  await expect(page).toHaveURL("/discs");
+  await page.goBack();
+  await expect(selected(page, 2)).toBeVisible();
+  await expect(chip(page, 2)).toBeFocused();
+  await page.goForward();
+  await expect(page).toHaveURL("/discs");
+});
+
+test("honors explicit links over per-tab memory and handles absent, single and zero drives", async ({ page, context }) => {
+  const backend = await controlObservations(page);
+  await page.goto(candidate);
+  await chip(page, 3).click();
+  const otherTab = await context.newPage();
+  await controlObservations(otherTab);
+  await otherTab.goto(candidate);
+  await expect(selected(otherTab, 3)).toBeVisible();
+  await otherTab.goto(`${candidate}?drive=synthetic-a`);
+  await expect(selected(otherTab, 1)).toBeVisible();
+  await page.goto(candidate);
+  await expect(selected(page, 3)).toBeVisible();
+  await page.goto(`${candidate}?drive=synthetic-missing`);
+  await expect(page.getByText(/selected Optical Drive is unavailable/)).toBeVisible();
+  await chip(page, 2).click();
+  await expect(selected(page, 2)).toBeVisible();
+  const fallback = snapshot({ enabled: false });
+  fallback.drives = fallback.drives.map((drive) => ({ ...drive, configuration: { enabled: false } }));
+  backend.respondWith(async () => fallback);
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+  await page.goto(candidate);
+  await expect(selected(page, 1)).toBeVisible();
+  backend.respondWith(async () => ({ ...fallback, drives: [fallback.drives[0]!] }));
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(next(page)).toHaveCount(0);
+  backend.respondWith(async () => ({ ...fallback, drives: [] }));
+  await page.goto(candidate);
+  await expect(page.getByText("No Optical Drives registered.")).toBeVisible();
+  await expect(selector(page)).toHaveCount(0);
+});
+
+test("retires old observations and keeps progress frozen until fresh facts arrive", async ({ page }) => {
+  const backend = await controlObservations(page);
+  await page.goto(candidate);
+  await backend.waitForSources(1);
+  await expect(page.getByText("38% of copy processed")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "38% of copy processed" })).toHaveCount(0);
+  await expect(page.getByText("Estimated time remaining 55s")).toBeVisible();
+  await backend.dispatch("error");
+  await expect(page.getByText("Last known.", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Estimated time remaining 55s")).toHaveCount(0);
+  await expect(page.getByText("Provisional, job status unconfirmed")).toBeVisible();
+  await expect(page.getByText("38% of copy processed")).toBeVisible();
+  const retryConnection = page.getByRole("button", { name: "Retry connection", exact: true });
+  await retryConnection.focus();
+  await backend.waitForSources(2);
+  await backend.dispatch("open");
+  await backend.observe(snapshot({ middle: replacement }), 0);
+  await expect(page.getByText("38% of copy processed")).toBeVisible();
+  await expect(page.getByText("Current observations")).toHaveCount(0);
+  await expect(retryConnection).toBeFocused();
+  await backend.dispatch("error");
+  await backend.waitForSources(3);
+  await expect(retryConnection).toBeFocused();
+
+  let release = () => {};
+  const held = new Promise<DiscIntakeOverview>((resolve) => { release = () => resolve(snapshot({ middle: replacement })); });
+  backend.respondWith(() => held);
+  await retryConnection.click();
+  await expect.poll(backend.reads).toBe(2);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect.poll(backend.reads).toBe(3);
+  // The third request captured the held response too. A manual Refresh
+  // supersedes both before it supplies the terminal observation.
+  backend.respondWith(async () => snapshot({ middle: terminal }));
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
+  release();
+  await backend.waitForSources(4);
+  await backend.observe(snapshot({ middle: replacement }), 2);
+  await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
+  await expect(page.getByText("Provisional, job status unconfirmed")).toHaveCount(0);
+  await expect(page.getByText("38% of copy processed")).toHaveCount(0);
+
+  await backend.observe(snapshot({ middle: {
+    ...terminal, archiveJob: null, archiveRequest: { id: "synthetic-rearchive", status: "pending" },
+  } }));
+  await expect(page.getByRole("status").filter({ hasText: "Archive requested" })).toBeVisible();
+  await expect(page.getByText("Original Disc Archive saved", { exact: true })).toBeVisible();
+  await expect(page.getByText("Final duration: 14s", { exact: true })).toBeVisible();
+
+  await backend.observe(snapshot({ middle: {
+    ...replacement,
+    inspection: { ...replacement.inspection, status: "running", phase: "hashing_content", rateBytesPerSecond: 640 },
+  } }));
+  await expect(page.getByText("Read rate 640 B/s")).toBeVisible();
+  await backend.dispatch("error");
+  await expect(page.getByText("Read rate 640 B/s")).toHaveCount(0);
+});
+
+test("swipes between drives while leaving vertical touch scrolling to the browser", async ({ browser }, info) => {
+  test.skip(info.project.name !== "narrow-mobile", "Touch gesture coverage runs at phone width");
+  const directory = process.env.RIP_DVD_DISC_INTAKE_REVIEW_DIR;
+  const context = await browser.newContext({
+    baseURL: info.project.use.baseURL,
+    viewport: { width: 390, height: 470 },
+    hasTouch: true, isMobile: true, reducedMotion: "reduce",
+    ...(directory ? { recordVideo: { dir: info.outputPath("recording"), size: { width: 390, height: 470 } } } : {}),
+  });
+  const page = await context.newPage();
+  try {
+    const backend = await controlObservations(page);
+    await page.goto(candidate);
+    await backend.waitForSources(1);
+    const media = page.getByRole("region", { name: "Optical Drives" }).locator('[data-inserted="true"]').first();
+    await media.scrollIntoViewIfNeeded();
+    const box = (await media.boundingBox())!;
+    const session = await context.newCDPSession(page);
+    const gesture = async (startX: number, startY: number, dx: number, dy: number) => {
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: startX, y: startY }] });
+      for (let step = 1; step <= 8; step++) {
+        await session.send("Input.dispatchTouchEvent", {
+          type: "touchMove", touchPoints: [{ x: startX + dx * step / 8, y: startY + dy * step / 8 }],
+        });
+      }
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const initialScroll = await page.evaluate(() => window.scrollY);
+    await gesture(x, y, 0, -95);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(initialScroll);
+    await expect(selected(page, 2)).toBeVisible();
+    await media.scrollIntoViewIfNeeded();
+    const scrolledBox = (await media.boundingBox())!;
+    await gesture(x, scrolledBox.y + scrolledBox.height / 2, -68, 0);
+    await expect(selected(page, 3)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show Optical Drive (drive 1)" }))
+      .toHaveCSS("transition-duration", "0s");
+  } finally {
+    await context.close();
+  }
+  const video = page.video();
+  if (directory && video) {
+    mkdirSync(directory, { recursive: true });
+    await video.saveAs(join(directory, "disc-intake-phone-touch.webm"));
+  }
+});

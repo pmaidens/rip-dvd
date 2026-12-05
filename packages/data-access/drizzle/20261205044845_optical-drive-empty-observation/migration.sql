@@ -1,0 +1,1 @@
+ALTER TABLE `optical_drives` ADD `empty_observed_at` integer;

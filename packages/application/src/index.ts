@@ -1,4 +1,6 @@
 export { describeArchiveJobTiming, type ArchiveJobTiming } from "./archive-job-timing.js";
+export type { DiscIntakeDrive, DiscIntakeOverview } from "./disc-intake.js";
+import { readDiscIntakeOverview } from "./disc-intake.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
 import { inspectEncodeOutputRenditionAvailability, requestEncodeOutputRendition, inspectBrowserRendition } from "./encode-output-rendition.js";
 import { inspectEncodingReadiness, listEncodingReadinessArchives } from "./encoding-readiness.js";
@@ -356,6 +358,7 @@ export function createApplicationOperations(
     ...createNotificationOperations(access),
     health: () => access.checkHealth(),
     readiness: () => access.readConsistentSnapshot(readDeploymentReadiness),
+    readDiscIntakeOverview: () => access.readConsistentSnapshot(readDiscIntakeOverview),
     readArchivingSettings: () => ({
       schemaVersion: 1,
       ...access.archivingSettings.read(),

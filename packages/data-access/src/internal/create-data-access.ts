@@ -7394,6 +7394,7 @@ export function createDataAccessInternal(
     reader: Pick<typeof database, "select">,
     disc: typeof detectedDiscs.$inferSelect,
     currentBytes: number | null,
+    rearchivesOnly = false,
   ) {
     // An Archive click can arrive after the DVD moved to the drive that admitted it.
     const sourceBytes = currentBytes ?? declaredByteCountFromCompletedInspections(reader, disc.id);
@@ -7412,7 +7413,8 @@ export function createDataAccessInternal(
       .where(and(
         inArray(archiveRequests.status, activeArchiveRequestStatuses),
         eq(requestedDetectedDiscRecords.discKind, "dvd"),
-        eq(requestedDetectedDiscRecords.fingerprint, disc.fingerprint),
+        rearchivesOnly ? isNotNull(archiveRequests.rearchiveSourceArchiveId) :
+          eq(requestedDetectedDiscRecords.fingerprint, disc.fingerprint),
         ne(requestedDetectedDiscRecords.id, disc.id),
       ))
       .limit(ACTIVE_ARCHIVE_REQUEST_IDENTITY_LIMIT + 1)
@@ -7481,9 +7483,25 @@ export function createDataAccessInternal(
     )[0] ?? null;
   }
 
+  function updateOpticalDriveEmptyObservation(
+    writer: Pick<MutationTransaction, "update">,
+    opticalDriveId: OpticalDriveId,
+    observedAt: Date | null,
+  ): void {
+    writer.update(opticalDrives).set({ emptyObservedAt: observedAt }).where(and(
+      eq(opticalDrives.id, opticalDriveId),
+      observedAt === null ? isNotNull(opticalDrives.emptyObservedAt) : and(
+        isNull(opticalDrives.emptyObservedAt),
+        eq(opticalDrives.isPresent, true),
+        eq(opticalDrives.isEnabled, true),
+      ),
+    )).run();
+  }
+
   function currentDvdArchiveSource(
     reader: Pick<typeof database, "select">,
     match: SQL | undefined,
+    statuses: readonly DetectedDiscStatus[] = ["scanned", "approved"],
   ) {
     return reader.select({
       disc: detectedDiscs,
@@ -7501,22 +7519,27 @@ export function createDataAccessInternal(
         eq(opticalDrives.isPresent, true),
         eq(opticalDrives.isEnabled, true),
         eq(detectedDiscs.discKind, "dvd"),
-        inArray(detectedDiscs.status, ["scanned", "approved"]),
+        inArray(detectedDiscs.status, statuses),
       )).get();
   }
 
-  function findMatchingArchiveRequestOnOtherDrive(detectedDiscId: DetectedDiscId): ArchiveRequest | null {
-    const source = currentDvdArchiveSource(database, eq(discInspections.detectedDiscId, detectedDiscId));
+  function findMatchingArchiveRequestOnOtherDrive(detectedDiscId: DetectedDiscId, includeArchivedDiscContinuation: boolean): ArchiveRequest | null {
+    const source = currentDvdArchiveSource(database, eq(discInspections.detectedDiscId, detectedDiscId),
+      includeArchivedDiscContinuation ? ["scanned", "approved", "archived"] : undefined);
     if (!source || source.totalBytes === null) return null;
-    const active = matchingActiveArchiveRequestsOnOtherDrives(database, source.disc, source.totalBytes);
+    const archived = source.disc.status === "archived";
+    const active = matchingActiveArchiveRequestsOnOtherDrives(database, source.disc, source.totalBytes, archived);
     if (active.length > 1) {
       throw new DomainInvariantError("Disc identity matches multiple active Archive Requests");
     }
     return active[0]?.request ??
-      latestMatchingCancelledArchiveRequest(database, source.disc, source.totalBytes);
+      (archived ? null : latestMatchingCancelledArchiveRequest(database, source.disc, source.totalBytes));
   }
 
-  function findRelevantArchiveRequestForDetectedDisc(detectedDiscId: DetectedDiscId): ArchiveRequest | null {
+  function findRelevantArchiveRequestForDetectedDisc(
+    detectedDiscId: DetectedDiscId,
+    { includeArchivedDiscContinuation = false }: { includeArchivedDiscContinuation?: boolean } = {},
+  ): ArchiveRequest | null {
     const ownedRequest = database
       .select()
       .from(archiveRequests)
@@ -7551,7 +7574,7 @@ export function createDataAccessInternal(
     );
     const matchingRequest = localRequests.some(isActive)
       ? null
-      : findMatchingArchiveRequestOnOtherDrive(detectedDiscId);
+      : findMatchingArchiveRequestOnOtherDrive(detectedDiscId, includeArchivedDiscContinuation);
     const relevantRequest = (matchingRequest === null
       ? localRequests
       : [...localRequests, matchingRequest]).sort((left, right) => {
@@ -15454,6 +15477,10 @@ export function createDataAccessInternal(
         catalog: {
           listOpticalDrives: (options) =>
             access.catalog.listOpticalDrives(options),
+          listOpticalDriveEmptyObservations: () =>
+            access.catalog.listOpticalDriveEmptyObservations(),
+          findOriginalDiscArchiveIdForDetectedDisc: (id) =>
+            access.catalog.findOriginalDiscArchiveIdForDetectedDisc(id),
           listDetectedDiscs: (statuses, options) =>
             access.catalog.listDetectedDiscs(statuses, options),
           listOriginalDiscArchives: (options) =>
@@ -15524,8 +15551,8 @@ export function createDataAccessInternal(
         },
         archiveRequests: {
           find: (id) => access.archiveRequests.find(id),
-          findRelevantForDetectedDisc: (id) =>
-            access.archiveRequests.findRelevantForDetectedDisc(id),
+          findRelevantForDetectedDisc: (id, options) =>
+            access.archiveRequests.findRelevantForDetectedDisc(id, options),
           list: (statuses, options) =>
             access.archiveRequests.list(statuses, options),
           listForDetectedDisc: (id) =>
@@ -15735,6 +15762,13 @@ export function createDataAccessInternal(
             }
           }
 
+          transaction.update(opticalDrives)
+            .set({ emptyObservedAt: null })
+            .where(and(
+              isNotNull(opticalDrives.emptyObservedAt),
+              or(eq(opticalDrives.isPresent, false), eq(opticalDrives.isEnabled, false)),
+            )).run();
+
           return transaction
             .select(opticalDriveSelection)
             .from(opticalDrives)
@@ -15770,6 +15804,7 @@ export function createDataAccessInternal(
                   ? { configurationDefaultResolved: true }
                   : {}),
                 isPresent: input.isPresent,
+                ...(!input.isPresent || input.isEnabled === false ? { emptyObservedAt: null } : {}),
                 lastSeenAt: timestamp,
                 updatedAt: timestamp,
               })
@@ -15862,6 +15897,20 @@ export function createDataAccessInternal(
           .where(condition)
           .orderBy(asc(opticalDrives.devicePath))
           .all();
+      },
+
+      listOpticalDriveEmptyObservations() {
+        const rows = database.select({ id: opticalDrives.id, observedAt: opticalDrives.emptyObservedAt })
+          .from(opticalDrives).where(isNotNull(opticalDrives.emptyObservedAt)).all();
+        return new Map(rows.flatMap(({ id, observedAt }) => observedAt === null ? [] : [[id, observedAt]]));
+      },
+
+      findOriginalDiscArchiveIdForDetectedDisc(id) {
+        const disc = database.select({ fingerprint: detectedDiscs.fingerprint, discKind: detectedDiscs.discKind })
+          .from(detectedDiscs).where(and(eq(detectedDiscs.id, id), eq(detectedDiscs.status, "archived"))).get();
+        if (disc === undefined) return null;
+        const archive = findOriginalArchiveByFingerprintOrContentIdAlias(disc.fingerprint);
+        return archive?.discKind === disc.discKind ? archive.id : null;
       },
 
       registerDetectedDisc(input) {
@@ -21060,6 +21109,9 @@ export function createDataAccessInternal(
               "Disc Inspection requires an enabled, present Optical Drive",
             );
           }
+          if (mediaCapacityBytes !== null && drive.emptyObservedAt !== null) {
+            updateOpticalDriveEmptyObservation(transaction, drive.id, null);
+          }
           let current = transaction
             .select()
             .from(discInspections)
@@ -21540,6 +21592,9 @@ export function createDataAccessInternal(
             stableObservationCount >=
               DISC_INSPECTION_SETTLING_OBSERVATION_TARGET &&
             quietWindowElapsed >= DISC_INSPECTION_SETTLING_QUIET_WINDOW_MS;
+          if (mediaCapacityBytes !== null) {
+            updateOpticalDriveEmptyObservation(transaction, current.opticalDriveId, null);
+          }
           const observed = requireRow(
             transaction
               .update(discInspections)
@@ -22050,6 +22105,8 @@ export function createDataAccessInternal(
           }
 
           recordAttempt("aborted", event.reasonCode);
+          updateOpticalDriveEmptyObservation(transaction, current.opticalDriveId,
+            event.reasonCode === "no_medium" ? timestamp : null);
           const cachedProgress = inspectionProgress.get(current.id);
           const latestProgress = cachedProgress?.token === claim.claimToken
             ? cachedProgress
@@ -22161,17 +22218,14 @@ export function createDataAccessInternal(
               ),
             )
             .get();
-          if (!current) {
-            return null;
-          }
-          if (
-            input.mediaGeneration !== undefined &&
-            input.mediaGeneration === current.mediaGeneration
-          ) {
+          if (current && input.mediaGeneration === current.mediaGeneration) {
             return current;
           }
-          inspectionProgress.delete(current.id);
           const reasonCode = input.reasonCode ?? "no_medium";
+          updateOpticalDriveEmptyObservation(transaction, input.opticalDriveId,
+            reasonCode === "no_medium" ? timestamp : null);
+          if (!current) return null;
+          inspectionProgress.delete(current.id);
           if (
             reasonCode === "no_medium" &&
             input.discardUnprovenInspectionId === current.id &&

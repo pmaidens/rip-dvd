@@ -199,6 +199,7 @@ export const opticalDrives = sqliteTable(
       .notNull()
       .default(true),
     lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }).notNull(),
+    emptyObservedAt: integer("empty_observed_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
