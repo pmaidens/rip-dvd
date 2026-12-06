@@ -1,8 +1,14 @@
-import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { inspectDvd } from "./disc-inspection-fixture";
+
+function writeArchiveFixture(archivePath: string, sizeBytes: number) {
+  const bytes = Buffer.alloc(sizeBytes);
+  bytes.write(basename(archivePath));
+  writeFileSync(archivePath, bytes);
+}
 
 test("opens standalone Archive Review and follows saved evidence before Cataloging", async ({ page, request }, info) => {
   const variant = info.project.name === "desktop" ? "desktop" : "mobile";
@@ -115,20 +121,22 @@ test("opens the linked Disc Catalog from a saved archive", async ({ page }, info
       devicePath: `/dev/synthetic-archive-review-link-${info.project.name}`, isEnabled: true, isPresent: true,
     });
     const { disc, inspection } = await inspectDvd(access, drive.id, label, 2300);
-    if (!inspection.discRecordId) throw new Error("Expected a synthetic Disc Record");
+    const { discRecordId, mediaCapacityBytes } = inspection;
+    if (!discRecordId || !mediaCapacityBytes) throw new Error("Expected a complete synthetic Disc Inspection");
+    const archivePath = resolve(root, "originals", `synthetic-review-${info.project.name}.iso`);
+    writeArchiveFixture(archivePath, mediaCapacityBytes);
     access.catalog.updateDetectedDiscStatus(disc.id, "approved");
     const archive = access.catalog.createOriginalDiscArchive({
       detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
-      archivePath: resolve(root, "originals", `synthetic-review-${info.project.name}.iso`),
-      fingerprint: disc.fingerprint,
+      archivePath, fingerprint: disc.fingerprint, sizeBytes: mediaCapacityBytes,
     });
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
 
     await page.goto(`/discs/archives/${archive.id}/review`);
     const link = page.getByRole("link", { name: "Open Disc Catalog", exact: true });
-    await expect(link).toHaveAttribute("href", `/catalog/discs/${inspection.discRecordId}`);
+    await expect(link).toHaveAttribute("href", `/catalog/discs/${discRecordId}`);
     await link.click();
-    await expect(page).toHaveURL(`/catalog/discs/${inspection.discRecordId}`);
+    await expect(page).toHaveURL(`/catalog/discs/${discRecordId}`);
     await page.getByRole("link", { name: "View saved archive" }).click();
     await expect(page).toHaveURL(`/discs/archives/${archive.id}`);
     await expect(page.getByRole("link", { name: "Open Archive Review" })).toBeVisible();
@@ -149,7 +157,8 @@ test("reviews a proved path and can reopen its recorded binding evidence", async
       devicePath: `/dev/synthetic-playback-review-${info.project.name}`, isEnabled: true, isPresent: true,
     });
     const { disc, inspection } = await inspectDvd(access, drive.id, label, 2300);
-    const id = inspection.discRecordId!;
+    const { discRecordId: id, mediaCapacityBytes } = inspection;
+    if (!id || !mediaCapacityBytes) throw new Error("Expected a complete synthetic Disc Inspection");
     const movie = access.catalog.createMediaItem({ kind: "movie", title: label });
     access.discIdentification.save({ discRecordId: id, mutationKey: `playback-identify-${id}`, expectedDecisionRevision: 0,
       identity: { kind: "movie", title: label, seasonNumber: null },
@@ -163,10 +172,12 @@ test("reviews a proved path and can reopen its recorded binding evidence", async
     });
     access.archiveRequests.submit({ mutationKey: `playback-archive-${id}`, detectedDiscId: disc.id });
     const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-playback-worker")!;
+    const archivePath = resolve(root, "originals", `synthetic-playback-review-${info.project.name}.iso`);
+    writeArchiveFixture(archivePath, mediaCapacityBytes);
     const job = access.archiveJobs.publish(claim, {
-      archivePath: resolve(root, "originals", `synthetic-playback-review-${info.project.name}.iso`),
-      sizeBytes: inspection.mediaCapacityBytes!,
-      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(inspection.mediaCapacityBytes!),
+      archivePath,
+      sizeBytes: mediaCapacityBytes,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(mediaCapacityBytes),
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-clean-v1"),
     });
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
