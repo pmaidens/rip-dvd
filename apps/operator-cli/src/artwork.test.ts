@@ -171,6 +171,7 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
     "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEUlEQVR4nGNgAIL/J1L+g2gAFNADKzRPyPgAAAAASUVORK5CYII=", "base64",
   );
   let showStatus = 429;
+  let seasonThreeDiscoveries = 0;
   const opaqueLogos = ["opaque-one", "opaque-two", "opaque-three"];
   const fetcher = vi.fn(async (input: URL | string) => {
     const url = new URL(input);
@@ -188,11 +189,16 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
       return Response.json({ images: { posters: [image("/season.png", "fr"), image("/other-season.png", "de", 10)] } });
     }
     if (url.pathname === "/3/tv/62/season/2") return new Response(null, { status: 404 });
+    if (url.pathname === "/3/tv/62/season/3") {
+      seasonThreeDiscoveries += 1;
+      if (seasonThreeDiscoveries > 1) return new Response(null, { status: 503 });
+      return Response.json({ images: { posters: [image("/season-three.png", "en")] } });
+    }
     if (url.pathname === "/3/configuration") return Response.json({ images: {
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"],
       logo_sizes: ["w185", "w500", "original"],
     } });
-    if (["/t/p/w780/show.png", "/t/p/w780/season.png", "/t/p/w500/logo.png",
+    if (["/t/p/w780/show.png", "/t/p/w780/season.png", "/t/p/w780/season-three.png", "/t/p/w500/logo.png",
       ...opaqueLogos.map((name) => `/t/p/w500/${name}.png`)].includes(url.pathname)) {
       return new Response(new Uint8Array(url.pathname.endsWith("/logo.png") ? transparentLogo : poster),
         { headers: { "Content-Type": "image/png" } });
@@ -246,6 +252,13 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
       ...(seasonFallback.result as object), discRecordId: specialsId,
     } });
     expect(fetcher).toHaveBeenCalledTimes(calls);
+
+    const seasonThreeId = await identifySeason(3);
+    expect(await fixture.run(["artwork", "options", seasonThreeId])).toMatchObject({ exitCode: 0, result: {
+      discovery: { state: "checked" },
+      poster: { state: "available", provenance: { subject: { seasonNumber: 3 } } },
+    } });
+    expect(seasonThreeDiscoveries).toBe(1);
   } finally {
     access.close();
     fixture.dispose();

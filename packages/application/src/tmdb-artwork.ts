@@ -179,7 +179,7 @@ export function createTmdbDefaultArtworkLookup(
 ) {
   const request = artworkRequest(credential);
   const resource = `${subject.mediaType === "movie" ? "movie" : "tv"}/${subject.tmdbId}`;
-  async function details(path: string) {
+  async function fetchDetails(path: string) {
     try {
       // A language filter would hide original-language images before we can rank them.
       const response = object(await request(path, { append_to_response: "images", language: undefined }));
@@ -191,12 +191,20 @@ export function createTmdbDefaultArtworkLookup(
     }
   }
 
-  let workDetails: ReturnType<typeof details> | undefined;
+  const detailsByPath = new Map<string, ReturnType<typeof fetchDetails>>();
+  function details(path: string) {
+    const previous = detailsByPath.get(path);
+    if (previous) return previous;
+    const pending = fetchDetails(path);
+    detailsByPath.set(path, pending);
+    return pending;
+  }
+
   let configuration: Promise<unknown> | undefined;
   const publishedPosters = new Map<string, ArtworkVersion>();
   const posterKey = (seasonNumber: number | null | undefined, rendition: string, asset: string) =>
     JSON.stringify([seasonNumber ?? null, rendition, asset]);
-  const work = () => workDetails ??= details(resource);
+  const work = () => details(resource);
   const sizing = async (kind: ArtworkVersionInput["kind"], width: number) =>
     configuredRendition(await (configuration ??= request("configuration")), kind, width);
 
