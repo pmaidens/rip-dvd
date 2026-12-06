@@ -1016,6 +1016,11 @@ Calls carrying the retired Catalog Review controls return HTTP 410 with
 replacement guidance. Use Archive Review history with the original archive,
 selection, decision, or job ID to find committed outcomes.
 
+Legacy Disc Selections, correction lineage, and Encode Jobs remain available
+as archive history. The [data-access documentation](packages/data-access/README.md)
+describes retained job provenance and the quarantine rules for unsafe legacy
+mappings.
+
 See the [JSON CLI guide](apps/operator-cli/README.md#cataloging-and-archive-review)
 and [Cataloging and Archive Review contract](docs/plans/cataloging-and-archive-review-contracts.md)
 for request inputs and history queries.
