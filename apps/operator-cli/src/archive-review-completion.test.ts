@@ -49,6 +49,21 @@ it("confirms the source and queues only the acknowledged replacements, with same
       }],
     } });
     expect(await commit(reviewed)).toEqual(result);
+    const relocated = { mediaLibraryPath: () => join(cli.mediaLibraryPath, "relocated") };
+    expect(await cli.run(["archive-review", "commit", archive.id, "--key", key, "--json", JSON.stringify(reviewed)],
+      undefined, undefined, relocated)).toEqual(result);
+    const { expected: confirmed } = (await run("show")).result as { expected: unknown };
+    const laterRequest = { action: "queue_replacements", expected: confirmed, replacementEncodes: [replacementFor(1)] };
+    const laterPreview = await run("preview", "--json", JSON.stringify(laterRequest));
+    expect(laterPreview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    const outsideLibrary = { exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS",
+      message: expect.stringContaining("inside the media library") } } };
+    expect(await cli.run(["archive-review", "preview", archive.id, "--json", JSON.stringify(laterRequest)],
+      undefined, undefined, relocated)).toMatchObject(outsideLibrary);
+    const laterToken = (laterPreview.result as { previewToken: string }).previewToken;
+    expect(await cli.run(["archive-review", "commit", archive.id, "--key", "synthetic-relocated-library", "--json",
+      JSON.stringify({ ...laterRequest, previewToken: laterToken, acknowledge: true })], undefined, undefined, relocated))
+      .toMatchObject(outsideLibrary);
     expect(await run("show", "--limit", "1", "--replacement-cursor", nextCursor)).toMatchObject({
       exitCode: 2, result: { error: { code: "STALE_CURSOR" } },
     });

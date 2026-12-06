@@ -129,12 +129,17 @@ export function createArchiveReviewCompletionStore<Validated>(database: Database
 
   return {
     read,
-    preview(id: OriginalDiscArchiveId, request: ArchiveReviewCompletionRequest) {
-      return database.transaction((reader) => prepare(reader, id, request).preview);
+    preview(id: OriginalDiscArchiveId, request: ArchiveReviewCompletionRequest, validateDestinations: () => void) {
+      return database.transaction((reader) => {
+        validateDestinations();
+        return prepare(reader, id, request).preview;
+      });
     },
-    commit(id: OriginalDiscArchiveId, request: ArchiveReviewCompletionRequest, mutationKey: string, previewToken: string) {
+    commit(id: OriginalDiscArchiveId, request: ArchiveReviewCompletionRequest, mutationKey: string, previewToken: string,
+      validateDestinations: () => void) {
       return runKeyedWrite(database, mutationKey, `archive_review.${request.action}`, { originalDiscArchiveId: id, request, previewToken },
         (transaction, timestamp) => {
+          validateDestinations();
           const { source, candidates, preview } = prepare(transaction, id, request);
           if (preview.previewToken !== previewToken) {
             const reasons = preview.blockingReasons.length ? preview.blockingReasons : [planChanged];

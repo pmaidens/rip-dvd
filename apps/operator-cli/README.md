@@ -116,8 +116,8 @@ Check the predecessor status, exact playback, profile, priority and destination
 reservation in the preview. For `archive-review commit`, repeat the same
 request with `previewToken` and `acknowledge: true` and supply `--key`. After an
 interrupted response, retry the same request with the same key to retrieve the
-committed outcome. Completing a Disc Catalog leaves this decision to Archive
-Review.
+committed outcome even if the configured media library has changed. Completing
+a Disc Catalog leaves this decision to Archive Review.
 
 # Archive Request commands
 
