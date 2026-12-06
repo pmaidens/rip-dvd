@@ -1959,7 +1959,7 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
     const evidence = { ...page, "--collection": "collection", "--history-id": "historyId" };
     const names = {
       list: { ...page, "--view": "view", "--query": "query", "--outcome": "outcome" },
-      show: {},
+      show: { "--limit": "limit", "--replacement-cursor": "replacementCursor" },
       history: { ...evidence, "--revision": "revision", "--disc-selection-id": "discSelectionId" },
       damage: evidence,
     };

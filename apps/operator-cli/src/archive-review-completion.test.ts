@@ -17,6 +17,12 @@ it("confirms the source and queues only the acknowledged replacements, with same
     expect(read).toMatchObject({ exitCode: 0, result: { review: { outcome: "needs_review" } } });
     expect(await history()).toMatchObject({ result: { items: [{ id: predecessors[0]!.id }, { id: predecessors[1]!.id }] } });
     const { expected } = read.result as { expected: unknown };
+    const firstPage = await run("show", "--limit", "1");
+    expect(firstPage).toMatchObject({ result: { legacySourceReview: { replacementChoices: [expect.any(Object)], nextCursor: expect.any(String) } } });
+    const { legacySourceReview: { nextCursor } } = firstPage.result as { legacySourceReview: { nextCursor: string } };
+    const secondPage = await run("show", "--limit", "1", "--replacement-cursor", nextCursor);
+    expect(secondPage).toMatchObject({ result: { legacySourceReview: { replacementChoices: [expect.any(Object)], nextCursor: null } } });
+    expect(secondPage.result).not.toEqual(firstPage.result);
     const request = { action: "confirm_legacy_review", expected, replacementEncodes: [replacementFor(0)] };
     const preview = await run("preview", "--json", JSON.stringify(request));
     expect(preview).toMatchObject({ exitCode: 0, result: {
@@ -43,6 +49,9 @@ it("confirms the source and queues only the acknowledged replacements, with same
       }],
     } });
     expect(await commit(reviewed)).toEqual(result);
+    expect(await run("show", "--limit", "1", "--replacement-cursor", nextCursor)).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_CURSOR" } },
+    });
     expect(await commit({ ...reviewed, replacementEncodes: [] })).toMatchObject({ result: { error: { code: "MUTATION_KEY_CONFLICT" } } });
     const { replacementEncodeJobs: [job] } = result.result as { replacementEncodeJobs: [{ id: string }] };
     expect(await history()).toMatchObject({ result: { items: [
@@ -108,39 +117,49 @@ it("rechecks the source revision and destination reservations before recording c
   }
 });
 
-it("plans a replacement against a corrected Disc Catalog even when the new playback has no legacy selection", async () => {
+it.each(["bound", "migrated"] as const)("plans a corrected replacement for a %s predecessor", async (kind) => {
   const cli = createOperatorWorkflowFixture();
   const seeded = await seedReviewedMovieEncoding(cli);
-  const { access, archive, pair, pairArgs, profile } = seeded;
+  const { access, archive, pair, pairArgs, profile, selection } = seeded;
   try {
     const outputPath = join(cli.mediaLibraryPath, "synthetic-versioned-correction.mkv");
-    const first = await cli.run(["encode-enqueue", "--key", "synthetic-first-binding", "--encoding-profile-id", profile.id,
-      "--output-path", outputPath, ...pairArgs]);
-    expect(first).toMatchObject({ exitCode: 0, result: { job: { catalogBinding: pair } } });
-    const { job: { id } } = first.result as { job: { id: string } };
+    let predecessorId: string;
+    if (kind === "bound") {
+      const first = await cli.run(["encode-enqueue", "--key", "synthetic-first-binding", "--encoding-profile-id", profile.id,
+        "--output-path", outputPath, ...pairArgs]);
+      expect(first).toMatchObject({ exitCode: 0, result: { job: { catalogBinding: pair } } });
+      predecessorId = (first.result as { job: { id: string } }).job.id;
+    } else {
+      predecessorId = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id, outputPath }).id;
+      const plan = await cli.run(["legacy-catalog-migration", "plan"]);
+      const [unit] = (plan.result as { units: unknown[] }).units;
+      expect(await cli.run(["legacy-catalog-migration", "apply", "--json", JSON.stringify(unit)])).toMatchObject({ exitCode: 0,
+        result: { unit: { selections: [expect.objectContaining({ status: "linked", selectionId: selection.id })] } },
+      });
+    }
     access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-legacy-source-worker")!);
     const corrected = await correctMoviePlayback(cli, seeded);
     expect(await cli.run(["archive-review", "history", archive.id, "--collection", "encode-jobs"])).toMatchObject({
-      result: { count: 1, items: [{ id, job: { catalogBinding: pair } }] },
+      result: { count: 1, items: [{ id: predecessorId, job: { catalogBinding: kind === "bound" ? pair : null } }] },
     });
     const read = await cli.run(["archive-review", "show", archive.id]);
     expect(read).toMatchObject({ exitCode: 0, result: { legacySourceReview: { replacementChoices: [expect.objectContaining({ bindingId: corrected.bindingId })] } } });
     const { expected } = read.result as { expected: unknown };
-    const request = { action: "queue_replacements", expected, replacementEncodes: [{ predecessorEncodeJobId: id,
+    const request = { action: "queue_replacements", expected, replacementEncodes: [{ predecessorEncodeJobId: predecessorId,
       bindingId: corrected.bindingId, encodingProfileId: profile.id, outputPath }] };
     const preview = await cli.run(["archive-review", "preview", archive.id, "--json", JSON.stringify(request)]);
     expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String), effects: { replacementEncodes: [{
-      predecessorEncodeJobId: id, replacementDiscSelectionId: null, playback: { titleNumber: 2 }, profile: { id: profile.id },
+      predecessorEncodeJobId: predecessorId, replacementDiscSelectionId: null, playback: { titleNumber: 2 }, profile: { id: profile.id },
     }] } } });
     const { previewToken } = preview.result as { previewToken: string };
     const args = ["archive-review", "commit", archive.id, "--key", "synthetic-versioned-replacement",
       "--json", JSON.stringify({ ...request, previewToken, acknowledge: true })];
     const result = await cli.run(args);
-    expect(result).toMatchObject({ exitCode: 0, result: { replacementEncodeJobs: [{ predecessorEncodeJobId: id,
+    expect(result).toMatchObject({ exitCode: 0, result: { replacementEncodeJobs: [{ predecessorEncodeJobId: predecessorId,
       discSelectionId: expect.any(String), catalogBinding: corrected, outputPath, status: "queued" }] } });
     expect(await cli.run(args)).toEqual(result);
     const claim = access.encodeJobs.claimNext("synthetic-corrected-source-worker");
-    expect(claim).toMatchObject({ predecessorEncodeJobId: id });
+    expect(claim).toMatchObject({ predecessorEncodeJobId: predecessorId });
     expect(await cli.run(["archive-review", "history", archive.id, "--collection", "legacy-selections", "--history-id", claim!.discSelectionId]))
       .toMatchObject({ result: { items: [{ selection: { sourceIdentity: { kind: "dvd_title", titleNumber: 2 } } }] } });
   } finally {
@@ -174,6 +193,37 @@ it("confirms a proved saved source after Cataloging without queuing any Encode J
     expect(await run("history", "--collection", "encode-jobs")).toMatchObject({ result: { count: 0 } });
     expect(await cli.run(["encode-queue", "--encoding-profile-id", profile.id])).toMatchObject({ exitCode: 0,
       result: { selections: [{ bindingId: expect.any(String), completedRevisionId: expect.any(String) }] },
+    });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("omits a predecessor when its original playback remains mapped alongside a new alternate cut", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, archive, movie, pair, pairArgs, profile } = await seedReviewedMovieEncoding(cli);
+  try {
+    const enqueue = await cli.run(["encode-enqueue", "--key", "synthetic-original-cut", "--encoding-profile-id", profile.id,
+      "--output-path", join(cli.mediaLibraryPath, "synthetic-original-cut.mkv"), ...pairArgs]);
+    expect(enqueue.exitCode).toBe(0);
+    const catalog = access.discCatalog.reopen({ discRecordId: movie.id, mutationKey: "synthetic-alternate-cut-draft",
+      completedRevisionId: pair.completedRevisionId, expected: access.discCatalog.read(movie.id).expected });
+    const extraTitle = catalog.layout!.titles[1]!.layoutTitleId;
+    const edit = { kind: "movie", intent: "complete", expected: catalog.expected, subject: { mediaItemId: movie.movie.id }, edits: [
+      { action: "remove_disposition", layoutTitleId: extraTitle },
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: extraTitle }, target: { identifiedMovie: true } },
+    ] } as const;
+    const preview = await cli.run(["disc-catalog", "preview", movie.id, "--json", JSON.stringify(edit)]);
+    expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    const { previewToken } = preview.result as { previewToken: string };
+    expect(await cli.run(["disc-catalog", "save-movie", movie.id, "--key", "synthetic-alternate-cut-completion", "--json",
+      JSON.stringify({ ...edit, previewToken, acknowledge: true })])).toMatchObject({ exitCode: 0 });
+    expect(await cli.run(["archive-review", "show", archive.id])).toMatchObject({ exitCode: 0,
+      result: { binding: { items: expect.arrayContaining([
+        expect.objectContaining({ playback: expect.objectContaining({ titleNumber: 1 }) }),
+        expect.objectContaining({ playback: expect.objectContaining({ titleNumber: 2 }) }),
+      ]) }, legacySourceReview: { replacementChoices: [] } },
     });
   } finally {
     access.close();

@@ -1,8 +1,8 @@
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
-import type { ArchiveEncodingSource } from "../archive-playback.js";
+import type { ArchiveEncodingSource, ArchivePlaybackPath, CatalogMapping } from "../archive-playback.js";
 import { ArchiveReviewCompletionError, type ArchiveReviewCompletionRequest } from "../archive-review-completion.js";
 import { canonicalJson } from "../canonical-json.js";
 import { isEncodeJobSafelyTerminal } from "../corrected-encode-readiness.js";
@@ -14,7 +14,7 @@ import type { CorrectedEncodeReplacementPlan, DiscSelectionId, EncodeJob, Encode
 import { catalogDigest } from "./disc-catalog-roster.js";
 import { runKeyedWrite } from "./keyed-write.js";
 import { requireRow } from "./persistence.js";
-import { archivePlaybackHistory, discSelections, encodeJobs, encodingProfiles, originalDiscArchives } from "./schema.js";
+import { archivePlaybackHistory, discCatalogDispositions, discSelections, discSelectionSupersessions, encodeJobs, encodingProfiles, legacyCatalogSelectionLinks, originalDiscArchives } from "./schema.js";
 
 type Database = ReturnType<typeof drizzle>;
 type Reader = Pick<Database, "select">;
@@ -22,7 +22,7 @@ type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Archive = typeof originalDiscArchives.$inferSelect;
 type Source = ArchiveEncodingSource & {
   ambiguousSelectionBindings: ReadonlySet<string>;
-  selectionSourcesByBinding: ReadonlyMap<string, DiscSelectionSourceIdentityInput>;
+  selectionSourcesByBinding: ReadonlyMap<string, { sourceIdentity: DiscSelectionSourceIdentityInput; chapterCount: number }>;
 };
 type Profile = typeof encodingProfiles.$inferSelect;
 
@@ -47,7 +47,7 @@ function jobReceipt(job: EncodeJob) {
 
 export function createArchiveReviewCompletionStore<Validated>(database: Database, deps: {
   readSource(id: OriginalDiscArchiveId, reader: Reader): Source;
-  readCorrectionPlans(id: OriginalDiscArchiveId): CorrectedEncodeReplacementPlan[];
+  readCorrectionPlans(id: OriginalDiscArchiveId, predecessors: readonly EncodeJobId[]): CorrectedEncodeReplacementPlan[];
   validateReplacement(reader: Reader, input: ArchiveReviewCompletionRequest["replacementEncodes"][number], job: EncodeJob): Validated;
   confirm(transaction: Transaction, archive: Archive, source: ReturnType<typeof proveSource>, timestamp: Date): Archive;
   queue(transaction: Transaction, archive: Archive, source: ReturnType<typeof proveSource>,
@@ -58,22 +58,30 @@ export function createArchiveReviewCompletionStore<Validated>(database: Database
   function readSource(reader: Reader, id: OriginalDiscArchiveId) {
     const archive = requireRow(reader.select().from(originalDiscArchives).where(eq(originalDiscArchives.id, id)).get(),
       "original disc archive", id);
-    const source = proveSource(archive, deps.readSource(id, reader));
-    const actionable = source.confirmReasons.length === 0 || source.queueReasons.length === 0;
-    const plans = actionable ? deps.readCorrectionPlans(id) : [];
-    return { archive, ...source, choices: actionable ? readChoices(reader, id, source, plans) : [] };
+    return { archive, ...proveSource(archive, deps.readSource(id, reader)) };
   }
 
-  function read(id: OriginalDiscArchiveId) {
+  function choicesFor(reader: Reader, id: OriginalDiscArchiveId, source: ReturnType<typeof proveSource>, rows: readonly PredecessorRow[]) {
+    if (rows.length === 0) return [];
+    return readChoices(reader, id, source, rows, deps.readCorrectionPlans(id, rows.map(({ job }) => job.id)));
+  }
+
+  function read(id: OriginalDiscArchiveId, after?: EncodeJobId, limit = 20) {
     const source = readSource(database, id);
+    const actionable = source.confirmReasons.length === 0 || source.queueReasons.length === 0;
+    const rows = actionable ? readPredecessors(database, id, { after, limit: limit + 1 }) : [];
+    const page = rows.slice(0, limit);
+    const replacementChoices = choicesFor(database, id, source, page);
+    const nextPredecessorId = rows.length > limit ? page.at(-1)!.job.id : null;
     return {
       playback: source.playback,
       bindings: source.bindings,
-      replacementChoices: source.choices,
-      profiles: readProfiles(database, source.choices),
+      replacementChoices,
+      nextPredecessorId,
+      profiles: readProfiles(database, replacementChoices),
       actions: (["confirm_legacy_review", "queue_replacements"] as const).map((action) => {
         const reasons = action === "confirm_legacy_review" ? source.confirmReasons : source.queueReasons;
-        const blocking = action === "queue_replacements" && reasons.length === 0 && source.choices.length === 0
+        const blocking = action === "queue_replacements" && reasons.length === 0 && replacementChoices.length === 0 && nextPredecessorId === null
           ? [noReplacements] : reasons;
         return { action, available: blocking.length === 0, reasons: blocking };
       }),
@@ -82,7 +90,7 @@ export function createArchiveReviewCompletionStore<Validated>(database: Database
 
   function prepare(reader: Reader, id: OriginalDiscArchiveId, request: ArchiveReviewCompletionRequest) {
     const source = readSource(reader, id);
-    const { expected, archive, bindings, choices } = source;
+    const { expected, archive, bindings } = source;
     const affectedIds = { originalDiscArchiveId: id };
     const fail = (code: ArchiveReviewCompletionError["code"], reasons: readonly ReturnType<typeof reason>[]): never => {
       throw new ArchiveReviewCompletionError(code, { current: expected, affectedIds, reasons });
@@ -96,6 +104,9 @@ export function createArchiveReviewCompletionStore<Validated>(database: Database
     let candidates: ReturnType<typeof planReplacements<Validated>> = [];
     if (blockingReasons.length === 0) {
       try {
+        const predecessors = request.replacementEncodes.map(({ predecessorEncodeJobId }) => predecessorEncodeJobId);
+        const rows = readPredecessors(reader, id, { predecessors });
+        const choices = choicesFor(reader, id, source, rows);
         candidates = planReplacements(reader, request, choices, expected.completedRevisionId!, deps.validateReplacement);
       } catch (error) {
         if (!(error instanceof DomainInvariantError) && !(error instanceof RecordNotFoundError)) throw error;
@@ -172,32 +183,86 @@ function proveSource(archive: Archive, { playback, selectionIdsByBinding, ambigu
 type Binding = ReturnType<typeof proveSource>["bindings"][number] & { replacementDiscSelectionId: DiscSelectionId | null };
 type Choice = Binding & Omit<CorrectedEncodeReplacementPlan, "replacementDiscSelectionId" | "releasesFailedOutputReservation">;
 
+const replacementJob = alias(encodeJobs, "current_corrected_replacement");
+
+function readPredecessors(reader: Reader, id: OriginalDiscArchiveId,
+  query: { after?: EncodeJobId; limit: number } | { predecessors: readonly EncodeJobId[] },
+) {
+  if ("predecessors" in query && query.predecessors.length === 0) return [];
+  const select = reader.select({ job: encodeJobs, selection: discSelections, legacy: legacyCatalogSelectionLinks })
+    .from(encodeJobs).innerJoin(discSelections, eq(discSelections.id, encodeJobs.discSelectionId))
+    .leftJoin(replacementJob, eq(replacementJob.predecessorEncodeJobId, encodeJobs.id))
+    .leftJoin(legacyCatalogSelectionLinks, and(eq(legacyCatalogSelectionLinks.selectionId, discSelections.id),
+      eq(legacyCatalogSelectionLinks.archiveId, id)))
+    .where(and(eq(discSelections.originalDiscArchiveId, id), isNull(replacementJob.id),
+      or(sql`${encodeJobs.catalogBinding} is not null`, sql`json_extract(${legacyCatalogSelectionLinks.outcome}, '$.status') = 'linked'`,
+        sql`exists (select 1 from ${discSelectionSupersessions} where ${discSelectionSupersessions.supersededDiscSelectionId} = ${discSelections.id})`),
+      "predecessors" in query ? inArray(encodeJobs.id, [...query.predecessors])
+        : query.after ? gt(encodeJobs.id, query.after) : undefined))
+    .orderBy(asc(encodeJobs.id));
+  return "limit" in query ? select.limit(query.limit).all() : select.all();
+}
+
+type PredecessorRow = ReturnType<typeof readPredecessors>[number];
+type Assignment = {
+  mapping: Pick<CatalogMapping, "mappingId" | "mediaItemId" | "role">;
+  playback: Pick<ArchivePlaybackPath, "titleNumber" | "chapterStart" | "chapterEnd" | "effectiveAngle">;
+  proofId: string;
+};
+
+function samePath(a: Assignment["playback"], b: Assignment["playback"], chapterCount: number) {
+  return a.titleNumber === b.titleNumber && a.effectiveAngle === b.effectiveAngle &&
+    (a.chapterStart ?? 1) === (b.chapterStart ?? 1) && (a.chapterEnd ?? chapterCount) === (b.chapterEnd ?? chapterCount);
+}
+
 function readChoices(reader: Reader, id: OriginalDiscArchiveId, source: ReturnType<typeof proveSource>,
-  plans: readonly CorrectedEncodeReplacementPlan[],
+  rows: readonly PredecessorRow[], plans: readonly CorrectedEncodeReplacementPlan[],
 ): Choice[] {
   const choices: Choice[] = plans.flatMap((plan) => source.bindings.filter((binding) =>
     binding.replacementDiscSelectionId === plan.replacementDiscSelectionId).map((binding) => ({ ...plan, ...binding })));
-  if (!source.expected.completedRevisionId || source.bindings.length === 0) return choices;
   const legacyPredecessors = new Set(plans.map(({ predecessorEncodeJobId }) => predecessorEncodeJobId));
-  const replacement = alias(encodeJobs, "current_corrected_replacement");
-  const priorJobs = reader.select({ job: encodeJobs, selectionId: discSelections.id }).from(encodeJobs)
-    .innerJoin(discSelections, eq(discSelections.id, encodeJobs.discSelectionId))
-    .leftJoin(replacement, eq(replacement.predecessorEncodeJobId, encodeJobs.id))
-    .where(and(eq(discSelections.originalDiscArchiveId, id), isNotNull(encodeJobs.catalogBinding), isNull(replacement.id)))
-    .orderBy(asc(encodeJobs.createdAt), asc(encodeJobs.id)).all()
-    .filter(({ job }) => !legacyPredecessors.has(job.id) && job.catalogBinding!.completedRevisionId !== source.expected.completedRevisionId);
-  if (priorJobs.length === 0) return choices;
-  const history = reader.select({ value: archivePlaybackHistory.value }).from(archivePlaybackHistory)
+  const usable = rows.filter(({ job }) => !legacyPredecessors.has(job.id));
+  const revisions = new Set(usable.flatMap(({ job }) => job.catalogBinding &&
+    job.catalogBinding.completedRevisionId !== source.expected.completedRevisionId ? [job.catalogBinding.completedRevisionId] : []));
+  const history = revisions.size === 0 ? [] : reader.select({ value: archivePlaybackHistory.value }).from(archivePlaybackHistory)
     .where(and(eq(archivePlaybackHistory.archiveId, id),
-      sql`json_extract(${archivePlaybackHistory.value}, '$.binding.id') in
-        (select value from json_each(${JSON.stringify(priorJobs.map(({ job }) => job.catalogBinding!.bindingId))}))`)).all();
-  const byBinding = new Map(history.map(({ value }) => [value.binding.id, value.binding]));
-  for (const { job, selectionId } of priorJobs) {
-    const previous = byBinding.get(job.catalogBinding!.bindingId);
-    if (!previous?.proof || !previous.playback) continue;
+      sql`json_extract(${archivePlaybackHistory.value}, '$.expected.completedRevisionId') in (select value from json_each(${JSON.stringify([...revisions])}))`))
+    .groupBy(sql`json_extract(${archivePlaybackHistory.value}, '$.binding.id')`)
+    .orderBy(desc(archivePlaybackHistory.sequence)).all();
+  const historyById = new Map(history.map(({ value }) => [value.binding.id, value.binding]));
+  const assignmentsByRevision = new Map<string, Assignment[]>();
+  for (const { value: { binding, expected } } of history) {
+    if (!binding.playback || binding.proof?.kind !== "original_full_copy" || !expected.completedRevisionId) continue;
+    const assignments = assignmentsByRevision.get(expected.completedRevisionId) ?? [];
+    assignments.push({ mapping: binding.mapping, playback: binding.playback, proofId: binding.proof.id });
+    assignmentsByRevision.set(expected.completedRevisionId, assignments);
+  }
+  for (const row of usable) {
+    const { job, selection } = row;
+    const catalogBinding = job.catalogBinding;
+    const priorBinding = catalogBinding ? historyById.get(catalogBinding.bindingId) : undefined;
+    const previous = priorBinding?.playback && priorBinding.proof?.kind === "original_full_copy"
+      ? { mapping: priorBinding.mapping, playback: priorBinding.playback, proofId: priorBinding.proof.id }
+      : catalogBinding ? null : migratedAssignment(reader, row);
+    if (!previous || previous.mapping.mediaItemId !== selection.mediaItemId) continue;
+    const pathMatches = (prior: Assignment, binding: Binding) => prior.proofId === binding.proof.id && samePath(
+      prior.playback, binding.playback, source.selectionSourcesByBinding.get(binding.bindingId)!.chapterCount,
+    );
+    const sameAssignment = (prior: Assignment, binding: Binding) => prior.mapping.mediaItemId === binding.mapping.mediaItemId &&
+      prior.mapping.role === binding.mapping.role && pathMatches(prior, binding);
+    const originalStillMapped = source.playback.items.some((binding) => {
+      if (binding.mapping.mediaItemId !== previous.mapping.mediaItemId || binding.mapping.role !== previous.mapping.role) return false;
+      const chapterCount = source.selectionSourcesByBinding.get(binding.id)?.chapterCount;
+      return binding.playback && binding.proof && chapterCount !== undefined
+        ? binding.proof.id === previous.proofId && samePath(previous.playback, binding.playback, chapterCount)
+        : binding.mapping.mappingId === previous.mapping.mappingId;
+    });
+    if (originalStillMapped) continue;
+    const priorAssignments = catalogBinding ? assignmentsByRevision.get(catalogBinding.completedRevisionId) ?? [] : [];
     for (const binding of source.bindings) {
-      if (binding.mapping.mediaItemId !== previous.mapping.mediaItemId || binding.mapping.role !== previous.mapping.role ||
-        binding.replacementDiscSelectionId === selectionId || canonicalJson(previous.playback) === canonicalJson(binding.playback)) continue;
+      if (binding.proof.id !== previous.proofId || binding.mapping.role !== previous.mapping.role ||
+        (binding.mapping.mediaItemId !== previous.mapping.mediaItemId && !pathMatches(previous, binding)) ||
+        priorAssignments.some((prior) => sameAssignment(prior, binding))) continue;
       choices.push({ ...binding, predecessorEncodeJobId: job.id, proposedEncodingProfileId: job.encodingProfileId,
         proposedOutputPath: job.outputPath, predecessorStatus: job.status, predecessorReady: isEncodeJobSafelyTerminal(job) });
     }
@@ -205,13 +270,25 @@ function readChoices(reader: Reader, id: OriginalDiscArchiveId, source: ReturnTy
   return choices;
 }
 
+function migratedAssignment(reader: Reader, { legacy, selection }: PredecessorRow): Assignment | null {
+  const outcome = legacy?.outcome;
+  if (!legacy?.catalogRevisionId || outcome?.status !== "linked" || outcome.mediaItemId !== selection.mediaItemId) return null;
+  const mapping = reader.select({ value: discCatalogDispositions.value }).from(discCatalogDispositions)
+    .where(and(eq(discCatalogDispositions.revisionId, legacy.catalogRevisionId),
+      eq(discCatalogDispositions.targetId, selection.mediaItemId),
+      sql`json_extract(${discCatalogDispositions.value}, '$.mappingId') = ${outcome.mappingId}`)).get()?.value;
+  return mapping?.action === "map" ? { mapping, playback: outcome.playback, proofId: outcome.playback.proofId } : null;
+}
+
 function readProfiles(reader: Reader, choices: readonly Choice[]) {
   if (choices.length === 0) return [];
-  const priorIds = new Set(choices.map(({ proposedEncodingProfileId }) => proposedEncodingProfileId));
-  return reader.select().from(encodingProfiles).where(and(eq(encodingProfiles.mediaDomain, "dvd_video"),
-    sql`(${encodingProfiles.isActive} = 1 or ${encodingProfiles.id} in
-      (select value from json_each(${JSON.stringify([...priorIds])})))`))
-    .orderBy(asc(encodingProfiles.displayName), asc(encodingProfiles.version), asc(encodingProfiles.id)).all()
+  const priorIds = [...new Set(choices.map(({ proposedEncodingProfileId }) => proposedEncodingProfileId))];
+  const profiles = (condition: ReturnType<typeof eq> | ReturnType<typeof inArray>) => reader.select().from(encodingProfiles)
+    .where(and(eq(encodingProfiles.mediaDomain, "dvd_video"), condition))
+    .orderBy(asc(encodingProfiles.displayName), asc(encodingProfiles.version), asc(encodingProfiles.id));
+  const alternatives = profiles(eq(encodingProfiles.isActive, true)).limit(100).all();
+  const prior = profiles(inArray(encodingProfiles.id, priorIds)).all();
+  return [...new Map([...prior, ...alternatives].map((profile) => [profile.id, profile])).values()]
     .filter((profile) => encodingProfileQueueBlockingReasons({ ...profile, isActive: true }).length === 0)
     .map(({ id, displayName, version, isActive }) => ({ id, displayName, version, isActive }));
 }

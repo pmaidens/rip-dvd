@@ -304,11 +304,11 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     association?: { discRecordId: DiscRecordId | null };
     includeSelectionIds?: boolean;
   }): ArchiveEncodingSource & {
-    selectionSourcesByBinding: ReadonlyMap<string, DiscSelectionSourceIdentityInput>;
+    selectionSourcesByBinding: ReadonlyMap<string, { sourceIdentity: DiscSelectionSourceIdentityInput; chapterCount: number }>;
     ambiguousSelectionBindings: ReadonlySet<string>;
   } {
     const { preferred, association, includeSelectionIds } = options;
-    const selectionSourcesByBinding = new Map<string, DiscSelectionSourceIdentityInput>();
+    const selectionSourcesByBinding = new Map<string, { sourceIdentity: DiscSelectionSourceIdentityInput; chapterCount: number }>();
     const ambiguousSelectionBindings = new Set<string>();
     const source = { archiveId: id, selectionSourcesByBinding, ambiguousSelectionBindings };
     const selectionIdsByBinding = new Map<string, DiscSelectionId>();
@@ -384,10 +384,10 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         if (matches.length === 1) selectionIdsByBinding.set(bindingId, matches[0]!.id);
         if (matches.length > 1) ambiguousSelectionBindings.add(bindingId);
         const { titleNumber, chapterStart, chapterEnd } = playback;
-        selectionSourcesByBinding.set(bindingId, chapterStart === null || chapterEnd === null ||
-          (chapterStart === 1 && chapterEnd === inspectedTitle.chapters)
-          ? { kind: "dvd_title", titleNumber }
-          : { kind: "dvd_chapters", titleNumber, chapterStart, chapterEnd });
+        const sourceIdentity = chapterStart === null || chapterEnd === null || (chapterStart === 1 && chapterEnd === inspectedTitle.chapters)
+          ? { kind: "dvd_title" as const, titleNumber }
+          : { kind: "dvd_chapters" as const, titleNumber, chapterStart, chapterEnd };
+        selectionSourcesByBinding.set(bindingId, { sourceIdentity, chapterCount: inspectedTitle.chapters });
       }
       const reviewReasons = reviewedLegacy && path && matches.length !== 1
         ? [reason("PLAYBACK_REVIEW_REQUIRED", "Review this exact playback path and Media Item for this saved source.")] : [];

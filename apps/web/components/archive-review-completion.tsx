@@ -33,6 +33,12 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
   const [pending, setPending] = useState(false);
   const [working, setWorking] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [additional, setAdditional] = useState<{
+    expected: ArchiveReview["expected"];
+    choices: Choice[];
+    profiles: ArchiveReview["legacySourceReview"]["profiles"];
+    cursor: string | null;
+  } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -40,10 +46,34 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
   const retry = useRef<HTMLButtonElement>(null);
   const action = review.review.outcome === "needs_review" ? "confirm_legacy_review" : "queue_replacements";
   const availability = review.actions.find((item) => item.action === action);
-  const { replacementChoices, profiles, selectionLimit } = review.legacySourceReview;
-  const groups = groupChoices(replacementChoices);
+  const { replacementChoices, profiles, selectionLimit, nextCursor } = review.legacySourceReview;
+  const pages = additional && JSON.stringify(additional.expected) === JSON.stringify(review.expected) ? additional : null;
+  const cursor = pages ? pages.cursor : nextCursor;
+  const mergedChoices = new Map([...replacementChoices, ...(pages?.choices ?? [])].map((choice) =>
+    [`${choice.predecessorEncodeJobId}:${choice.bindingId}`, choice]));
+  const groups = groupChoices([...mergedChoices.values()]);
+  const profilesById = new Map([...profiles, ...(pages?.profiles ?? [])].map((profile) => [profile.id, profile]));
   const open = preview?.action ?? action;
   const title = open === "confirm_legacy_review" ? "Confirm legacy source review" : "Queue corrected replacements";
+
+  async function showMore(pageCursor: string) {
+    setWorking(true);
+    setFeedback("");
+    try {
+      const response = await fetch(`${api}?${new URLSearchParams({ replacementCursor: pageCursor })}`, { cache: "no-store" });
+      if (!response.ok) throw new Error("Unable to read replacement choices.");
+      const result: ArchiveReview = await response.json();
+      setAdditional({ expected: result.expected, cursor: result.legacySourceReview.nextCursor,
+        choices: [...(pages?.choices ?? []), ...result.legacySourceReview.replacementChoices],
+        profiles: [...(pages?.profiles ?? []), ...result.legacySourceReview.profiles] });
+    } catch {
+      setAdditional(null);
+      setFeedback("Replacement choices could not refresh. Start again from the first page.");
+      refresh();
+    } finally {
+      setWorking(false);
+    }
+  }
 
   async function start(fields: FormData) {
     setWorking(true);
@@ -55,12 +85,12 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
       return [{
         predecessorEncodeJobId: id,
         bindingId: String(fields.get(`${id}:binding`)),
-        encodingProfileId: String(fields.get(`${id}:profile`)) as ArchiveReviewReplacementInput["encodingProfileId"],
+        encodingProfileId: String(fields.get(`${id}:otherProfile`) || fields.get(`${id}:profile`)) as ArchiveReviewReplacementInput["encodingProfileId"],
         outputPath: String(fields.get(`${id}:output`)),
         ...(priority === "" ? {} : { priority: Number(priority) }),
       }];
     });
-    const request = { action, expected: review.expected, replacementEncodes };
+    const request: ArchiveReviewCompletionRequest = { action, expected: review.expected, replacementEncodes };
     try {
       const result = await postDecision<Preview>(`${api}/preview`, request);
       if (!result.previewToken) {
@@ -90,6 +120,7 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
       setFeedback(`${confirmation}${count === 0 ? "No replacements queued." : `${countLabel(count, "corrected replacement")} queued.`}`);
       setPending(false);
       setSelected(new Set());
+      setAdditional(null);
       form.current?.reset();
       dialog.current?.close();
       refresh();
@@ -108,15 +139,16 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
   }
 
   if (review.evidence.format || review.source.rearchiveSourceArchiveId ||
-    (review.review.outcome !== "needs_review" && groups.length === 0 && !pending && !feedback)) return null;
+    (review.review.outcome !== "needs_review" && groups.length === 0 && !cursor && !pending && !feedback)) return null;
   const chosenCount = groups.filter(([first]) => selected.has(first!.predecessorEncodeJobId)).length;
-  const disabled = stale || working || pending || !availability?.available;
+  const canSubmit = availability?.available || (action === "queue_replacements" && groups.length > 0 && pages !== null);
+  const disabled = stale || working || pending;
 
   return <section className={styles.panel} aria-labelledby="legacy-source-review">
     <h2 id="legacy-source-review" ref={heading} tabIndex={-1}>Legacy source review</h2>
     {!availability?.available && review.review.outcome === "needs_review" &&
       <ul className={styles.evidenceItems}>{availability?.reasons.map(({ code, message }) => <li key={code}>{message}</li>)}</ul>}
-    {availability?.available && <form ref={form} onSubmit={(event) => {
+    {canSubmit && <form ref={form} onSubmit={(event) => {
       event.preventDefault();
       void start(new FormData(event.currentTarget));
     }}>
@@ -125,7 +157,7 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
         {groups.map((choices) => {
           const first = choices[0]!;
           const id = first.predecessorEncodeJobId;
-          const choiceProfiles = profiles.filter((profile) => profile.isActive || profile.id === first.proposedEncodingProfileId);
+          const choiceProfiles = [...profilesById.values()].filter((profile) => profile.isActive || profile.id === first.proposedEncodingProfileId);
           const included = selected.has(id);
           return <div key={id} className={styles.attempt}>
             <label><input type="checkbox" checked={included} disabled={!included && chosenCount >= selectionLimit}
@@ -142,10 +174,14 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
                   {choice.mediaTitle} · {playbackLabel(choice.playback)}
                 </option>)}
               </select></label>
-              <label>Encoding Profile <select name={`${id}:profile`} defaultValue={first.proposedEncodingProfileId} disabled={!included} required>
+              <label>Encoding Profile <select name={`${id}:profile`} defaultValue={first.proposedEncodingProfileId} disabled={!included}>
                 {!choiceProfiles.some(({ id }) => id === first.proposedEncodingProfileId) && <option value="">Choose a profile</option>}
                 {choiceProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.displayName} v{profile.version}</option>)}
               </select></label>
+              <details>
+                <summary>Use another profile ID</summary>
+                <label>Encoding Profile ID <input name={`${id}:otherProfile`} disabled={!included} /></label>
+              </details>
               <label>Output path <input name={`${id}:output`} defaultValue={first.proposedOutputPath} disabled={!included} required /></label>
               <label>Priority <input name={`${id}:priority`} type="number" step="1" disabled={!included} placeholder="Prior job priority" /></label>
             </div>
@@ -156,6 +192,7 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
         {action === "confirm_legacy_review" ? "Preview source confirmation" : "Preview corrected replacements"}
       </button>
     </form>}
+    {cursor && <button type="button" disabled={disabled} onClick={() => void showMore(cursor)}>More replacement choices</button>}
     {pending && <button ref={retry} type="button" disabled={working} onClick={() => dialog.current?.showModal()}>Resolve pending replacement decision</button>}
     {feedback && !pending && <p role="status">{feedback}</p>}
     <dialog ref={dialog} className={styles.sourceDialog} aria-labelledby="legacy-review-confirm"

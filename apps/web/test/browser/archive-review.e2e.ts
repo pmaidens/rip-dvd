@@ -500,7 +500,15 @@ test("confirms a legacy source with only the reviewed corrected replacement", as
     await expect(page.getByRole("status").filter({ hasText: "Legacy source review confirmed. 1 corrected replacement queued." })).toBeVisible();
     await expect(choose).toHaveCount(0);
     await expect(omit).not.toBeChecked();
-    await expect(page.getByRole("button", { name: "Preview corrected replacements" })).toBeDisabled();
+    const previewLater = page.getByRole("button", { name: "Preview corrected replacements" });
+    await expect(previewLater).toBeDisabled();
+    await omit.check();
+    await previewLater.click();
+    const later = page.getByRole("dialog", { name: "Queue corrected replacements" });
+    await expect(later.getByText(`Transfer reservation for ${second.outputPath}`)).toBeVisible();
+    await later.getByRole("button", { name: "Queue corrected replacements" }).click();
+    await expect(page.getByRole("status").filter({ hasText: /^1 corrected replacement queued\.$/ })).toBeVisible();
+    await expect(omit).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
   } finally {
     access.close();

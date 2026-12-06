@@ -143,9 +143,26 @@ function readAssessment<T>(read: () => T): T | null {
   }
 }
 
+function replacementCursor(raw: string | null, id: OriginalDiscArchiveId) {
+  if (raw === null) return null;
+  try {
+    if (raw.length > 1024) throw new Error();
+    const decoded: unknown = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    if (!Array.isArray(decoded) || decoded.length !== 3) throw new Error();
+    const [archiveId, binding, jobId] = decoded;
+    if (archiveId !== id || typeof binding !== "string" || !/^[a-f0-9]{64}$/.test(binding) ||
+      typeof jobId !== "string" || !/^[A-Za-z0-9_:-]{1,256}$/.test(jobId)) throw new Error();
+    return { binding, jobId: jobId as EncodeJobId };
+  } catch {
+    throw new DiscIntakeEvidenceError("STALE_CURSOR");
+  }
+}
+
 export function readArchiveReview(access: DataAccess, archiveId: string, params = new URLSearchParams()) {
-  queryFields(params, []);
+  queryFields(params, ["replacementCursor", "limit"]);
   const id = validateArchiveId(archiveId);
+  const cursor = replacementCursor(params.get("replacementCursor"), id);
+  const limit = limitFor(params);
   return access.readConsistentSnapshot((snapshot) => {
     const archive = requireArchive(snapshot, id);
     const source = readSource(snapshot, archive);
@@ -154,8 +171,11 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
     const { job } = source;
     const label = snapshot.catalog.listDetectedDiscVolumeLabels([archive.detectedDiscId]).get(archive.detectedDiscId) ?? null;
     const catalog = readCataloging(snapshot, id);
-    const completion = snapshot.archiveReviewCompletion.read(id);
-    const { playback } = completion;
+    const completion = snapshot.archiveReviewCompletion.read(id, cursor?.jobId, limit);
+    const { playback, nextPredecessorId } = completion;
+    const replacementBinding = evidenceBinding([playback.expected, playback.decisionRevision, playback.items.map(({ id }) => id)]);
+    if (cursor && cursor.binding !== replacementBinding) throw new DiscIntakeEvidenceError("STALE_CURSOR");
+    const nextCursor = nextPredecessorId && Buffer.from(JSON.stringify([id, replacementBinding, nextPredecessorId])).toString("base64url");
     const compatible = playback.items.filter((item) => item.state === "compatible").length;
     const binding = {
       state: compatible === 0 ? "unresolved" as const : compatible === playback.items.length ? "compatible" as const : "partial" as const,
@@ -206,7 +226,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       review: { outcome: archive.catalogReviewOutcome, reviewedAt: archive.catalogReviewedAt?.toISOString() ?? null },
       actions: [...source.actions, ...describeArchiveDamageActions(snapshot, id, playback), ...completion.actions],
       legacySourceReview: { bindings: completion.bindings, replacementChoices: completion.replacementChoices,
-        profiles: completion.profiles, selectionLimit: CORRECTED_ENCODE_REPLACEMENT_LIMIT },
+        profiles: completion.profiles, selectionLimit: CORRECTED_ENCODE_REPLACEMENT_LIMIT, nextCursor },
       expected: { ...expected, completedRevisionId: playback.expected.completedRevisionId },
       encodingReadiness: describeArchivePlaybackReadiness(playback),
     };

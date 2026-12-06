@@ -102,7 +102,8 @@ rip-dvd archive-review history <archive-id> --collection committed-outcomes --hi
 ```
 
 For a legacy saved source, use `archive-review show` for the current `expected`
-evidence and `legacySourceReview.replacementChoices`. Preview
+evidence and `legacySourceReview.replacementChoices`. To continue a list, pass
+`legacySourceReview.nextCursor` to `show --replacement-cursor`. Preview
 `confirm_legacy_review` with that evidence and an explicit `replacementEncodes`
 array. Send an empty array to confirm the source alone. On a reviewed source,
 `queue_replacements` takes a nonempty array. Each selected entry contains

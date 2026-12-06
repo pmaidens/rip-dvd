@@ -297,7 +297,7 @@ it("shares the exact Re-archive plan, acceptance guards and keyed receipts with 
 
 it("previews legacy source confirmation identically through HTTP and CLI and replays the HTTP batch through CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { access, archive, replacementFor } = await seedLegacySourceCorrection(fixture);
+  const { access, archive, replacementFor } = await seedLegacySourceCorrection(fixture, 2);
   try {
     const run = (verb: string, input: object, key?: string) => fixture.run(["archive-review", verb, archive.id,
       "--json", JSON.stringify(input), ...(key ? ["--key", key] : [])]);
@@ -326,6 +326,21 @@ it("previews legacy source confirmation identically through HTTP and CLI and rep
     const receipt = await committed.json();
     expect(receipt.replacementEncodeJobs).toHaveLength(1);
     expect((await run("commit", acknowledged, mutationKey)).result).toEqual(receipt);
+
+    const current = await readArchiveReviewRoute(new Request(`${base}/${archive.id}`), { view: "show", id: archive.id }, () => access);
+    const later = { action: "queue_replacements", expected: (await current.json()).expected, replacementEncodes: [replacementFor(1)] };
+    const cliPreview = await run("preview", later);
+    expect(cliPreview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    const httpPreview = await post("preview", later);
+    expect(httpPreview.status).toBe(200);
+    expect(await httpPreview.json()).toEqual(cliPreview.result);
+    const laterRequest = { ...later, previewToken: (cliPreview.result as { previewToken: string }).previewToken, acknowledge: true };
+    const laterKey = "synthetic-shared-replacement-only";
+    const cliCommit = await run("commit", laterRequest, laterKey);
+    expect(cliCommit).toMatchObject({ exitCode: 0, result: { replacementEncodeJobs: [{ predecessorEncodeJobId: replacementFor(1).predecessorEncodeJobId }] } });
+    const httpReplay = await post("commit", { ...laterRequest, mutationKey: laterKey });
+    expect(httpReplay.status).toBe(200);
+    expect(await httpReplay.json()).toEqual(cliCommit.result);
   } finally {
     access.close();
     fixture.dispose();

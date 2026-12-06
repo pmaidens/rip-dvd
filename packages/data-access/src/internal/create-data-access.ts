@@ -5682,6 +5682,7 @@ export function createDataAccessInternal(
       on corrected_replacement.predecessor_encode_job_id = predecessor.id
     where corrected_replacement.id is null
       and (? is null or predecessor.id = ?)
+      and (? is null or predecessor.id in (select value from json_each(?)))
     order by predecessor.created_at, predecessor.id
     limit ? offset ?
   `);
@@ -5791,6 +5792,7 @@ export function createDataAccessInternal(
   function readCorrectedEncodeReplacementPlans(input: {
     originalDiscArchiveId: OriginalDiscArchiveId;
     predecessorEncodeJobId?: EncodeJobId;
+    predecessorEncodeJobIds?: readonly EncodeJobId[];
     limit: number;
     offset?: number;
   }): CorrectedEncodeReplacementPlan[] {
@@ -5802,10 +5804,13 @@ export function createDataAccessInternal(
     }
     const offset = optionalSafeInteger(input.offset, "offset", 0) ?? 0;
     const predecessorEncodeJobId = input.predecessorEncodeJobId ?? null;
+    const predecessorIdsJson = input.predecessorEncodeJobIds === undefined ? null : JSON.stringify(input.predecessorEncodeJobIds);
     const rows = correctedEncodeReplacementPlanStatement.all(
       input.originalDiscArchiveId,
       predecessorEncodeJobId,
       predecessorEncodeJobId,
+      predecessorIdsJson,
+      predecessorIdsJson,
       limit,
       offset,
     ) as unknown as Array<{
@@ -12789,13 +12794,13 @@ export function createDataAccessInternal(
   function materializeBindings(transaction: CatalogTransaction, archive: OriginalDiscArchive,
     bindings: readonly { bindingId: string; replacementDiscSelectionId: DiscSelectionId | null;
       mapping: import("../archive-playback.js").CatalogMapping }[],
-    sources: ReadonlyMap<string, DiscSelectionSourceIdentityInput>, timestamp: Date,
+    sources: ReadonlyMap<string, { sourceIdentity: DiscSelectionSourceIdentityInput }>, timestamp: Date,
   ) {
     const bySource = new Map<string, DiscSelectionId>();
     const byBinding = new Map<string, DiscSelectionId>();
     for (const binding of bindings) {
       const { mediaItemId, label } = binding.mapping;
-      const sourceIdentity = sources.get(binding.bindingId)!;
+      const { sourceIdentity } = sources.get(binding.bindingId)!;
       const key = JSON.stringify([mediaItemId, sourceIdentity]);
       const selectionId = binding.replacementDiscSelectionId ?? bySource.get(key) ?? insertDiscSelection(transaction, {
         originalDiscArchiveId: archive.id, mediaItemId, sourceIdentity, label: label ?? undefined,
@@ -12808,7 +12813,9 @@ export function createDataAccessInternal(
 
   const archiveReviewCompletion = createArchiveReviewCompletionStore(database, {
     readSource: archivePlayback.readEncoding,
-    readCorrectionPlans: readAllCorrectedEncodeReplacementPlans,
+    readCorrectionPlans: (id, predecessorEncodeJobIds) => readCorrectedEncodeReplacementPlans({
+      originalDiscArchiveId: id, predecessorEncodeJobIds, limit: CORRECTED_ENCODE_REPLACEMENT_LIMIT,
+    }),
     validateReplacement: validateCorrectedEncodeReplacement,
     confirm(transaction, archive, source, timestamp) {
       materializeBindings(transaction, archive, source.bindings, source.selectionSourcesByBinding, timestamp);
