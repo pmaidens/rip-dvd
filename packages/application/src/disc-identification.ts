@@ -41,6 +41,20 @@ function requireId(value: string | undefined, label: string) {
   return value;
 }
 
+export function readDiscRecordWorkflows(access: ConsistentReadAccess, discRecordId: DiscRecordId | null | undefined) {
+  const decision = discRecordId ? access.discIdentification.find(discRecordId) : null;
+  return {
+    decision,
+    workflows: {
+      identificationAction: decision ? {
+        discRecordId: decision.discRecordId,
+        action: decision.identity ? "edit" as const : "identify" as const,
+      } : null,
+      cataloging: decision ? describeCataloging(access.discCatalog.read(decision.discRecordId)) : null,
+    },
+  };
+}
+
 export function readDiscIdentificationArchive(access: ConsistentReadAccess["discIdentification"], discRecordId: DiscRecordId) {
   const attempt = access.findArchiveAttempt(discRecordId);
   if (!attempt || attempt.requestStatus === "pending") return null;

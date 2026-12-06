@@ -12,6 +12,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { candidateHref, inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
+import { DiscCatalogLink, IdentifyCatalogDisc } from "./disc-catalog-controls";
 import { DetailHistoryPage, DisplayedReport, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
 import { DiscIntakeActions } from "./disc-intake-actions";
 import styles from "./disc-intake-details.module.css";
@@ -145,6 +146,14 @@ export function DiscInspectionDetails({ id }: { id: string }) {
         focusTarget={refreshButton}
         unavailable={item ? "Current state is temporarily unavailable. Showing the last known state." : undefined} />
       {item && <InspectionState item={item} />}
+      {item?.identificationAction && <div className={styles.controls}>
+        <IdentifyCatalogDisc id={item.identificationAction.discRecordId} label={item.volumeLabel}
+          editing={item.identificationAction.action === "edit"} intake={{
+            driveId, inspectionId: id, refresh: read.reload,
+            driveMessage: item.isCurrent ? "" : "This inspection is from a previous insertion. You can still save on its Disc Record.",
+          }} />
+        <DiscCatalogLink cataloging={item.cataloging} driveId={driveId} />
+      </div>}
       <DiscIntakeActions actions={item?.intakeActions.filter((action) =>
         action.operation !== "investigate_problem" || action.attemptId !== attemptId) ?? []} scope={`inspection:${id}`}
         label={item?.volumeLabel ?? null} driveId={driveId} lastKnown={read.pending || !!read.error}

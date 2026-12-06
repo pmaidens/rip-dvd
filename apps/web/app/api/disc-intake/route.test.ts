@@ -2,13 +2,16 @@ import { renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-support";
+import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
+import { beginSettledDiscInspectionForTest, createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 import type { DiscIntakeOverview } from "@rip-dvd/application";
 
 import { inspectSyntheticDvd } from "../../../../operator-cli/src/disc-record.test-support";
 import { cacheSyntheticOutcomePoster, identifySyntheticOutcomeDisc } from "../../../../operator-cli/src/last-outcome-artwork.test-support";
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
 import { useDataAccessFixture } from "../../../test/data-access-fixture";
+import { readArchiveReviewRoute } from "../archive-reviews/http";
+import { createDiscIdentificationRoute } from "../disc-identification/[id]/route";
 import { createOperationsResponse } from "../operations/route";
 import { createDiscIntakeRoute } from "./route";
 import { createDiscIntakeEventRoute } from "./events/route";
@@ -448,6 +451,69 @@ it("shares Disc Record associations and unresolved reasons between HTTP, SSE and
         expect(await summaryHttp.json()).toMatchObject(association);
       }
     }
+  } finally {
+    access.close();
+    workflow.dispose();
+  }
+});
+
+it("resolves the same workflow targets and availability from current and retained intake through HTTP and the JSON CLI", async () => {
+  const workflow = createOperatorWorkflowFixture();
+  const access = workflow.openAccess();
+  const requestFor = (path: string) => new Request(`http://rip-dvd.test${path}`);
+  try {
+    const { drive, disc, inspection } = inspectSyntheticDvd(access, { driveName: "intake-workflow-http" });
+    const discRecordId = inspection.discRecordId!;
+    const request = access.archiveRequests.create({ detectedDiscId: disc.id });
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
+    const archiveId = access.archiveJobs.publish(claim, {
+      archivePath: join(workflow.originalsLibraryPath, "synthetic-workflow.iso"), sizeBytes: 4096,
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy"),
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+    }).originalDiscArchiveId!;
+
+    const initialCli = await workflow.run(["disc-intake", "overview"]);
+    const initialHttp = await createDiscIntakeRoute(() => access);
+    expect(initialHttp.status).toBe(200);
+    const current = { drives: [{ id: drive.id, insertion: {
+      identificationAction: { discRecordId, action: "identify" },
+      cataloging: { discRecordId, actions: { start: false, resume: false, view: false } },
+      originalDiscArchive: { id: archiveId },
+    } }] };
+    expect(await initialHttp.json()).toMatchObject(current);
+    expect(initialCli).toMatchObject({ exitCode: 0, result: current });
+
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    expect(await workflow.run(["disc-identification", "save", discRecordId, "--key", "synthetic-handoff-http", "--json",
+      JSON.stringify({ expectedDecisionRevision: 0, kind: "movie", title: "Synthetic Harbour" })])).toMatchObject({ exitCode: 0 });
+    const identity = await createDiscIdentificationRoute(requestFor(`/api/disc-identification/${discRecordId}`), discRecordId, () => access);
+    expect(identity.status).toBe(200);
+    const { cataloging } = await identity.json();
+    expect(cataloging).toMatchObject({ discRecordId, actions: { start: true, resume: false, view: false } });
+
+    for (const [kind, id] of [
+      ["disc-inspections", inspection.id], ["archive-requests", request.id], ["original-disc-archives", archiveId],
+    ] as const) {
+      const summary = await createOperationsResponse(access, requestFor(
+        `/api/operations?${new URLSearchParams({ kind, id, view: "summary" })}`,
+      ));
+      expect(summary.status).toBe(200);
+      const result = await workflow.run(["inspect", kind, id, "--view", "summary"]);
+      const { item } = await summary.json();
+      const expected = { id, identificationAction: { discRecordId, action: "edit" }, cataloging };
+      expect(item).toMatchObject(expected);
+      expect(result).toMatchObject({ exitCode: 0, result: { item: expected } });
+      if (kind === "archive-requests") {
+        expect(item.savedArchiveId).toBe(archiveId);
+        expect(result.result).toMatchObject({ item: { savedArchiveId: archiveId } });
+      }
+    }
+
+    const review = await readArchiveReviewRoute(requestFor(`/api/archive-reviews/${archiveId}`), { view: "show", id: archiveId }, () => access);
+    expect(review.status).toBe(200);
+    const result = await review.json();
+    expect(result).toMatchObject({ archive: { id: archiveId }, association: { discRecordId }, cataloging: { state: "missing" } });
+    expect(await workflow.run(["archive-review", "show", archiveId])).toMatchObject({ exitCode: 0, result });
   } finally {
     access.close();
     workflow.dispose();

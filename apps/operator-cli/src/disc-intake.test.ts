@@ -75,6 +75,57 @@ it("reuses the DVD Disc Record across restarts and drives while keeping insertio
   }
 });
 
+it("keeps Disc Record workflows and the exact saved source available through retained intake details", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { drive, disc, inspection } = inspectSyntheticDvd(access, { driveName: "intake-handoff" });
+    const discRecordId = inspection.discRecordId!;
+    const cataloging = { discRecordId, actions: { start: false, resume: false, view: false } };
+    expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({
+      exitCode: 0, result: { drives: [{ insertion: {
+        identificationAction: { discRecordId, action: "identify" }, cataloging, originalDiscArchive: null,
+      } }] },
+    });
+    const request = access.archiveRequests.create({ detectedDiscId: disc.id });
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
+    const job = access.archiveJobs.publish(claim, {
+      archivePath: join(fixture.originalsLibraryPath, "synthetic-handoff.iso"), sizeBytes: 4096,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+    });
+    const archiveId = job.originalDiscArchiveId!;
+    expect(await fixture.run(["archive-review", "show", archiveId])).toMatchObject({
+      exitCode: 0, result: { archive: { id: archiveId }, association: { discRecordId }, cataloging: { state: "missing" } },
+    });
+
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    expect(await fixture.run(["disc-identification", "save", discRecordId, "--key", "synthetic-intake-identification",
+      "--json", JSON.stringify({ expectedDecisionRevision: 0, kind: "movie", title: "Synthetic Harbour" })]))
+      .toMatchObject({ exitCode: 0 });
+    const expected = {
+      identificationAction: { discRecordId, action: "edit" },
+      cataloging: { discRecordId, actions: { start: true, resume: false, view: false } },
+    };
+    expect(await fixture.run(["disc-catalog", "show", discRecordId])).toMatchObject({
+      exitCode: 0, result: expected.cataloging,
+    });
+    for (const [kind, id] of [
+      ["disc-inspections", inspection.id], ["archive-requests", request.id], ["original-disc-archives", archiveId],
+    ] as const) {
+      expect(await fixture.run(["inspect", kind, id, "--view", "summary"])).toMatchObject({
+        exitCode: 0, result: { item: { id, ...expected } },
+      });
+    }
+    expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({
+      exitCode: 0, result: { drives: [{ insertion: { state: "empty" } }] },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("distinguishes different layouts and leaves incomparable fingerprints unproved when labels match", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();

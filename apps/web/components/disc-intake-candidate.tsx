@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 
 import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
 import {
-  archiveDetailHref, catalogReturnFocus, discCatalogHref, identificationReturnFocus,
+  archiveDetailHref, archiveReviewHref, archiveReviewReturnFocus, discCatalogHref, identificationReturnFocus,
   inspectionHref, inspectionReturnFocus, intakeTargetHref,
 } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
@@ -17,6 +17,7 @@ import {
   DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdentificationSaved, type DiscIdentificationTarget,
 } from "./disc-identification-dialog";
 import { DiscArtworkDialog, type DiscArtworkTarget } from "./disc-artwork-dialog";
+import { DiscCatalogLink } from "./disc-catalog-controls";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { PreviousDiscs, type PreviousDiscReturn } from "./previous-discs";
@@ -28,11 +29,8 @@ const selectionKey = "rip-dvd.disc-intake.drive";
 const focusKey = "discIntakeFocus";
 const previousCursorKey = "discIntakePreviousCursor";
 
-function catalogingLabel(actions: NonNullable<Extract<DiscIntakeDrive["insertion"], { state: "inserted" }>["cataloging"]>["actions"]) {
-  if (actions.reviewMappings) return "Review title mappings";
-  if (actions.resume) return "Resume Cataloging";
-  if (actions.view) return "View Disc Catalog";
-  return actions.start ? "Start Cataloging" : null;
+function isWorkflowLinkFocus(key: string) {
+  return key.startsWith("cataloging:") || key.startsWith("archive-review:");
 }
 
 function rememberedDrive() {
@@ -328,9 +326,9 @@ export function DiscIntakeCandidate() {
     watcher.current = watchDiscIntake({
       onOverview(snapshot) {
         const focused = document.activeElement;
-        if (focused instanceof HTMLElement && (driveStrip.current?.contains(focused) ||
-          focused.dataset.intakeFocus?.startsWith("outcome:"))) {
-          focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
+        const focus = focused instanceof HTMLElement ? focused.dataset.intakeFocus : undefined;
+        if (focus && (driveStrip.current?.contains(focused) || focus.startsWith("outcome:") || isWorkflowLinkFocus(focus))) {
+          focusToRestore.current ??= focus;
         }
         if (focused instanceof HTMLElement && focused === identifyButton.current) {
           const { discRecordId, identificationDriveId: driveId } = focused.dataset;
@@ -391,7 +389,7 @@ export function DiscIntakeCandidate() {
     if (!overview || !selection || !focusToRestore.current) return;
     const key = focusToRestore.current;
     const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:") || key.startsWith("outcome:") ||
-      key.startsWith("cataloging:") || key.startsWith("identification:");
+      key.startsWith("identification:") || isWorkflowLinkFocus(key);
     if (recordReturn && lastKnown) return;
     focusToRestore.current = null;
     const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
@@ -459,8 +457,7 @@ export function DiscIntakeCandidate() {
 
   const inspection = selected?.insertion.state === "empty" ? null : selected?.insertion.inspection;
   const insertion = selected?.insertion.state === "inserted" ? selected.insertion : null;
-  const cataloging = insertion?.cataloging;
-  const catalogAction = cataloging ? catalogingLabel(cataloging.actions) : null;
+  const identificationAction = insertion?.identificationAction;
   const actions = selected && "actions" in selected.insertion ? selected.insertion.actions : [];
   const recordId = insertion?.discRecord.state === "associated" ? insertion.discRecord.id : null;
   const artworkTarget = selected && recordId && insertion?.identification && insertion.subjectRevision != null
@@ -504,7 +501,7 @@ export function DiscIntakeCandidate() {
     const active = document.activeElement;
     if (target.focusedButton && active !== document.body && active !== target.focusedButton) return;
     const sameRecord = selectedId === target.driveId && recordId === target.discRecordId;
-    (sameRecord ? identifyButton.current : selectedHeading.current ?? intakeHeading.current)?.focus();
+    ((sameRecord ? identifyButton.current : null) ?? selectedHeading.current ?? intakeHeading.current)?.focus();
   }, [editor, overview, selectedId, recordId]);
 
   function dismissArtwork(saved?: ArtworkPreference) {
@@ -546,6 +543,7 @@ export function DiscIntakeCandidate() {
   const outcomeFocus = lastOutcome ? `outcome:${lastOutcome.target.kind}:${lastOutcome.target.id}` : null;
   const request = insertion?.archiveRequest;
   const archive = insertion?.originalDiscArchive;
+  const reviewFocus = archive ? archiveReviewReturnFocus(archive.id) : null;
   const recoveryControls = insertion?.archiveRecovery?.controls;
 
   const previous = multiple && selected ? adjacent(selected.id, -1) : null;
@@ -636,13 +634,13 @@ export function DiscIntakeCandidate() {
               aria-label="Next Optical Drive" onClick={() => selectDrive(next.id)}>›</button>}
           </div>
           <DriveObservation drive={selected} lastKnown={lastKnown} identificationAction={
-            recordId && insertion && <><button key={recordId} ref={identifyButton} type="button"
-              data-disc-record-id={recordId} data-identification-drive-id={selected.id}
-              data-intake-focus={identificationReturnFocus(recordId)}
+            identificationAction && insertion && <><button key={identificationAction.discRecordId} ref={identifyButton} type="button"
+              data-disc-record-id={identificationAction.discRecordId} data-identification-drive-id={selected.id}
+              data-intake-focus={identificationReturnFocus(identificationAction.discRecordId)}
               onClick={() => openIdentification({
-                discRecordId: recordId, inspectionId: insertion.inspection.id, driveId: selected.id, label: insertion.label,
+                discRecordId: identificationAction.discRecordId, inspectionId: insertion.inspection.id, driveId: selected.id, label: insertion.label,
               })}>
-              {insertion.identification ? "Edit identification" : "Identify disc"}
+              {identificationAction.action === "edit" ? "Edit identification" : "Identify disc"}
             </button>
             {artworkTarget && <button ref={artworkButton} type="button"
               key={`${artworkTarget.discRecordId}:${artworkTarget.subjectRevision}`}
@@ -669,9 +667,8 @@ export function DiscIntakeCandidate() {
           />
           {inspection && (
             <div className={styles.inspectionLinks}>
-              {cataloging && catalogAction && <Link href={discCatalogHref(cataloging.discRecordId, { drive: selected.id })}
-                onNavigate={() => rememberFocus(catalogReturnFocus(cataloging.discRecordId))}
-                data-intake-focus={catalogReturnFocus(cataloging.discRecordId)}>{catalogAction}</Link>}
+              <DiscCatalogLink key={insertion?.cataloging?.discRecordId} cataloging={insertion?.cataloging}
+                driveId={selected.id} rememberFocus={rememberFocus} />
               <Link href={inspectionHref(inspection.id, { driveId: selected.id })}
                 onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id))}
                 data-intake-focus={inspectionReturnFocus(inspection.id)}>View details</Link>
@@ -682,6 +679,8 @@ export function DiscIntakeCandidate() {
               onNavigate={() => rememberFocus(`archive:${request.id}`)} data-intake-focus={`archive:${request.id}`}>View Archive Request</Link>}
             {archive && <Link href={archiveDetailHref("original-disc-archives", archive.id, { driveId: selected.id })}
               onNavigate={() => rememberFocus(`archive:${archive.id}`)} data-intake-focus={`archive:${archive.id}`}>View Original Disc Archive</Link>}
+            {archive && reviewFocus && <Link key={archive.id} href={archiveReviewHref(archive.id, { driveId: selected.id, fromIntake: true })}
+              onNavigate={() => rememberFocus(reviewFocus)} data-intake-focus={reviewFocus}>Review archive</Link>}
           </div>}
           {lastOutcome && outcomeFocus && (
             <section className={styles.lastOutcome} aria-labelledby="disc-intake-last-outcome">

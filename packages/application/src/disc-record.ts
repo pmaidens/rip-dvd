@@ -1,4 +1,4 @@
-import type { DetectedDisc, DiscInspection, DiscRecordId } from "@rip-dvd/data-access";
+import type { ConsistentReadAccess, DetectedDisc, DiscInspection, DiscRecordId, OriginalDiscArchiveId } from "@rip-dvd/data-access";
 import { isDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-scan";
 
 type DiscRecordAssociation =
@@ -26,4 +26,9 @@ export function describeDetectedDiscRecord(disc: DetectedDisc): DiscRecordAssoci
     state: "unresolved",
     reason: isDvdMetadataFingerprint(disc.fingerprint) ? "association_not_recorded" : "incomparable_fingerprint",
   };
+}
+
+export function readArchiveDiscRecordAssociation(access: ConsistentReadAccess, archiveId: OriginalDiscArchiveId) {
+  const ids = access.catalog.findArchiveDiscRecordIds(archiveId);
+  return { discRecordId: ids.length === 1 ? ids[0]! : null, conflicting: ids.length > 1 };
 }

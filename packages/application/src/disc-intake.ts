@@ -1,5 +1,5 @@
 import { archiveRequestIntakeActions, archiveSourceAction, inspectionIntakeActions } from "./disc-intake-actions.js";
-import { identificationLookupPresentation } from "./disc-identification.js";
+import { identificationLookupPresentation, readDiscRecordWorkflows } from "./disc-identification.js";
 import {
   DomainInvariantError,
   DVD_RECOVERY_EVIDENCE_ENCODING,
@@ -15,7 +15,6 @@ import {
   type DvdArchiveEvidenceHeader,
   type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
-import { describeCataloging } from "./disc-catalog-lifecycle.js";
 import {
   defaultArchiveImageOwnership, type ArchiveImageOwnership,
 } from "@rip-dvd/worker-runtime";
@@ -370,7 +369,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       actions.push(archiveSourceAction(access, disc.id));
     }
 
-    const identification = inspection.discRecordId ? access.discIdentification.find(inspection.discRecordId) : null;
+    const { decision: identification, workflows } = readDiscRecordWorkflows(access, inspection.discRecordId);
     const insertion = {
       actions,
       state: "inserted" as const,
@@ -378,7 +377,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       label: usableObservedLabel(disc?.volumeLabel) ?? usableObservedLabel(inspection.volumeLabel),
       discRecord: describeInspectionDiscRecord(inspection),
       identification: identification?.identity ?? null,
-      cataloging: identification ? describeCataloging(access.discCatalog.read(identification.discRecordId)) : null,
+      ...workflows,
       identificationLookup: identification
         ? identificationLookupPresentation(identification, access.discIdentification.findLookup(identification.discRecordId)) : null,
       subjectRevision: identification?.subjectRevision ?? null,
