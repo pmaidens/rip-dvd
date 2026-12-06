@@ -64,6 +64,7 @@ function containerArgs(role, data, libraries, { writeLibraries = false, backupMo
     "--env", "RIP_DVD_ARCHIVE_DEVICE_PATH=/dev/null",
     "--env", "RIP_DVD_WEB_TRUSTED_ORIGIN=http://127.0.0.1:3000",
     ...(artwork ? ["--env", "TMDB_API_TOKEN=synthetic-upgrade-token", "--env", "TMDB_ARTWORK_PERMISSION=true",
+      "--env", "TMDB_ARTWORK_COMPOSITION_PERMISSION=true",
       "--env", `RIP_DVD_TEST_ARTWORK_PROVIDER_STATE=${providerRoot}/state`,
       "--env", `NODE_OPTIONS=--import=${providerRoot}/artwork-upgrade-provider.mjs`] : []),
     ...priorityEnvironment,
@@ -76,6 +77,12 @@ function containerArgs(role, data, libraries, { writeLibraries = false, backupMo
 function tools(images, data, libraries, executable, args, options = {}) {
   return docker(["run", "--rm", "-i", ...containerArgs("deployment-tools", data, libraries, options),
     "--entrypoint", executable, images["deployment-tools"], ...args], options).stdout.trim();
+}
+
+function ownFixtureVolumeRoots(images, data, libraries, writeLibraries = false) {
+  docker(["run", "--rm", ...containerArgs("deployment-tools", data, libraries, { writeLibraries }),
+    "--user", "0:0", "--entrypoint", "chown", images["deployment-tools"], "1000:1000", "/data",
+    ...(writeLibraries ? ["/media/originals", "/media/movies"] : [])]);
 }
 
 function cli(images, data, libraries, args, { expectedStatus = 0, artwork = false } = {}) {
@@ -469,7 +476,7 @@ async function verifyArtwork(candidate, stack, libraries, recordId) {
     ["--input-type=module", "-", "intake"], { input: fixture }));
   // Keep the synthetic drive visible while the Archive Worker is stopped.
   await start(candidate, stack, libraries, ["web"]);
-  const { schemaVersion: _schemaVersion, ...fallback } = run("artwork", "options", recordId);
+  const fallback = run("artwork", "options", recordId);
   assert.equal(fallback.discovery.state, "provider_unavailable");
   assert.equal(fallback.fallbackReason, "missing_file");
   assert.deepEqual(fallback.choice, pin);
@@ -500,8 +507,7 @@ async function rehearse(prior, candidate) {
   const libraries = { originals: volume("originals"), movies: volume("movies") };
   const legacy = { data: volume("legacy"), running: {} };
   // Fresh named volumes are initialized as root, then all operations run as the image user.
-  docker(["run", "--rm", ...containerArgs("deployment-tools", legacy.data, libraries, { writeLibraries: true }),
-    "--user", "0:0", "--entrypoint", "chown", prior["deployment-tools"], "1000:1000", "/data", "/media/originals", "/media/movies"]);
+  ownFixtureVolumeRoots(prior, legacy.data, libraries, true);
   const ids = JSON.parse(tools(prior, legacy.data, libraries, "node", ["--input-type=module"],
     { input: fixture, writeLibraries: true }));
   await start(prior, legacy, libraries, ["web"]);
@@ -539,6 +545,7 @@ async function rehearse(prior, candidate) {
   console.log("Candidate migration passed. Injected offline verification failed. No-go restored the matched prior release.");
 
   const priorCopy = volume("prior-copy");
+  ownFixtureVolumeRoots(prior, priorCopy, libraries);
   restore(prior, priorCopy, libraries, snapshot);
   const live = { data: legacy.data, running: {} };
   const plan = stage(candidate, live, libraries, { interrupt: true });
@@ -598,11 +605,14 @@ async function rehearse(prior, candidate) {
   const jobHistory = cli(candidate, live.data, libraries, ["archive-review", "history", ids.archiveId,
     "--collection", "encode-jobs", "--history-id", ids.publishedJobId]);
   assert.equal(jobHistory.count, 1);
+  const jobHistoryPath = `/api/archive-reviews/${ids.archiveId}/history?collection=encode-jobs&historyId=${ids.publishedJobId}`;
+  assert.deepEqual(webJson(live.running.web, jobHistoryPath), jobHistory);
 
   await repairForward(candidate, live, libraries, ids, 0, baseline);
   await repairForward(candidate, live, libraries, ids, 1, baseline);
   assert.deepEqual(cli(candidate, live.data, libraries, ["archive-review", "history", ids.archiveId,
     "--collection", "encode-jobs", "--history-id", ids.publishedJobId]), jobHistory);
+  assert.deepEqual(webJson(live.running.web, jobHistoryPath), jobHistory);
   await stop(candidate, live, libraries);
   await verifyArtwork(candidate, live, libraries, ids.artworkRecordId);
   assert.equal(libraryDigests(candidate, live.data, libraries), baseline.digests);

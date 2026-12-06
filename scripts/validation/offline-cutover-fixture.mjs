@@ -8,15 +8,17 @@ import { createDataAccess, createCleanReadArchiveIntegrityEvidence, encodeOutput
 import { createNormalDvdArchiveBoundaryEvidence } from "./packages/data-access/dist/archive-boundary.js";
 import { createDvdMetadataFingerprint } from "./packages/data-access/dist/dvd-metadata-fingerprint.js";
 import { DVD_TITLE_MAP_SCHEMA_VERSION } from "./packages/data-access/dist/dvd-scan.js";
+import { createLegacySidecarDataAccess } from "./packages/data-access/dist/legacy-sidecars.js";
 
 const archivePath = "/media/originals/synthetic-feature.iso";
 const outputPath = "/media/movies/synthetic-published.mkv";
 const sizeBytes = 4096;
-const access = createDataAccess({
+const paths = {
   databasePath: process.env.RIP_DVD_DATABASE_PATH,
   originalsLibraryPath: "/media/originals",
   mediaLibraryPath: "/media/movies",
-});
+};
+const access = createDataAccess(paths);
 
 async function inspectDisc(name, volumeLabel = `Synthetic ${name}`) {
   const drive = access.catalog.upsertOpticalDrive({
@@ -126,8 +128,14 @@ async function seedLegacy() {
   access.catalog.updateDetectedDiscStatus(historicalDisc.id, "approved");
   const historicalPath = "/media/originals/synthetic-historical.iso";
   writeFileSync(historicalPath, Buffer.alloc(sizeBytes, 0x3c));
-  const historical = access.catalog.createOriginalDiscArchive({ detectedDiscId: historicalDisc.id, discKind: "dvd",
-    archiveFormat: "iso", archivePath: historicalPath, fingerprint: historicalDisc.fingerprint, sizeBytes });
+  const legacy = createLegacySidecarDataAccess(paths);
+  let historical;
+  try {
+    historical = legacy.catalog.createOriginalDiscArchive({ detectedDiscId: historicalDisc.id, discKind: "dvd",
+      archiveFormat: "iso", archivePath: historicalPath, fingerprint: historicalDisc.fingerprint, sizeBytes });
+  } finally {
+    legacy.close();
+  }
   const historicalSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: historical.id, mediaItemId: movie.id,
     sourceIdentity: { kind: "main_feature" } });
   const db = new DatabaseSync(process.env.RIP_DVD_DATABASE_PATH);

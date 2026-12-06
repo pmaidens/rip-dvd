@@ -247,6 +247,7 @@ test("keeps selection and focus through empty, replacement, disconnection, refre
   if (info.project.name === "narrow-mobile") await capture(page, "disc-intake-phone-inspection-failure");
   if (info.project.name === "desktop") {
     await zoom(page, 820);
+    await page.evaluate(() => window.scrollTo(0, 0));
     await capture(page, "disc-intake-tablet-replacement");
   }
   const disconnected = snapshot({ middle: unknown, enabled: false, connected: false });
