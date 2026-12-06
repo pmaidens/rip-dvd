@@ -91,7 +91,13 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     expect(await fixture.run(["artwork", "use-generic", generic!, "--key", "synthetic-language-generic", "--json",
       JSON.stringify(review)])).toMatchObject({ exitCode: 0, result: { choice: { kind: "generic" } } });
 
+    providerAvailable = false;
     await changeLanguage(0, "fr");
+    expect(await show()).toMatchObject({ exitCode: 0, result: {
+      choice: { kind: "default", language: "fr" }, rendered: { posterVersionId: versionId },
+      poster: { provenance: { language: "en" } }, logo: { provenance: { language: "en" } },
+    } });
+    providerAvailable = true;
     const french = await show();
     expect(french).toMatchObject({ exitCode: 0, result: {
       choice: { kind: "default", language: "fr" }, artworkRevision: 0,
@@ -119,6 +125,9 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== "ja");
     await changeLanguage(3, "es");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "en" } } } });
+    posters = [];
+    await changeLanguage(4, "sv");
+    expect(await show()).toMatchObject({ result: { poster: { media: { versionId } } } });
   } finally {
     access.close();
     fixture.dispose();

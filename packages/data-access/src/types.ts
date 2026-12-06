@@ -2848,7 +2848,7 @@ export interface ArtworkCacheAccess {
   findDefault(slot: ArtworkDefaultDiscoverySlot, width: number): (ArtworkWidthRange & {
     checkedAt: number; result: ArtworkDiscoveryResult; version: ArtworkVersion | null;
   }) | null;
-  findDefaultFallbacks(slot: ArtworkDefaultDiscoverySlot, width: number): ArtworkVersion[];
+  findDefaultFallbacks(slot: ArtworkDefaultDiscoverySlot, width: number, languageScope?: "preferred" | "other"): ArtworkVersion[];
   findVersion(versionId: string): ArtworkVersion | null;
   findPosterVersions(subject: TmdbIdentity, seasonNumber: number | null): ArtworkVersion[];
   isWithdrawn(providerAssetId: string): boolean;

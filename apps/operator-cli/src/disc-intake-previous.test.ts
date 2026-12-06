@@ -196,10 +196,14 @@ it("projects only permitted cached artwork for the terminal outcome through the 
     }
 
     await expectArtwork(null);
-    const version = await cacheSyntheticOutcomePoster(access, tmdbId, { preview: true });
+    const preview = await cacheSyntheticOutcomePoster(access, tmdbId, { preview: true });
+    await expectArtwork({ versionId: preview.versionId, url: `/api/artwork/media/${preview.versionId}` });
+    const version = await cacheSyntheticOutcomePoster(access, tmdbId);
     const reference = { versionId: version.versionId, url: `/api/artwork/media/${version.versionId}` };
+    maintenance.prepare("DELETE FROM artwork_preview_discoveries WHERE media_type = 'movie' AND tmdb_id = ?").run(tmdbId);
+    expect(await fixture.run(["artwork-language", "set", "--key", "synthetic-outcome-language", "--json",
+      '{"expectedRevision":0,"language":"fr"}'])).toMatchObject({ exitCode: 0, result: { language: "fr", revision: 1 } });
     await expectArtwork(reference);
-    await cacheSyntheticOutcomePoster(access, tmdbId);
 
     vi.setSystemTime(new Date(inspection.completedAt!.getTime() + 1_000));
     access.archiveJobs.fail(claim, "Synthetic archive failure");

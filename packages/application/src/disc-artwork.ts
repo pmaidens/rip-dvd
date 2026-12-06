@@ -88,14 +88,24 @@ async function resolveDefault(
 ): Promise<ArtworkAvailability> {
   const preferred = await resolveAtWidth(cache, slot, width, discover, refreshFailure);
   if (preferred.state === "available") return preferred;
+  return await findUsableDefault(cache, slot, width, (version) => cache.hasFile(version.versionId)) ?? preferred;
+}
+
+async function findUsableDefault(
+  cache: ArtworkCacheAccess,
+  slot: ArtworkDefaultDiscoverySlot,
+  width: number,
+  isUsable: (version: ArtworkVersion) => Promise<boolean>,
+  languageScope: "preferred" | "other" = "preferred",
+) {
   try {
-    for (const version of cache.findDefaultFallbacks(slot, width)) {
-      if (await cache.hasFile(version.versionId).catch(() => false)) return availableArtwork(version);
+    for (const version of cache.findDefaultFallbacks(slot, width, languageScope)) {
+      if (await isUsable(version).catch(() => false)) return availableArtwork(version);
     }
   } catch {
-    // A fallback cache failure leaves the preferred rendition's reason intact.
+    // A lookup failure leaves the original availability result intact.
   }
-  return preferred;
+  return null;
 }
 
 type ArtworkReadInput = { revision?: string; width?: string };
@@ -195,8 +205,14 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
 
   const resolveSlot = (slot: ArtworkDefaultSlot, width: number) =>
     resolveDefault(cache, { ...slot, preferredLanguage: language }, width, context.provider?.download, refreshFailure);
+  const readPrior = (slot: ArtworkDefaultSlot, width: number) =>
+    findUsableDefault(cache, { ...slot, preferredLanguage: language }, width, (version) => cache.hasFile(version.versionId), "other");
   const logoSlot = { ...subject, kind: "logo" as const };
-  const resolveLogo = () => resolveSlot(logoSlot, Math.ceil(posterWidth * 0.68));
+  async function resolveLogo() {
+    const width = Math.ceil(posterWidth * 0.68);
+    const logo = await resolveSlot(logoSlot, width);
+    return logo.state === "available" ? logo : await readPrior(logoSlot, width) ?? logo;
+  }
   if (choice.kind === "poster") {
     const { poster, restoration } = await resolvePinnedPoster(cache, context, choice.versionId, refreshFailure);
     return response(poster, poster.state === "available" ? await resolveLogo() : { state: poster.state }, restoration);
@@ -209,7 +225,12 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
         (slot) => resolveDefault(cache, { ...slot, preferredLanguage: language }, posterWidth));
       if (previous.state === "available") return previous;
     }
-    return resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth));
+    const current = await resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth));
+    if (current.state === "available") return current;
+    // Keep a usable prior discovery without caching it as a result for the selected language.
+    const prior = await resolvePoster(showPoster, seasonNumber, async (slot) =>
+      await readPrior(slot, posterWidth) ?? { state: "no_asset" });
+    return prior.state === "available" ? prior : current;
   }
   const [poster, logo] = await Promise.all([resolveAutomaticPoster(), resolveLogo()]);
   return response(poster, logo);
@@ -333,14 +354,12 @@ export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecor
         const pinned = cache.findVersion(preference.choice.versionId);
         return pinned && matchesArtworkPoster(pinned, subject, seasonNumber) && await isUsable(pinned) ? availableArtwork(pinned) : null;
       }
-      const poster = await resolvePoster(showPoster, seasonNumber, async (slot) => {
-        // A 40 CSS pixel thumbnail can reuse a cached rendition at up to 3× density.
-        for (const version of cache.findDefaultFallbacks({ ...slot, preferredLanguage }, 120)) {
-          if (await isUsable(version)) return availableArtwork(version);
-        }
-        return { state: "no_asset" };
-      });
-      if (poster.state === "available") return poster;
+      // A 40 CSS pixel thumbnail can reuse a cached rendition at up to 3× density.
+      for (const scope of ["preferred", "other"] as const) {
+        const poster = await resolvePoster(showPoster, seasonNumber, async (slot) =>
+          await findUsableDefault(cache, { ...slot, preferredLanguage }, 120, isUsable, scope) ?? { state: "no_asset" });
+        if (poster.state === "available") return poster;
+      }
       const preview = cache.findPreview(showPoster)?.version;
       return preview && await isUsable(preview) ? availableArtwork(preview) : null;
     }
