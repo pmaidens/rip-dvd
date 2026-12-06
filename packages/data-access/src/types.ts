@@ -597,6 +597,7 @@ export interface CatalogReviewEvidenceChoiceInput {
   catalogRevision: Date;
   checkpointRevision: number;
   checkpointDigest: string;
+  archiveReviewSource?: { sourceRevision: string; manifestId: string | null };
 }
 
 export interface CatalogReviewEvidenceChoiceResult {
@@ -2189,6 +2190,15 @@ export interface OpticalDriveReconciliationInput
   isConfiguredDevice: boolean;
 }
 
+export type ArchiveReviewHistoryCollection = "checkpoints" | "structural-assessments" | "title-damage-assessments" | "decisions";
+
+export interface ArchiveReviewHistoryEntry {
+  id: string;
+  revision: number;
+  manifestDigest: string;
+  recordedAt: Date;
+}
+
 export interface CatalogAccess {
   reconcileOpticalDrives(
     discovered: readonly OpticalDriveReconciliationInput[],
@@ -2296,6 +2306,27 @@ export interface CatalogAccess {
   findDvdSourceSampleManifest(
     id: OriginalDiscArchiveId,
   ): DvdSourceSampleManifest | null;
+  readArchiveReviewHistory(id: OriginalDiscArchiveId, collection: ArchiveReviewHistoryCollection, options: {
+    historyId?: string;
+    revision?: number;
+    offset: number;
+    limit: number;
+  }): ArchiveReviewHistoryEntry[];
+  countArchiveReviewHistory(id: OriginalDiscArchiveId, collection: ArchiveReviewHistoryCollection, filter: {
+    historyId?: string;
+    revision?: number;
+  }): number;
+  findArchiveReviewStructuralAssessment(id: OriginalDiscArchiveId, assessmentId: string): DvdStructuralAssessmentRecord | null;
+  findArchiveReviewTitleDamageAssessment(id: OriginalDiscArchiveId, assessmentId: string): DvdTitleDamageAssessmentInspection["assessment"];
+  findArchiveReviewDecision(id: OriginalDiscArchiveId, decisionId: string): CatalogReviewEvidenceChoiceRecord | null;
+  countCatalogReviewArchives(options: { view: CatalogReviewArchiveView; query?: string; outcome?: CompletedCatalogReviewOutcome }): number;
+  readArchiveReviewRecordedRanges(id: OriginalDiscArchiveId, manifestId: string): {
+    id: string;
+    revision: number;
+    manifestDigest: string;
+    ranges: readonly DvdUnrecoveredSourceRange[];
+  } | null;
+  findArchiveDiscRecordIds(id: OriginalDiscArchiveId): DiscRecordId[];
   listCatalogReviewArchives(options: {
     view: CatalogReviewArchiveView;
     cursor?: CatalogReviewArchiveListCursor;
@@ -3274,6 +3305,14 @@ export type SnapshotCatalogAccess = Pick<
   | "listArchiveRecoveries"
   | "findDvdSourceSampleManifest"
   | "listCatalogReviewArchives"
+  | "findArchiveDiscRecordIds"
+  | "readArchiveReviewHistory"
+  | "countArchiveReviewHistory"
+  | "findArchiveReviewStructuralAssessment"
+  | "findArchiveReviewTitleDamageAssessment"
+  | "readArchiveReviewRecordedRanges"
+  | "findArchiveReviewDecision"
+  | "countCatalogReviewArchives"
   | "listMediaItems"
   | "listMediaItemMaintenance"
   | "previewMediaItemUpdate"

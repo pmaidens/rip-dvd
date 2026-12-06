@@ -1,3 +1,4 @@
+export { archiveReviewSourceRevision } from "./archive-review-source.js";
 export type * from "./disc-identification-lookup.js";
 export { matchesArtworkPoster } from "./artwork-identity.js";
 import {

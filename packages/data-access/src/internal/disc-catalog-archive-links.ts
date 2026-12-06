@@ -34,3 +34,20 @@ export function readDiscCatalogArchiveLinks(
   }
   return result.sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
 }
+
+export function findArchiveDiscRecordIds(
+  reader: Pick<ReturnType<typeof drizzle>, "select">,
+  id: OriginalDiscArchiveId,
+): DiscRecordId[] {
+  const migrated = reader.select({ discRecordId: legacyCatalogAssociation.discRecordId })
+    .from(legacyCatalogAssociation).where(eq(legacyCatalogAssociation.archiveId, id)).get();
+  if (migrated) return migrated.discRecordId ? [migrated.discRecordId] : [];
+
+  const detected = reader.select({ discRecordId: detectedDiscs.discRecordId }).from(originalDiscArchives)
+    .innerJoin(detectedDiscs, eq(detectedDiscs.id, originalDiscArchives.detectedDiscId))
+    .where(eq(originalDiscArchives.id, id));
+  const inspected = reader.select({ discRecordId: discInspections.discRecordId }).from(archiveJobs)
+    .innerJoin(discInspections, eq(discInspections.id, archiveJobs.discInspectionId))
+    .where(eq(archiveJobs.originalDiscArchiveId, id));
+  return union(detected, inspected).all().flatMap(({ discRecordId }) => discRecordId ? [discRecordId] : []);
+}

@@ -224,6 +224,9 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
     </section>}
 
     {item && "initialJob" in item && <>
+      <div className={styles.controls}>
+        <Link href={`/discs/archives/${encodeURIComponent(item.id)}/review`}>Open Archive Review</Link>
+      </div>
       <section className={styles.panel} aria-label="Initial Archive Job">
         <h2>Initial Archive Job</h2>
         {item.initialJob ? <>

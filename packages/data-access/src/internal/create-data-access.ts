@@ -1,3 +1,7 @@
+import type { CatalogAccess } from "../types.js";
+import type { ArchiveReviewHistoryCollection } from "../types.js";
+import { archiveReviewSourceRevision } from "../archive-review-source.js";
+import { findArchiveDiscRecordIds } from "./disc-catalog-archive-links.js";
 import { StaleArchivingReviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
@@ -8396,12 +8400,101 @@ export function createDataAccessInternal(
     });
   }
 
+  function catalogReviewArchiveFilter(
+    options: Parameters<CatalogAccess["countCatalogReviewArchives"]>[0],
+  ) {
+    if (options.outcome !== undefined && options.view !== "reviewed") {
+      throw new DomainInvariantError(
+        "Catalog Review outcome filter requires the Reviewed view",
+      );
+    }
+    const searchQuery = options.query === undefined
+      ? undefined
+      : requireNonEmpty(options.query, "query");
+    if (searchQuery !== undefined && searchQuery.length > 256) {
+      throw new DomainInvariantError(
+        "Catalog Review search query must be at most 256 characters",
+      );
+    }
+    const normalizedQuery = searchQuery === undefined
+      ? undefined
+      : normalizeMediaItemSearchTitle(searchQuery);
+    if (normalizedQuery !== undefined && normalizedQuery.length === 0) {
+      throw new DomainInvariantError(
+        "Catalog Review search query must contain a letter or number",
+      );
+    }
+    const searchPattern = normalizedQuery === undefined
+      ? undefined
+      : `%${normalizedQuery.replaceAll(" ", "%")}%`;
+    const normalizedDiscLabel =
+      sql`rip_dvd_normalize_media_item_title(${detectedDiscs.volumeLabel})`;
+    const normalizedMediaTitle =
+      sql`rip_dvd_normalize_media_item_title(${mediaItems.title})`;
+    return and(
+      options.view === "needs_review"
+        ? eq(originalDiscArchives.catalogReviewOutcome, "needs_review")
+        : ne(originalDiscArchives.catalogReviewOutcome, "needs_review"),
+      options.outcome === undefined
+        ? undefined
+        : eq(originalDiscArchives.catalogReviewOutcome, options.outcome),
+      searchPattern === undefined
+        ? undefined
+        : or(
+            sql`${normalizedDiscLabel} like ${searchPattern}`,
+            exists(
+              database
+                .select({ id: discSelections.id })
+                .from(discSelections)
+                .innerJoin(
+                  mediaItems,
+                  eq(mediaItems.id, discSelections.mediaItemId),
+                )
+                .where(and(
+                  eq(
+                    discSelections.originalDiscArchiveId,
+                    originalDiscArchives.id,
+                  ),
+                  eq(discSelections.isCatalogActive, true),
+                  sql`${normalizedMediaTitle} like ${searchPattern}`,
+                )),
+            ),
+          )
+    );
+  }
+
+  function archiveReviewHistoryQuery(
+    id: OriginalDiscArchiveId,
+    collection: ArchiveReviewHistoryCollection,
+    filter: { revision?: number; historyId?: string },
+  ) {
+    const [table, revision, manifestDigest, recordedAt] = ({
+      checkpoints: [dvdArchiveEvidenceManifests, dvdArchiveEvidenceManifests.revision,
+        dvdArchiveEvidenceManifests.manifestDigest, dvdArchiveEvidenceManifests.createdAt],
+      "structural-assessments": [dvdStructuralAssessments, dvdStructuralAssessments.manifestRevision,
+        dvdStructuralAssessments.manifestDigest, dvdStructuralAssessments.createdAt],
+      "title-damage-assessments": [dvdTitleDamageAssessments, dvdTitleDamageAssessments.manifestRevision,
+        dvdTitleDamageAssessments.manifestDigest, dvdTitleDamageAssessments.createdAt],
+      decisions: [catalogReviewEvidenceChoices, catalogReviewEvidenceChoices.checkpointRevision,
+        catalogReviewEvidenceChoices.checkpointDigest, catalogReviewEvidenceChoices.recordedAt],
+    } as const)[collection];
+    return {
+      table, revision, manifestDigest, recordedAt,
+      condition: and(
+        eq(table.originalDiscArchiveId, id),
+        filter.revision === undefined ? undefined : eq(revision, filter.revision),
+        filter.historyId === undefined ? undefined : sql`${table.id} = ${filter.historyId}`,
+      ),
+    };
+  }
+
   function catalogReviewEvidenceChoiceSemanticInput(input: {
     originalDiscArchiveId: OriginalDiscArchiveId;
     choice: "archive_only" | "reopen";
     catalogRevision: Date;
     checkpointRevision: number;
     checkpointDigest: string;
+    archiveReviewSource?: { sourceRevision: string; manifestId: string | null };
   }): string {
     return JSON.stringify({
       originalDiscArchiveId: input.originalDiscArchiveId,
@@ -8409,6 +8502,7 @@ export function createDataAccessInternal(
       catalogRevision: input.catalogRevision.toISOString(),
       checkpointRevision: input.checkpointRevision,
       checkpointDigest: input.checkpointDigest,
+      archiveReviewSource: input.archiveReviewSource,
     });
   }
 
@@ -16031,6 +16125,14 @@ export function createDataAccessInternal(
             access.catalog.listArchiveRecoveries(options),
           findDvdSourceSampleManifest: (id) =>
             access.catalog.findDvdSourceSampleManifest(id),
+          readArchiveReviewHistory: (id, collection, options) => access.catalog.readArchiveReviewHistory(id, collection, options),
+          countArchiveReviewHistory: (id, collection, filter) => access.catalog.countArchiveReviewHistory(id, collection, filter),
+          findArchiveReviewStructuralAssessment: (id, assessmentId) => access.catalog.findArchiveReviewStructuralAssessment(id, assessmentId),
+          findArchiveReviewTitleDamageAssessment: (id, assessmentId) => access.catalog.findArchiveReviewTitleDamageAssessment(id, assessmentId),
+          findArchiveReviewDecision: (id, decisionId) => access.catalog.findArchiveReviewDecision(id, decisionId),
+          countCatalogReviewArchives: (options) => access.catalog.countCatalogReviewArchives(options),
+          readArchiveReviewRecordedRanges: (id, manifestId) => access.catalog.readArchiveReviewRecordedRanges(id, manifestId),
+          findArchiveDiscRecordIds: (id) => access.catalog.findArchiveDiscRecordIds(id),
           listCatalogReviewArchives: (options) =>
             access.catalog.listCatalogReviewArchives(options),
           listMediaItems: (options) => access.catalog.listMediaItems(options),
@@ -18918,6 +19020,49 @@ export function createDataAccessInternal(
           : validateDvdSourceSampleManifest(row.manifest);
       },
 
+      readArchiveReviewHistory(id, collection, options) {
+        const { table, revision, manifestDigest, recordedAt, condition } = archiveReviewHistoryQuery(id, collection, options);
+        return database.select({ id: table.id, revision, manifestDigest, recordedAt }).from(table)
+          .where(condition).orderBy(desc(revision), desc(recordedAt), desc(table.id))
+          .limit(options.limit).offset(options.offset).all();
+      },
+      countArchiveReviewHistory(id, collection, filter) {
+        const { table, condition } = archiveReviewHistoryQuery(id, collection, filter);
+        return database.select({ count: count() }).from(table).where(condition).get()!.count;
+      },
+      findArchiveReviewStructuralAssessment(id, assessmentId) {
+        const row = database.select().from(dvdStructuralAssessments).where(and(
+          eq(dvdStructuralAssessments.id, assessmentId), eq(dvdStructuralAssessments.originalDiscArchiveId, id),
+        )).get();
+        return row ? toDvdStructuralAssessment(row) : null;
+      },
+      findArchiveReviewTitleDamageAssessment(id, assessmentId) {
+        const row = database.select().from(dvdTitleDamageAssessments).where(and(
+          eq(dvdTitleDamageAssessments.id, assessmentId), eq(dvdTitleDamageAssessments.originalDiscArchiveId, id),
+        )).get();
+        return row ? toDvdTitleDamageAssessment(row) : null;
+      },
+      findArchiveReviewDecision(id, decisionId) {
+        return database.select().from(catalogReviewEvidenceChoices).where(and(
+          eq(catalogReviewEvidenceChoices.id, decisionId as CatalogReviewChoiceId), eq(catalogReviewEvidenceChoices.originalDiscArchiveId, id),
+        )).get() ?? null;
+      },
+      countCatalogReviewArchives(options) {
+        return database.select({ count: count() }).from(originalDiscArchives)
+          .innerJoin(detectedDiscs, eq(detectedDiscs.id, originalDiscArchives.detectedDiscId))
+          .where(catalogReviewArchiveFilter(options)).get()!.count;
+      },
+      readArchiveReviewRecordedRanges(id, manifestId) {
+        const row = database.select().from(dvdArchiveEvidenceManifests).where(and(
+          eq(dvdArchiveEvidenceManifests.id, manifestId), eq(dvdArchiveEvidenceManifests.originalDiscArchiveId, id),
+        )).get();
+        if (!row) return null;
+        access.catalog.auditDvdArchiveEvidenceChains([id]);
+        return { id: row.id, revision: row.revision, manifestDigest: row.manifestDigest, ranges: row.unrecoveredSourceRanges };
+      },
+      findArchiveDiscRecordIds(id) {
+        return findArchiveDiscRecordIds(database, id);
+      },
       listCatalogReviewArchives(options) {
         if (
           !Number.isSafeInteger(options.limit) ||
@@ -18928,63 +19073,8 @@ export function createDataAccessInternal(
             `Catalog Review archive limit must be between 1 and ${CATALOG_REVIEW_ARCHIVE_LIMIT}`,
           );
         }
-        if (options.outcome !== undefined && options.view !== "reviewed") {
-          throw new DomainInvariantError(
-            "Catalog Review outcome filter requires the Reviewed view",
-          );
-        }
-        const searchQuery = options.query === undefined
-          ? undefined
-          : requireNonEmpty(options.query, "query");
-        if (searchQuery !== undefined && searchQuery.length > 256) {
-          throw new DomainInvariantError(
-            "Catalog Review search query must be at most 256 characters",
-          );
-        }
-        const normalizedQuery = searchQuery === undefined
-          ? undefined
-          : normalizeMediaItemSearchTitle(searchQuery);
-        if (normalizedQuery !== undefined && normalizedQuery.length === 0) {
-          throw new DomainInvariantError(
-            "Catalog Review search query must contain a letter or number",
-          );
-        }
-        const searchPattern = normalizedQuery === undefined
-          ? undefined
-          : `%${normalizedQuery.replaceAll(" ", "%")}%`;
-        const normalizedDiscLabel =
-          sql`rip_dvd_normalize_media_item_title(${detectedDiscs.volumeLabel})`;
-        const normalizedMediaTitle =
-          sql`rip_dvd_normalize_media_item_title(${mediaItems.title})`;
         const conditions = [
-          options.view === "needs_review"
-            ? eq(originalDiscArchives.catalogReviewOutcome, "needs_review")
-            : ne(originalDiscArchives.catalogReviewOutcome, "needs_review"),
-          options.outcome === undefined
-            ? undefined
-            : eq(originalDiscArchives.catalogReviewOutcome, options.outcome),
-          searchPattern === undefined
-            ? undefined
-            : or(
-                sql`${normalizedDiscLabel} like ${searchPattern}`,
-                exists(
-                  database
-                    .select({ id: discSelections.id })
-                    .from(discSelections)
-                    .innerJoin(
-                      mediaItems,
-                      eq(mediaItems.id, discSelections.mediaItemId),
-                    )
-                    .where(and(
-                      eq(
-                        discSelections.originalDiscArchiveId,
-                        originalDiscArchives.id,
-                      ),
-                      eq(discSelections.isCatalogActive, true),
-                      sql`${normalizedMediaTitle} like ${searchPattern}`,
-                    )),
-                ),
-              ),
+          catalogReviewArchiveFilter(options),
           options.cursor
             ? or(
                 options.cursor.direction === "older"
@@ -19347,7 +19437,7 @@ export function createDataAccessInternal(
           );
         }
         const semanticInput = catalogReviewEvidenceChoiceSemanticInput(input);
-        const operation = `catalog_review.${input.choice}`;
+        const operation = `${input.archiveReviewSource ? "archive_review" : "catalog_review"}.${input.choice}`;
         return database.transaction((transaction) => {
           const replay = readMutationInvocation(
             transaction,
@@ -19366,6 +19456,23 @@ export function createDataAccessInternal(
             "original disc archive",
             input.originalDiscArchiveId,
           );
+          if (input.archiveReviewSource) {
+            const current = transaction.select().from(dvdArchiveEvidenceHeaders).where(eq(
+              dvdArchiveEvidenceHeaders.originalDiscArchiveId, input.originalDiscArchiveId,
+            )).get() ?? null;
+            if (
+              archive.updatedAt.getTime() !== input.catalogRevision.getTime() ||
+              archiveReviewSourceRevision(archive, current) !== input.archiveReviewSource.sourceRevision ||
+              (current?.currentManifestId ?? null) !== input.archiveReviewSource.manifestId ||
+              (current !== null && (current.currentManifestRevision !== input.checkpointRevision ||
+                current.currentManifestDigest !== input.checkpointDigest))
+            ) {
+              throw new StaleCatalogRevisionError("Archive Review evidence changed");
+            }
+            if (current === null) {
+              throw new DomainInvariantError("Archive Review requires a committed DVD checkpoint");
+            }
+          }
           // Hold the write reservation while validating every manifest back to
           // revision 1, then read the exact checkpoint identity used below.
           access.catalog.auditDvdArchiveEvidenceChains([

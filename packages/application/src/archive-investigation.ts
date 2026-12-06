@@ -114,7 +114,7 @@ function readArchiveRequestHistory(access: Pick<DataAccess, "readConsistentSnaps
   });
 }
 
-function readRecoveryHistory(access: Pick<DataAccess, "readConsistentSnapshot">, input: HistoryInput) {
+export function readRecoveryHistory(access: Pick<DataAccess, "readConsistentSnapshot">, input: HistoryInput) {
   if (!validId(input.id) || input.title !== undefined ||
     (input.collection !== undefined && input.collection !== "recovery-passes")) {
     throw new DiscIntakeEvidenceError("INVALID_ARGUMENTS");

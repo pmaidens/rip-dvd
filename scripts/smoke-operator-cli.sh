@@ -238,6 +238,9 @@ printf '%s\n' "$reopen_result" | assert_json_fields 'error.code=STALE_CATALOG_RE
 printf '%s\n' "$(invoke disc-catalog suggest "$record_id")" | assert_json_fields \
   'schemaVersion=1' "discRecordId=$record_id" 'status=unavailable' 'questions.0.code=MOVIE_CATALOG' 'acceptance=null'
 
+archive_review_list="$(invoke archive-review list --limit 1)"
+printf '%s\n' "$archive_review_list" | assert_json_fields 'schemaVersion=1' 'view=needs_review'
+
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \
   'schemaVersion=1' 'automaticallyArchiveInsertedDvds=false'

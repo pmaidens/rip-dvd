@@ -1,3 +1,9 @@
+import { commitArchiveReview, listArchiveReviews, previewArchiveReview, readArchiveReview, readArchiveReviewDamage, readArchiveReviewHistory } from "./archive-review.js";
+export { ARCHIVE_REVIEW_UNAVAILABLE, describeArchiveReviewError } from "./archive-review.js";
+export type ArchiveReview = ReturnType<typeof readArchiveReview>;
+export type ArchiveReviewHistory = Awaited<ReturnType<typeof readArchiveReviewHistory>>;
+export type ArchiveReviewDamage = Awaited<ReturnType<typeof readArchiveReviewDamage>>;
+export type ArchiveReviewPreview = ReturnType<typeof previewArchiveReview>;
 export type { DiscIntakeAction, DiscIntakeMutationAction } from "./disc-intake-actions.js";
 export { InvalidArchivingReviewError } from "./archiving-review.js";
 import { parseArchiveRequestReview, parseArchiveSourceReview, parseInspectionRetryReview } from "./archiving-review.js";
@@ -567,6 +573,13 @@ export function createApplicationOperations(
       previewEncodeRequeue(access, input, dependencies.archiveImageOwnership),
     cancelEncodeJob: (input: Parameters<typeof cancelEncodeJob>[1]) =>
       cancelEncodeJob(access, input),
+    listArchiveReviews: (params: URLSearchParams) => listArchiveReviews(access, params),
+    readArchiveReview: (archiveId: string, params?: URLSearchParams) => readArchiveReview(access, archiveId, params),
+    readArchiveReviewHistory: (archiveId: string, params: URLSearchParams) => readArchiveReviewHistory(access, archiveId, params),
+    readArchiveReviewDamage: (archiveId: string, params: URLSearchParams) =>
+      readArchiveReviewDamage(access, archiveId, params, dependencies.archiveImageOwnership),
+    previewArchiveReview: (archiveId: string, input: unknown) => previewArchiveReview(access, archiveId, input),
+    commitArchiveReview: (archiveId: string, input: unknown) => commitArchiveReview(access, archiveId, input),
     inspectArchiveEvidence: (archiveId: string, options?: { limit?: number; cursor?: string }) =>
       inspectArchiveEvidence(
         access,
