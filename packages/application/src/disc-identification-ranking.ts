@@ -173,6 +173,10 @@ function fitsDisc(candidate: Ranked) {
   return tieBreakers.every(([, key]) => candidate.evidence[key] !== "contradictory");
 }
 
+function supportsSelection(candidate: Ranked) {
+  return fitsDisc(candidate) || tieBreakers.some(([, key]) => candidate.evidence[key] === "corroborated");
+}
+
 function recencyLeaders(candidates: Ranked[]) {
   const recentYear = Math.max(...candidates.map(({ evidence }) => evidence.year ?? -Infinity));
   const leaders = candidates.filter(({ evidence }) => evidence.year === null || evidence.year === recentYear);
@@ -180,18 +184,11 @@ function recencyLeaders(candidates: Ranked[]) {
   return leaders.filter(({ evidence }) => evidence.originalDate === null || evidence.originalDate === recentDate);
 }
 
-export function rankDiscIdentification(input: MatchInput, candidates: MatchCandidate[]) {
-  const plausible = candidates.flatMap((candidate) => {
-    const match = scoreCandidate(input, candidate);
-    if (!match) return [];
-    const { markers, yearFit, runtimeFit, layoutFit } = match.evidence;
-    const corroborated = [markers, runtimeFit, layoutFit].includes("corroborated");
-    return yearFit === "contradictory" && !corroborated ? [] : [match];
-  });
+function rankMatches(input: MatchInput, matches: Ranked[]) {
   // A year, Season or layout disagreement can be an edition clue. It prevents
   // an exact-title shortcut, but the candidate can still lose or win on evidence.
-  const exact = plausible.filter(({ evidence }) => evidence.titleMatch === "exact");
-  const partial = plausible.filter(({ evidence }) => evidence.titleMatch === "partial");
+  const exact = matches.filter(({ evidence }) => evidence.titleMatch === "exact");
+  const partial = matches.filter(({ evidence }) => evidence.titleMatch === "partial");
   // Compatibility controls the priority of the title bands. Inside a band a
   // weaker contradiction must not erase stronger evidence before comparison.
   const preferPartial = exact.length > 0 && !exact.some(fitsDisc) && partial.some(fitsDisc);
@@ -239,6 +236,16 @@ export function rankDiscIdentification(input: MatchInput, candidates: MatchCandi
   }
   const winner = leaders.reduce((first, next) => next.evidence.providerOrder! < first.evidence.providerOrder! ? next : first);
   return { winner, decisive: "provider_order" as const, clearExact: false, uniqueExact: false };
+}
+
+export function rankDiscIdentification(input: MatchInput, candidates: MatchCandidate[]) {
+  const matches = candidates.flatMap((candidate) => scoreCandidate(input, candidate) ?? []);
+  const result = rankMatches(input, matches);
+  // Keep the evidence that beat a contradictory alternative when the winner
+  // can already be selected. Otherwise, reconsider only supported matches.
+  if (result.winner && supportsSelection(result.winner)) return result;
+  const supported = matches.filter(supportsSelection);
+  return supported.length < matches.length ? rankMatches(input, supported) : result;
 }
 
 export function matchIdentity({ candidate, evidence }: Ranked): DiscIdentificationIdentity {

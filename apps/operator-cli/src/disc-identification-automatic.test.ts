@@ -251,6 +251,25 @@ it("rules out uncorroborated year contradictions before applying any tie-breaker
   } finally { w.close(); }
 });
 
+it.each([
+  { clue: "episodic layout", titleDurationsSeconds: [2400, 2520, 2640, 2700], runtimeMinutes: null },
+  { clue: "feature runtime", titleDurationsSeconds: [3720], runtimeMinutes: 125 },
+])("leaves a sole exact Movie match unresolved when its $clue conflicts", async ({ titleDurationsSeconds, runtimeMinutes }) => {
+  const w = workflow();
+  try {
+    const { inspection } = inspectSyntheticDvd(w.access, {
+      driveName: "contradictory-exact", volumeLabel: "PAPER_OBSERVATORY", titleDurationsSeconds,
+    });
+    w.advance(5_001);
+    const tmdb = provider(async () => [movie(7, "Paper Observatory")],
+      async () => ({ aliases: [], runtimeMinutes, seasonNumbers: null }));
+    expect(await runDiscIdentificationLookup(w.access, tmdb)).toBe(true);
+    expect(await w.show(inspection.discRecordId!)).toMatchObject({ result: {
+      identity: null, lookup: { state: "no_match", reason: "no_plausible_match" },
+    } });
+  } finally { w.close(); }
+});
+
 it("compares known release years before falling back to provider order for an undated match", async () => {
   const w = workflow();
   try {
