@@ -629,6 +629,7 @@ it("keeps conflicting proposal references and invalid dismissals visible in the 
     const nestedRef = access.discCatalog.recordProposal(nested);
     expect(await run()).toMatchObject({ exitCode: 0, result: {
       proposedSubjectId: show.id, subjectConflict: { code: "CATALOG_SUBJECT_UNAVAILABLE", mediaItemId: show.id },
+      availability: { mapping: "unavailable" },
       proposal: { proposalRef: nestedRef, subjectState: "unavailable", status: "needs_review" },
       page: { items: episodes.map(({ id }) => ({
         id, metadata: { ambiguity: [{ code: "EPISODE_SUBJECT_CONFLICT", affectedIds: [id, show.id] }] },

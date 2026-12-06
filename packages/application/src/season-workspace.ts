@@ -436,7 +436,7 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
     inspection: { state: state.layout ? "available" as const : "unavailable" as const },
     availability: {
       identification: identification ? "identified" as const : "identify_disc" as const,
-      mapping: !state.layout || !identification || season?.state === "conflicting" ? "unavailable" as const
+      mapping: !state.layout || !identification || subject.conflict || season?.state === "conflicting" ? "unavailable" as const
         : state.completed && !state.draft ? "open_correction" as const : "available" as const,
       archiveReview: savedArchives.length ? "available" as const : "unavailable" as const,
     },
