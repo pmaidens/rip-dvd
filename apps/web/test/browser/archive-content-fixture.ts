@@ -1,9 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 
-import { createRawDvdContentIdHasher } from "@rip-dvd/data-access/dvd-content-id";
-
 /** Record the raw identity of synthetic archive bytes alongside their metadata fingerprint. */
-export function recordArchiveContentId(databasePath: string, archiveId: string, bytes: Uint8Array) {
+export async function recordArchiveContentId(databasePath: string, archiveId: string, bytes: Uint8Array) {
+  const { createRawDvdContentIdHasher } = await import("@rip-dvd/data-access/dvd-content-id");
   const hash = createRawDvdContentIdHasher(bytes.length);
   hash.update(bytes);
   const db = new DatabaseSync(databasePath);

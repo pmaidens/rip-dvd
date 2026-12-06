@@ -74,7 +74,7 @@ async function publishDisc(access: DataAccess, job: ReturnType<typeof startArchi
     integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-tv-policy"),
   });
   if (!originalDiscArchiveId) throw new Error("Missing synthetic Original Disc Archive");
-  recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), originalDiscArchiveId, image);
+  await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), originalDiscArchiveId, image);
   return originalDiscArchiveId;
 }
 

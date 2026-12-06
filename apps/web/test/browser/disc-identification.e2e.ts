@@ -246,7 +246,7 @@ test("opens the particular saved archive from intake before Cataloging and resto
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(image.length),
     });
     if (!originalDiscArchiveId) throw new Error("Missing synthetic Original Disc Archive");
-    recordArchiveContentId(resolve(browserDataRoot, "rip-dvd.sqlite"), originalDiscArchiveId, image);
+    await recordArchiveContentId(resolve(browserDataRoot, "rip-dvd.sqlite"), originalDiscArchiveId, image);
     const href = `/discs/archives/${originalDiscArchiveId}/review`;
     const intakeReview = `${href}?drive=${drive.id}&from=intake`;
     await expect(reviewLink).toHaveAttribute("href", intakeReview);

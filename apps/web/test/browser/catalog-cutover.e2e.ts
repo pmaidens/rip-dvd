@@ -27,7 +27,7 @@ test("finds the separate workflows and rejects old requests after refreshing a b
     });
     // Pair the metadata fingerprint with the saved image's content identity so
     // subsequent Archiving tests do not inherit an unresolved legacy archive.
-    recordArchiveContentId(databasePath, archive.id, image);
+    await recordArchiveContentId(databasePath, archive.id, image);
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
     access.catalog.upsertOpticalDrive({ devicePath, isPresent: false, isEnabled: false });
     const record = inspection.discRecordId!;

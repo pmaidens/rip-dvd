@@ -27,7 +27,7 @@ test("finds a historical Encode Job from a migrated Disc Selection", async ({ pa
     const image = writeArchiveFixture(archivePath, 4096);
     const archive = access.catalog.createOriginalDiscArchive({ detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
       archivePath, fingerprint: disc.fingerprint });
-    recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
+    await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
     const movie = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic History Film" });
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.id,
       sourceIdentity: { kind: "main_feature" }, label: "Synthetic original feature selection" });
@@ -192,7 +192,7 @@ test("opens the linked Disc Catalog from a saved archive", async ({ page }, info
       detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
       archivePath, fingerprint: disc.fingerprint, sizeBytes: mediaCapacityBytes,
     });
-    recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
+    await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
 
     await page.goto(`/discs/archives/${archive.id}/review`);
