@@ -985,7 +985,8 @@ associated with its alternate sources. Archive Review assesses the playback
 binding separately. When a recorded proposal matches the current revisions and
 Season, the workspace shows its proposed edits and proposal reference. Proposed
 Episodes appear after the approved roster and have their own count under
-`proposal`. Unresolved legacy evidence is listed with the affected Episode.
+`proposal`. A retained subject with an invalid local hierarchy appears under
+`subjectConflict`. Unresolved legacy evidence is listed with the affected Episode.
 Approved local metadata and stored provider evidence remain readable during an
 outage.
 

@@ -8,6 +8,24 @@ import { expect, it } from "vitest";
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
+function seedRetainedMediaHierarchy(databasePath: string, mutate: (legacy: DatabaseSync) => void) {
+  const legacy = new DatabaseSync(databasePath);
+  try {
+    legacy.exec("BEGIN");
+    const guards = ["media_items_tv_update", "media_items_keep_tv_parents"].map((trigger) => {
+      const definition = legacy.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?").get(trigger)?.sql;
+      if (typeof definition !== "string") throw new Error(`Expected the ${trigger} guard`);
+      legacy.exec(`DROP TRIGGER ${trigger}`);
+      return definition;
+    });
+    mutate(legacy);
+    for (const guard of guards) legacy.exec(guard);
+    legacy.exec("COMMIT");
+  } finally {
+    legacy.close();
+  }
+}
+
 function identifyShow(access: DataAccess, id: DiscRecordId, title: string, tmdbId: number) {
   const subject = { source: "tmdb", kind: "tv_show", id: tmdbId } as const;
   const candidate = { discRecordId: id, expectedDecisionRevision: 0, queryId: "synthetic-query", subject, title };
@@ -487,20 +505,9 @@ it("names proposed roster entries and matches adopted Episodes by provider ident
     } });
 
     // A retained Episode can predate the requirement for an approved number.
-    const legacy = new DatabaseSync(fixture.databasePath);
-    try {
-      legacy.exec("BEGIN");
-      const guard = legacy.prepare(
-        "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'media_items_tv_update'",
-      ).get()?.sql;
-      if (typeof guard !== "string") throw new Error("Expected the TV Media Item update guard");
-      legacy.exec("DROP TRIGGER media_items_tv_update");
+    seedRetainedMediaHierarchy(fixture.databasePath, (legacy) => {
       legacy.prepare("UPDATE media_items SET episode_number = NULL WHERE id = ?").run(episode!.id);
-      legacy.exec(guard);
-      legacy.exec("COMMIT");
-    } finally {
-      legacy.close();
-    }
+    });
     const malformedRoster = access.discCatalog.readRoster(adopted.seasonId!);
     const malformed = { ...continuing, season: { seasonId: adopted.seasonId!, expectedRosterRevision: malformedRoster.rosterRevision } };
     const direct = { ...malformed, rosterChanges: undefined, edits: [{
@@ -587,6 +594,50 @@ it("keeps conflicting proposal references and invalid dismissals visible in the 
       proposal: { proposalRef: dismissal, status: "needs_review", sourceIssue: { code: "CATALOG_SOURCE_INVALID" } },
       page: { items: [{ layoutTitleId, state: "needs_mapping_review", proposedDispositions: [{ action: "dismiss" }] }] },
     } });
+    const extra = access.discCatalog.recordProposal({
+      ...proposal, edits: [{ action: "map", role: "bonus_feature", source: { kind: "whole_title", layoutTitleId },
+        target: { createExtra: { title: " " } } }],
+    });
+    expect(await run("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+      proposal: { proposalRef: extra, status: "needs_review" },
+      page: { items: [{ state: "needs_mapping_review", proposedDispositions: [{ targetName: null, targetNeedsReview: true }] }] },
+    } });
+
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title, tmdbIdentity: { mediaType: "tv_show", tmdbId } });
+    const season = access.catalog.createMediaItem({ kind: "season", parentId: show.id, seasonNumber: 1, title: "Season 1" });
+    const episodes = [1, 2].map((episodeNumber) => access.catalog.createMediaItem({
+      kind: "episode", parentId: season.id, episodeNumber, title: `Synthetic Episode ${episodeNumber}`,
+    }));
+    const { rosterRevision } = access.discCatalog.readRoster(season.id);
+    const selected = { ...proposal, subject: undefined, season: { seasonId: season.id, expectedRosterRevision: rosterRevision } };
+    const overlap = access.discCatalog.recordProposal({
+      ...selected, edits: episodes.map(({ id }) => ({ ...proposal.edits[0], target: { episodeId: id } })),
+    });
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      proposal: { proposalRef: overlap, status: "needs_review", sourceIssue: { code: "CATALOG_SOURCE_OVERLAP" } },
+      page: { items: episodes.map(({ id }) => ({
+        id, coverage: { status: "conflicting", conflicts: [{ code: "PROPOSAL_SOURCE_OVERLAP" }] },
+      })) },
+    } });
+
+    // This exact provider identity could have been attached to a nested TV Show before migration.
+    const parent = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic Container" });
+    seedRetainedMediaHierarchy(fixture.databasePath, (legacy) => {
+      legacy.prepare("UPDATE media_items SET parent_id = ? WHERE id = ?").run(parent.id, show.id);
+    });
+    const nested = { ...selected, edits: [{ ...proposal.edits[0], target: { episodeId: episodes[0]!.id } }] };
+    const nestedRef = access.discCatalog.recordProposal(nested);
+    expect(await run()).toMatchObject({ exitCode: 0, result: {
+      proposedSubjectId: show.id, subjectConflict: { code: "CATALOG_SUBJECT_UNAVAILABLE", mediaItemId: show.id },
+      proposal: { proposalRef: nestedRef, subjectState: "unavailable", status: "needs_review" },
+      page: { items: episodes.map(({ id }) => ({
+        id, metadata: { ambiguity: [{ code: "EPISODE_SUBJECT_CONFLICT", affectedIds: [id, show.id] }] },
+        coverage: { status: "conflicting" },
+      })) },
+    } });
+    expect(() => access.discCatalog.save({
+      ...nested, proposalRef: nestedRef, edits: [], mutationKey: "synthetic-unavailable-subject",
+    })).toThrow(expect.objectContaining({ code: "CATALOG_IDENTITY_CONFLICT" }));
   } finally {
     access.close();
     fixture.dispose();

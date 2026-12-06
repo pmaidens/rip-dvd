@@ -25,14 +25,18 @@ type Episode = SeasonRoster["episodes"][number];
 
 function readSubject(access: ConsistentReadAccess, { resolvedSubjectId, identification }: DiscCatalogState) {
   const identified = identification.identity;
-  if (!identified) return { resolved: null, proposed: null };
+  if (!identified) return { resolved: null, proposed: null, conflict: null };
   const local = resolvedSubjectId ? access.catalog.listMediaItems({ ids: [resolvedSubjectId] })[0] : undefined;
   const provider = identified.subject?.source === "tmdb" ? identified.subject : null;
+  const matched = !resolvedSubjectId && provider
+    ? access.catalog.findMediaItemByTmdbIdentity({ mediaType: provider.kind, tmdbId: provider.id }) : null;
+  const item = resolvedSubjectId ? local : matched;
+  const candidateId = resolvedSubjectId ?? matched?.id ?? null;
   return {
     resolved: local?.kind === identified.kind && local.parentId === null ? local.id : null,
-    proposed: !local && provider
-      ? access.catalog.findMediaItemByTmdbIdentity({ mediaType: provider.kind, tmdbId: provider.id })?.id ?? null
-      : null,
+    proposed: matched?.id ?? null,
+    conflict: candidateId && (item?.kind !== identified.kind || item.parentId !== null)
+      ? { code: "CATALOG_SUBJECT_UNAVAILABLE", mediaItemId: candidateId } as const : null,
   };
 }
 
@@ -132,7 +136,7 @@ function titleRows(state: DiscCatalogState, proposal: WorkspaceProposal) {
       audioStreams: title?.audioStreams ?? null,
       subtitles: title?.subtitles ?? null,
       catalogCandidate: title !== undefined,
-      state: reviewRequiredDispositions.length || proposal?.overlapTitleIds.has(id) || proposal?.header.sourceIssue?.layoutTitleIds.includes(id) ||
+      state: reviewRequiredDispositions.length || proposal?.overlapTitleIds.has(id) || proposal?.sourceIssueTitleIds.has(id) ||
         proposedDispositions.some((edit) =>
         proposal?.evidenceNeedsReview || edit.targetNeedsReview ||
         (edit.targetEpisode?.id && proposal?.needsOverlapReview.has(edit.targetEpisode.id)))
@@ -217,7 +221,7 @@ function pageCollection<T>(
   }
 }
 
-function indexEpisodeMetadataConflicts(roster: SeasonRoster | null): ReadEpisodeMetadataConflicts {
+function indexEpisodeMetadataConflicts(roster: SeasonRoster | null, conflictingSubjectId: MediaItemId | null): ReadEpisodeMetadataConflicts {
   if (!roster) return () => [];
   const numbered = new Map<number, MediaItemId[]>();
   for (const { id, episodeNumber } of roster.episodes) {
@@ -233,6 +237,7 @@ function indexEpisodeMetadataConflicts(roster: SeasonRoster | null): ReadEpisode
       ...(duplicates.length ? [{ code: "EPISODE_NUMBER_CONFLICT", affectedIds: [id, ...duplicates] }] : []),
       ...(seasonNumber !== null && seasonNumber !== roster.season.seasonNumber
         ? [{ code: "EPISODE_SEASON_NUMBER_CONFLICT", affectedIds: [id, roster.season.id] }] : []),
+      ...(conflictingSubjectId ? [{ code: "EPISODE_SUBJECT_CONFLICT", affectedIds: [id, conflictingSubjectId] }] : []),
     ];
   };
 }
@@ -301,7 +306,8 @@ function readEpisodePage(
           code: proposal.header.subjectState === "available" ? "PROPOSAL_ROSTER_EVIDENCE_UNAVAILABLE" : "PROPOSAL_SUBJECT_CHANGED",
           affectedIds: [id],
         }] : []),
-      ...(proposal?.header.sourceIssue?.episodeId === id
+      ...(proposal?.header.sourceIssue?.episodeId === id ||
+        currentDisc.proposed.some((edit) => proposal?.sourceIssueTitleIds.has(layoutTitleId(edit)))
         ? [{ code: "PROPOSAL_SOURCE_OVERLAP", affectedIds: [id] }] : []),
     ];
     const evidence = providerEvidence.get(id);
@@ -337,8 +343,7 @@ function proposedEpisodeRows(proposal: NonNullable<WorkspaceProposal>, seasonNum
     ({ targetEpisode }) => targetEpisode!.clientRef);
   return proposal.entries.slice(offset, end).map((entry) => {
     const titleEdits = planByEntry.get(entry.clientRef) ?? [];
-    const conflicts = proposal.header.sourceIssue?.layoutTitleIds;
-    const sourceNeedsReview = titleEdits.some((edit) => conflicts?.includes(layoutTitleId(edit)));
+    const sourceNeedsReview = titleEdits.some((edit) => proposal.sourceIssueTitleIds.has(layoutTitleId(edit)));
     return {
       kind: "proposed_episode" as const,
       ...entry,
@@ -358,14 +363,15 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   const { state } = catalog;
   const identification = state.identification.identity;
   const subject = readSubject(access, state);
-  const context = readProposedContext(access, state, query, subject.resolved ?? subject.proposed);
+  const identifiedSubjectId = subject.resolved ?? subject.proposed ?? subject.conflict?.mediaItemId ?? null;
+  const context = readProposedContext(access, state, query, identifiedSubjectId);
   const proposedSubjectId = subject.proposed ?? (subject.resolved === null ? context?.showId ?? null : null);
   const selected = query.seasonId === undefined && query.seasonNumber === undefined && context
     ? { ...query, seasonId: context.seasonId ?? undefined, seasonNumber: context.seasonNumber ?? undefined }
     : query;
   let season: ReturnType<typeof selectSeason>;
   try {
-    season = selectSeason(access.seasonWorkspace, identification, subject.resolved ?? proposedSubjectId, selected);
+    season = selectSeason(access.seasonWorkspace, identification, identifiedSubjectId ?? proposedSubjectId, selected);
   } catch (error) {
     if (cursor && (error instanceof RecordNotFoundError || error instanceof InvalidSeasonWorkspaceQueryError)) {
       throw staleWorkspaceCursor(query, null, null);
@@ -374,10 +380,10 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   }
   const seasonId = season?.id ?? null;
   const roster = seasonId ? context?.roster?.season.id === seasonId ? context.roster : access.discCatalog.readRoster(seasonId) : null;
-  const readMetadataConflicts = indexEpisodeMetadataConflicts(roster);
+  const readMetadataConflicts = indexEpisodeMetadataConflicts(roster, subject.conflict?.mediaItemId ?? null);
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
   const proposal = season?.state === "conflicting" ? null
-    : readWorkspaceProposal(access, catalog, seasonNumber, roster, subject.resolved ?? proposedSubjectId, readMetadataConflicts);
+    : readWorkspaceProposal(access, catalog, seasonNumber, roster, identifiedSubjectId ?? proposedSubjectId, readMetadataConflicts);
   const titles = query.collection === "roster" ? [] : nameDispositions(access, titleRows(state, proposal));
   const migrationIssues = state.migrationIssues.map((issue) => ({ kind: "legacy_issue" as const, ...issue }));
   const coverage = seasonId ? access.seasonWorkspace.readCoverageSummary(state.discRecordId, seasonId) : null;
@@ -420,6 +426,7 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
     identificationRevision: state.expected.identificationRevision,
     resolvedSubjectId: subject.resolved,
     proposedSubjectId,
+    subjectConflict: subject.conflict,
     draftRevision: state.expected.draftRevision,
     completedRevisionId: state.completed?.id ?? null,
     layoutRevision: state.expected.layoutRevision,

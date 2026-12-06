@@ -47,15 +47,20 @@ export function readWorkspaceProposal(
 
   const changes = recorded.input;
   const requestedId = changes.subject && "mediaItemId" in changes.subject ? changes.subject.mediaItemId : null;
-  const requestedItem = requestedId ? access.catalog.listMediaItems({ ids: [requestedId] })[0] : undefined;
+  const requestedCreation = changes.subject && "create" in changes.subject ? changes.subject.create : null;
   const selectedSubjectId = knownSubjectId ?? requestedId;
+  const selectedItem = selectedSubjectId ? access.catalog.listMediaItems({ ids: [selectedSubjectId] })[0] : undefined;
   const localProvider = selectedSubjectId ? access.catalog.findTmdbIdentityByMediaItemId(selectedSubjectId) : null;
   const identifiedProvider = identification.subject?.source === "tmdb" ? identification.subject : null;
   const conflictingProvider = identifiedProvider && localProvider &&
     (identifiedProvider.id !== localProvider.tmdbId || identifiedProvider.kind !== localProvider.mediaType);
+  const invalidCreation = requestedCreation && (
+    !requestedCreation.title.trim() || (requestedCreation.year != null &&
+      (!Number.isSafeInteger(requestedCreation.year) || requestedCreation.year < 1800 || requestedCreation.year > 9999))
+  );
   const subjectState = conflictingProvider || (knownSubjectId && changes.subject && requestedId !== knownSubjectId) ? "changed" as const
-    : requestedId && (requestedItem?.kind !== identification.kind || requestedItem.parentId !== null) ? "unavailable" as const
-    : !knownSubjectId && !changes.subject ? "unavailable" as const : "available" as const;
+    : selectedSubjectId && (selectedItem?.kind !== identification.kind || selectedItem.parentId !== null) ? "unavailable" as const
+    : invalidCreation || (!knownSubjectId && !changes.subject) ? "unavailable" as const : "available" as const;
   const subjectNeedsReview = subjectState !== "available";
   const rosterChanges = changes.kind === "tv_show" ? changes.rosterChanges : undefined;
   const snapshotInput = rosterChanges?.snapshot;
@@ -157,7 +162,8 @@ export function readWorkspaceProposal(
           targetNeedsReview: !extra || !isDiscCatalogExtraTarget(extra, edit.role, selectedSubjectId, roster?.season.id ?? null),
         }];
       }
-      return [{ ...edit, targetEpisode: null, targetName: edit.target.createExtra.title, targetNeedsReview: false }];
+      const name = edit.target.createExtra.title.trim();
+      return [{ ...edit, targetEpisode: null, targetName: name || null, targetNeedsReview: !name }];
     }
     const target = edit.target;
     const existing = "episodeId" in target ? episodesById.get(target.episodeId) : undefined;
@@ -187,8 +193,11 @@ export function readWorkspaceProposal(
   const overlapConflicts = proposalSources?.overlapConflicts ?? [];
   const needsOverlapReview = new Set(overlapConflicts.map(({ episodeId }) => episodeId));
   const overlapTitleIds = new Set(overlapConflicts.map(({ layoutTitleId }) => layoutTitleId));
+  const sourceIssueTitleIds = new Set(sourceIssue?.layoutTitleIds);
   const unresolvedTargets = edits.some(({ targetNeedsReview }) => targetNeedsReview);
-  const evidenceNeedsReview = subjectNeedsReview || snapshotNeedsReview;
+  const proposedSeason = changes.kind === "tv_show" && "seasonNumber" in changes.season ? changes.season.seasonNumber : null;
+  const evidenceNeedsReview = subjectNeedsReview || snapshotNeedsReview ||
+    (proposedSeason !== null && (!Number.isSafeInteger(proposedSeason) || proposedSeason < 0));
   const rosterNeedsReview = proposedEpisodes.some(({ conflicts }) => conflicts.length > 0);
   const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || rosterNeedsReview
     ? "needs_review" as const : "proposed" as const;
@@ -203,6 +212,7 @@ export function readWorkspaceProposal(
     entries,
     needsOverlapReview,
     overlapTitleIds,
+    sourceIssueTitleIds,
     evidenceNeedsReview,
   };
 }
