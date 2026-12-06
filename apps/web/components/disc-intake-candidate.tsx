@@ -1,7 +1,7 @@
 "use client";
 
 import type { ResolvedDiscArtwork, DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
-import type { ArtworkPreference, DiscIdentificationDecision } from "@rip-dvd/data-access";
+import type { ArtworkPreference } from "@rip-dvd/data-access";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
@@ -13,7 +13,9 @@ import {
 } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
-import { DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdentificationTarget } from "./disc-identification-dialog";
+import {
+  DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdentificationSaved, type DiscIdentificationTarget,
+} from "./disc-identification-dialog";
 import { DiscArtworkDialog, type DiscArtworkTarget } from "./disc-artwork-dialog";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
@@ -474,17 +476,22 @@ export function DiscIntakeCandidate() {
     setEditor({ ...target, historyId });
   }
 
-  function dismissIdentification(saved: DiscIdentificationDecision | null, openCataloging: boolean) {
-    identificationReturn.current = openCataloging ? null : editor;
+  function dismissIdentification(result: DiscIdentificationSaved | null) {
+    identificationReturn.current = result?.openCataloging ? null : editor;
     editing.current = false;
     setEditor(null);
-    if (saved) {
-      setSavedRevisions((revisions) => new Map(revisions).set(saved.discRecordId, saved.subjectRevision));
-      const label = saved.identity?.title ?? editor?.label ?? "the edited disc";
-      setIdentificationStatus(saved.identity ? `Identification saved for ${label}.` : `Marked ${label} unidentified.`);
+    if (result) {
+      const { decision, kind, openCataloging } = result;
+      const label = decision.identity?.title ?? editor?.label ?? "the edited disc";
+      if (kind === "release-context") {
+        setIdentificationStatus(`Release context saved for ${label}.`);
+      } else {
+        setSavedRevisions((revisions) => new Map(revisions).set(decision.discRecordId, decision.subjectRevision));
+        setIdentificationStatus(decision.identity ? `Identification saved for ${label}.` : `Marked ${label} unidentified.`);
+      }
       if (openCataloging && editor) {
-        rememberFocus(identificationReturnFocus(saved.discRecordId));
-        router.push(discCatalogHref(saved.discRecordId, { drive: editor.driveId, from: "identification" }));
+        rememberFocus(identificationReturnFocus(decision.discRecordId));
+        router.push(discCatalogHref(decision.discRecordId, { drive: editor.driveId, from: "identification" }));
       }
     }
     watcher.current?.refresh();

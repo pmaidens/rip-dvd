@@ -21,6 +21,11 @@ export type DiscIdentificationTarget = {
 
 type Draft = { kind: "movie" | "tv_show"; title: string; season: string };
 type Archive = DiscIdentificationReview["archive"];
+export type DiscIdentificationSaved = {
+  decision: DiscIdentificationDecision;
+  openCataloging: boolean;
+  kind: "identification" | "release-context";
+};
 
 function draftFor(identity: DiscIdentificationReview["identity"]): Draft {
   return { kind: identity?.kind ?? "movie", title: identity?.title ?? "", season: String(identity?.seasonNumber ?? "") };
@@ -42,7 +47,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
   target: Pick<DiscIdentificationTarget, "discRecordId" | "historyId" | "label"> & { inspectionId?: string };
   driveMessage: string;
   offerCataloging?: boolean;
-  onDismiss(saved: DiscIdentificationDecision | null, openCataloging: boolean): void;
+  onDismiss(saved: DiscIdentificationSaved | null): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -52,7 +57,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
   const keepEditing = useRef<HTMLButtonElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
   const finishing = useRef(false);
-  const receipt = useRef<{ saved: DiscIdentificationDecision; openCataloging: boolean } | null>(null);
+  const receipt = useRef<DiscIdentificationSaved | null>(null);
   const pending = useRef<{ input: string; key: string } | null>(null);
   const inFlight = useRef(false);
   const [review, setReview] = useState<DiscIdentificationReview | null>(null);
@@ -92,7 +97,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
   const editedTitle = manual ? fields.title.trim() : candidate?.title;
   const editedSeason = editedKind === "tv_show" ? (manual ? fields.season : candidateSeason) : "";
   const editedSubject = manual ? undefined : candidate?.subject;
-  const changesMappingContext = Boolean((cataloging?.draftRevision || cataloging?.completedRevisionId) && editedTitle &&
+  const changesMappingContext = Boolean(hasIdentityDraft && (cataloging?.draftRevision || cataloging?.completedRevisionId) && editedTitle &&
     (editedKind !== savedIdentity?.kind || editedTitle !== savedIdentity?.title ||
       (editedSeason === "" ? null : Number(editedSeason)) !== (savedIdentity?.seasonNumber ?? null) ||
       editedSubject?.source !== savedIdentity?.subject?.source || editedSubject?.id !== savedIdentity?.subject?.id));
@@ -153,7 +158,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
         return;
       }
       dialog.current?.close();
-      onDismiss(receipt.current?.saved ?? null, receipt.current?.openCataloging ?? false);
+      onDismiss(receipt.current);
     }
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
@@ -165,10 +170,10 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
     else finish();
   }
 
-  function finish(saved: DiscIdentificationDecision | null = null, openCataloging = false) {
+  function finish(saved: DiscIdentificationSaved | null = null) {
     if (finishing.current) return;
     finishing.current = true;
-    receipt.current = saved ? { saved, openCataloging } : null;
+    receipt.current = saved;
     window.history.back();
   }
 
@@ -199,7 +204,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
         inFlight.current || finishing.current) return;
     const title = fields.title.trim();
     const seasonNumber = editedSeason === "" ? null : Number(editedSeason);
-    if (action === "save" && seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)) {
+    if (action === "save" && hasIdentityDraft && seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)) {
       setSaveError("Enter a non-negative whole Season number, or leave it blank.");
       return;
     }
@@ -233,7 +238,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
       }
       const saved: DiscIdentificationDecision = await response.json();
       if (saved.discRecordId !== target.discRecordId || (openCataloging && !saved.identity)) throw new Error("Save unavailable");
-      finish(saved, openCataloging);
+      finish({ decision: saved, openCataloging, kind: action === "save" && !hasIdentityDraft ? "release-context" : "identification" });
     } catch {
       setSaveState("retry");
       setSaveError("The save could not be confirmed. Submit the same decision to check the original save.");
@@ -293,7 +298,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
           {candidate.year !== null && ` · ${candidate.year}`}</p>}
         <button type="button" aria-expanded={manual} aria-controls="manual-disc-identification"
           disabled={saving} onClick={() => setManual(!manual)}>{manual ? "Use search results" : "Enter a title manually"}</button>
-        <form onSubmit={(event) => {
+        <form noValidate={!hasIdentityDraft} onSubmit={(event) => {
           event.preventDefault();
           void save("save", (event.nativeEvent as SubmitEvent).submitter === saveAndOpenButton.current && showSaveAndOpen);
         }}>

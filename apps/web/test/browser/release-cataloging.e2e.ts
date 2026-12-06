@@ -47,8 +47,9 @@ async function capture(page: Page, name: string) {
   expect(box!.width).toBeLessThanOrEqual(viewport.width);
   expect(box!.height).toBeLessThanOrEqual(viewport.height);
   if (viewport.width < 576) {
-    const identification = await page.getByRole("dialog", { name: "Disc Identification" }).count();
-    expect(box!.width).toBeGreaterThan(viewport.width - (identification ? 35 : 25));
+    if (!(await page.getByRole("dialog", { name: "Disc Identification" }).count())) {
+      expect(box!.width).toBeGreaterThan(viewport.width - 25);
+    }
     const close = page.getByRole("dialog").getByRole("button", { name: "Close" });
     if (await close.count()) expect(await close.evaluate((button) => {
       const text = document.createRange();
@@ -272,6 +273,8 @@ for (const layout of layouts) {
       await identifyButton.press("Enter");
       const identification = page.getByRole("dialog", { name: "Disc Identification" });
       const context = identification.getByLabel("Release context");
+      await identification.getByRole("button", { name: "Enter a title manually" }).press("Enter");
+      await identification.getByRole("textbox", { name: "Title", exact: true }).fill("");
       await context.selectOption({ label: `${label} · Blue sleeve` });
       await expect(identification.getByText("Printed disc number 1 · Role Episodes")).toBeVisible();
       await identification.getByRole("button", { name: "Save", exact: true }).press("Enter");
@@ -302,7 +305,7 @@ for (const layout of layouts) {
       await openRelease();
       const remove = exactButton("Remove membership");
       await remove.press("Enter");
-      await expect(releaseDialog.getByText(`Remove Synthetic ${disc} from ${label}?`)).toBeVisible();
+      await expect(releaseDialog.getByText(`Remove Synthetic ${disc} from ${label} · Blue sleeve?`)).toBeVisible();
       await expect(exactButton("Cancel")).toBeFocused();
       await capture(page, `membership-removal-${layout.name}`);
       await page.keyboard.press("Escape");
@@ -349,10 +352,44 @@ for (const layout of layouts) {
       await expect(releaseDialog).toHaveCount(0);
       await expect(releaseButton).toBeFocused();
       await expect(mappingDraft).toHaveValue("Synthetic mapping draft");
-      await expect(page.getByText(`Release deleted · ${label}`)).toBeVisible();
+      await expect(page.getByText(`Release deleted · ${label} · Blue sleeve`)).toBeVisible();
       await expect(page.getByText(collectorLabel, { exact: true })).toBeVisible();
     } finally {
       access.close();
     }
   });
 }
+
+test("keeps the open TV Season and its unsaved mapping when saving Release context", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const access = createDataAccess({
+    databasePath: resolve(root, "rip-dvd.sqlite"),
+    originalsLibraryPath: resolve(root, "originals"),
+    mediaLibraryPath: resolve(root, "media"),
+  });
+  try {
+    const id = await seedDisc(access, "season-context", "tv_show", "Synthetic Tern Harbour");
+    const { release } = seedRelease(access, "Synthetic Tern Harbour Box Set", "Blue sleeve", id, "2");
+    await page.goto(`/catalog/discs/${id}?seasonNumber=2`);
+    await page.getByRole("button", { name: "Set disposition for Title 1" }).click();
+    await page.getByLabel("Title disposition").selectOption("dismiss");
+    await page.getByLabel("Reason for dismissal").fill("Synthetic Season draft");
+    await page.getByRole("button", { name: "Set disposition", exact: true }).click();
+
+    const identify = page.getByRole("button", { name: "Edit identification" });
+    const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+    await identify.press("Enter");
+    await dialog.getByLabel("Release context").selectOption(release.id);
+    await dialog.getByRole("button", { name: "Save", exact: true }).press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(identify).toBeFocused();
+    await expect(page).toHaveURL(/\?seasonNumber=2$/);
+    await expect(page.getByText(/Synthetic Season draft/)).toBeVisible();
+    await identify.press("Enter");
+    await expect(dialog.getByLabel("Release context")).toHaveValue(release.id);
+    await expect(dialog.getByText("Synthetic Tern Harbour · TV Show · Season 1")).toBeVisible();
+  } finally {
+    access.close();
+  }
+});

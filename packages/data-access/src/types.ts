@@ -2925,7 +2925,7 @@ export interface DiscArtworkAccess {
 export interface DiscIdentificationDecision {
   discRecordId: DiscRecordId;
   identity: DiscIdentificationIdentity | null;
-  /** Older mutation receipts predate Release context. */
+  /** A read can omit empty context, and older receipts predate Release context. */
   releaseId?: ReleaseId | null;
   subjectRevision: number;
   decisionRevision: number;

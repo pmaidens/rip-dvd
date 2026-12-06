@@ -79,7 +79,7 @@ type View = { kind: "picker" | "create" } | { kind: "inspect"; release: ReleaseS
 type Dismissal = "close" | "picker" | "create";
 type Pending = { url: string; body: string } & ({ method: "POST" } | { method: "DELETE"; label: string });
 type MembershipEdit = { revision: number | null; original: MemberDraft; draft: MemberDraft };
-type RemovalReview = { label: string; revision: number; isLastMember: boolean };
+type RemovalReview = { release: ReleaseSummary; revision: number };
 
 function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   discRecordId: string; discName: string; historyId: string; onDismiss: (message: string | null) => void;
@@ -121,6 +121,7 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
     ? `${releaseUrl}?${new URLSearchParams({ discRecordId, ...(detailsCursor && { cursor: detailsCursor }) })}` : null);
 
   const packageDetails = details.value;
+  const isLastMember = removal?.release.membershipCount === 1;
   const currentMembership = packageDetails?.currentMembership ?? null;
   const currentRevision = currentMembership?.revision ?? null;
   const memberReviewChanged = memberEdit !== null && memberEdit.revision !== currentRevision;
@@ -257,8 +258,8 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
 
   function removeMembership(emptyRelease?: "keep" | "delete") {
     if (pending || !releaseUrl || !removal) return;
-    void save({ method: "DELETE", url: `${releaseUrl}/memberships`, label: removal.label, body: JSON.stringify({
-      discRecordId, expectedMembershipRevision: removal.revision, expectedLastMember: removal.isLastMember,
+    void save({ method: "DELETE", url: `${releaseUrl}/memberships`, label: releaseName(removal.release), body: JSON.stringify({
+      discRecordId, expectedMembershipRevision: removal.revision, expectedLastMember: isLastMember,
       emptyRelease, mutationKey: createMutationKey(),
     }) });
   }
@@ -291,11 +292,11 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
       </div>
     </>}
     {removal && !dismissal && <>
-      <p>Remove {discName} from {removal.label}?</p>
-      {removal.isLastMember && <p>This is the last known membership. Choose whether to keep the empty Release.</p>}
+      <p>Remove {discName} from {releaseName(removal.release)}?</p>
+      {isLastMember && <p>This is the last known membership. Choose whether to keep the empty Release.</p>}
       <div className={styles.actions}>
         <button ref={cancelRemovalButton} type="button" disabled={Boolean(pending)} onClick={cancelRemoval}>Cancel</button>
-        {removal.isLastMember ? <>
+        {isLastMember ? <>
           <button type="button" disabled={Boolean(pending)} onClick={() => removeMembership("keep")}>Remove disc and keep Release</button>
           <button type="button" disabled={Boolean(pending)} onClick={() => removeMembership("delete")}>Remove disc and delete Release</button>
         </> : <button type="button" disabled={Boolean(pending)} onClick={() => removeMembership()}>Remove disc</button>}
@@ -377,8 +378,7 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
               }}>Edit membership</button>
               <button ref={removeButton} type="button" disabled={Boolean(pending)} onClick={() => {
                 setSaveError("");
-                setRemoval({ label: packageDetails.release.label, revision: currentMembership.revision,
-                  isLastMember: packageDetails.release.membershipCount === 1 });
+                setRemoval({ release: packageDetails.release, revision: currentMembership.revision });
               }}>Remove membership</button>
             </div>}
           </>}
@@ -443,12 +443,16 @@ function ReleaseResults({ result, disabled, empty, select, more }: {
   return <>
     <ul className={styles.results}>{result.items.map((release) => <li key={release.id}>
       <button type="button" disabled={disabled} onClick={() => select(release)}>
-        {release.label}{release.details && ` · ${release.details}`}
+        {releaseName(release)}
       </button>
       <span>{release.membershipCount} known {release.membershipCount === 1 ? "membership" : "memberships"}</span>
     </li>)}</ul>
     {next && <button type="button" disabled={disabled} onClick={() => more(next)}>More Releases</button>}
   </>;
+}
+
+function releaseName({ label, details }: ReleaseSummary) {
+  return details ? `${label} · ${details}` : label;
 }
 
 function MembershipFields({ draft, change, disabled }: { draft: MemberDraft; change: (fields: MemberDraft) => void; disabled: boolean }) {

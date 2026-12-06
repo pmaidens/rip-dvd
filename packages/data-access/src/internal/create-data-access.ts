@@ -6455,8 +6455,8 @@ export function createDataAccessInternal(
       evidence: discRecords.identificationAutomaticEvidence,
     }).from(discRecords).where(eq(discRecords.id, id)).get();
     if (!record) return null;
-    const { decidedAt, evidence, ...decision } = record;
-    return { ...decision, provenance: !decidedAt ? null : evidence
+    const { decidedAt, evidence, releaseId, ...decision } = record;
+    return { ...decision, ...(releaseId !== null && { releaseId }), provenance: !decidedAt ? null : evidence
       ? { kind: "automatic", decidedAt: decidedAt.toISOString(), evidence }
       : { kind: "operator", decidedAt: decidedAt.toISOString() } };
   }
