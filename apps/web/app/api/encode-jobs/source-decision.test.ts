@@ -1,3 +1,4 @@
+import { truncateSync } from "node:fs";
 import { join } from "node:path";
 
 import type { EncodeQueueBindingResolution } from "@rip-dvd/application";
@@ -72,6 +73,66 @@ it("matches requeue preview and stale correction rejection across both adapters"
     expect(await rejected.json()).toEqual(cli.result);
     expect(cli.result).toMatchObject({ error: { code: "STALE_ENCODE_BINDING" } });
     expect(access.encodeJobs.find(job.id)).toMatchObject({ status: "cancelled" });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("reports a damaged durable checkpoint in fresh binding resolution through HTTP and CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, archive, pair, pairArgs, profile } = await seedBoundCheckpointEncoding(fixture);
+  try {
+    const url = new URL(`${origin}/api/encode-jobs`);
+    url.searchParams.set("encodingProfileId", profile.id);
+    url.searchParams.set("resolveBindingId", pair.bindingId);
+    url.searchParams.set("resolveCompletedRevisionId", pair.completedRevisionId);
+    const resolve = () => fixture.run(["encode-resolve", "--encoding-profile-id", profile.id, ...pairArgs]);
+    const initial = await resolve();
+    expect(initial.exitCode).toBe(0);
+    const checkpointFault = expect.objectContaining({
+      code: "CONSISTENCY_FAULT",
+      message: "The current archive checkpoint could not be confirmed for Encoding.",
+    });
+    expect(initial.result).not.toMatchObject({
+      resolvedBindings: [{ blockingReasons: expect.arrayContaining([checkpointFault]) }],
+    });
+
+    truncateSync(archive.archivePath, 2048);
+    const cli = await resolve();
+    const http = await createEncodeJobsRoute(new Request(url), () => access, () => ({ ...fixture, webTrustedOrigin: origin }));
+    expect(http.status).toBe(200);
+    expect(await http.json()).toEqual(cli.result);
+    expect(cli.result).toMatchObject({
+      resolvedBindings: [{ ...pair, logicalJob: null, current: { sourceReady: false },
+        blockingReasons: expect.arrayContaining([checkpointFault]) }],
+    });
+    expect((await fixture.run(["encode-readiness", archive.id])).result).toMatchObject({
+      catalog: { bindings: [{ current: { ...pair, sourceReady: false, expectedSourceDecision: { selectionIdentity: pair.bindingId } },
+        blockingReasons: expect.arrayContaining([checkpointFault]) }] },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("rejects a paired HTTP write carrying a conflicting legacy selection target", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, pairArgs, profile } = await seedReviewedMovieEncoding(fixture);
+  try {
+    const discSelectionId = "synthetic-other-selection";
+    const mutationKey = "synthetic-conflicting-target";
+    const outputPath = join(fixture.mediaLibraryPath, "synthetic-conflicting-target.mkv");
+    const response = await createEncodeJobsRoute(mutation("POST", {
+      ...pair, discSelectionId, mutationKey, outputPath, encodingProfileId: profile.id,
+    }), () => access, () => ({ ...fixture, webTrustedOrigin: origin }));
+    const cli = await fixture.run(["encode-enqueue", "--key", mutationKey, ...pairArgs, "--disc-selection-id", discSelectionId,
+      "--encoding-profile-id", profile.id, "--output-path", outputPath]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
+    expect(cli).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
+    expect(access.encodeJobs.list()).toEqual([]);
   } finally {
     access.close();
     fixture.dispose();

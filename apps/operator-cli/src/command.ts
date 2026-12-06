@@ -2647,7 +2647,8 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
       }
       if (name === "encode-resolve") {
         return {
-          resolvedBindings: operations.resolveEncodeQueue({
+          schemaVersion: 1,
+          resolvedBindings: await operations.resolveEncodeQueue({
             encodingProfileId: encodeId(options, "--encoding-profile-id") as EncodingProfileId,
             bindings: parseEncodeBindingPairs(options.get("--binding-id") ?? [], options.get("--completed-revision-id") ?? []),
             originalsLibraryPath: io.originalsLibraryPath?.(),

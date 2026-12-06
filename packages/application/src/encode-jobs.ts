@@ -19,10 +19,11 @@ import {
 
 import { defaultArchiveImageOwnership, type ArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import {
-  createEncodingBindingReader, InvalidEncodeJobInputError, parseEncodeBinding,
-  readEncodingBindingReadiness, requiredEncodeId, requireEligibleEncodingBinding,
+  createEncodingBindingReader, encodeCheckpointKey, InvalidEncodeJobInputError, observeEncodingCheckpoints, parseEncodeBinding,
+  describeEncodingBindings, requiredEncodeId, requireEligibleEncodingBinding, type EncodeSourceContext,
 } from "./encode-binding.js";
 import { parseEncodeSourceDecision } from "./encode-source-decision.js";
+import { inspectEncodingReadiness } from "./encoding-readiness.js";
 import { readMediaItemsWithAncestors } from "./media-item-ancestor-context.js";
 import { mediaOutputPath, suggestedMediaOutputPath } from "./media-output-path.js";
 import { parseMutationKey } from "./mutation-key.js";
@@ -89,27 +90,29 @@ export function parseEncodeEnqueueInput(
   };
 }
 
-export function enqueueEncodeJob(
+export async function enqueueEncodeJob(
   access: DataAccess,
   mediaLibraryPath: string,
   input: FreshEncodeInput & { encodingProfileId: unknown },
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
-): EncodeJob {
+): Promise<EncodeJob> {
   const parsed = parseEncodeEnqueueInput(mediaLibraryPath, input);
   const { catalogBinding, encodingProfileId, expectedSourceDecision } = parsed;
   const replay = access.encodeJobs.replayEnqueue(parsed);
   if (replay) return replay;
-  const assertBinding = (expectedSelectionId?: DiscSelectionId) => access.readConsistentSnapshot((snapshot) => {
-    const read = createEncodingBindingReader(snapshot, { ownership, originalsLibraryPath: input.originalsLibraryPath ?? "" });
-    const selectionId = requireEligibleEncodingBinding(read(catalogBinding), expectedSourceDecision, expectedSelectionId);
+  const context = { ownership, originalsLibraryPath: input.originalsLibraryPath ?? "" };
+  const read = (source: EncodeSourceContext) => access.readConsistentSnapshot((snapshot) =>
+    createEncodingBindingReader(snapshot, source)(catalogBinding));
+  const initial = read(context);
+  const verified = await observeEncodingCheckpoints(access, context, [initial.current]);
+  const discSelectionId = requireEligibleEncodingBinding(verified === context ? initial : read(verified), expectedSourceDecision);
+  return access.encodeJobs.enqueue({ ...parsed, discSelectionId }, () => access.readConsistentSnapshot((snapshot) => {
+    requireEligibleEncodingBinding(createEncodingBindingReader(snapshot, verified)(catalogBinding), expectedSourceDecision, discSelectionId);
     requireSchedulingProfile(snapshot, encodingProfileId);
-    return selectionId;
-  });
-  const discSelectionId = assertBinding();
-  return access.encodeJobs.enqueue({ ...parsed, discSelectionId }, () => assertBinding(discSelectionId));
+  }));
 }
 
-export function requeueEncodeJob(
+export async function requeueEncodeJob(
   access: DataAccess,
   mediaLibraryPath: string,
   input: FreshEncodeInput & {
@@ -118,7 +121,7 @@ export function requeueEncodeJob(
     acknowledgeReplacement?: unknown;
   },
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
-): EncodeJob {
+): Promise<EncodeJob> {
   const encodeJobId = requiredEncodeId(input.encodeJobId) as EncodeJobId;
   const catalogBinding = parseEncodeBinding(input);
   const outputPath = input.outputPath === undefined
@@ -138,38 +141,38 @@ export function requeueEncodeJob(
   };
   const replay = access.encodeJobs.replayRequeue(encodeJobId, options);
   if (replay) return replay;
+  const context = { ownership, originalsLibraryPath: input.originalsLibraryPath ?? "" };
+  function read(snapshot: ConsistentReadAccess, source: EncodeSourceContext) {
+    const job = snapshot.encodeJobs.find(encodeJobId);
+    if (!job) throw new RecordNotFoundError("Encode Job", encodeJobId);
+    const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId], includeHistorical: true });
+    const resolve = createEncodingBindingReader(snapshot, source);
+    return { job, binding: resolve(catalogBinding, selection?.originalDiscArchiveId) };
+  }
+  const initial = access.readConsistentSnapshot((snapshot) => read(snapshot, context));
+  const verified = await observeEncodingCheckpoints(access, context, [initial.binding.current]);
   return access.encodeJobs.requeue(encodeJobId, { ...options, assertSourceDecision: () => {
     access.readConsistentSnapshot((snapshot) => {
-      const job = snapshot.encodeJobs.find(encodeJobId);
-      if (!job) throw new RecordNotFoundError("Encode Job", encodeJobId);
-      const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId], includeHistorical: true });
-      const read = createEncodingBindingReader(snapshot, { ownership, originalsLibraryPath: input.originalsLibraryPath ?? "" });
-      requireEligibleEncodingBinding(
-        read(catalogBinding, selection?.originalDiscArchiveId), options.expectedSourceDecision, job.discSelectionId,
-      );
+      const { job, binding } = read(snapshot, verified);
+      requireEligibleEncodingBinding(binding, options.expectedSourceDecision, job.discSelectionId);
       requireSchedulingProfile(snapshot, job.encodingProfileId);
-      if (outputPath === undefined && mediaOutputPath(job.outputPath, mediaLibraryPath) === null) {
-        throw new InvalidEncodeJobInputError("Invalid Encode Job output path");
-      }
     });
   } });
 }
 
-export function previewEncodeRequeue(
+export async function previewEncodeRequeue(
   access: DataAccess,
   input: { encodeJobId: unknown; originalsLibraryPath?: string },
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
 ) {
   const encodeJobId = requiredEncodeId(input.encodeJobId) as EncodeJobId;
-  return access.readConsistentSnapshot((snapshot) => {
+  const read = (context: EncodeSourceContext) => access.readConsistentSnapshot((snapshot) => {
     const job = snapshot.encodeJobs.find(encodeJobId);
     if (job === null) throw new RecordNotFoundError("Encode Job", encodeJobId);
     const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId], includeHistorical: true });
     const source = selection && snapshot.archivePlayback.readEncodingSource(selection.originalDiscArchiveId);
     const binding = source && source.playback.items.find(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId);
-    const readiness = source && readEncodingBindingReadiness(snapshot, source, binding, {
-      originalsLibraryPath: input.originalsLibraryPath ?? "", ownership,
-    });
+    const readiness = source && describeEncodingBindings(snapshot, source, context)(binding);
     const reasons = [...(readiness?.blockingReasons ?? [])];
     if (!binding && reasons.length === 0) {
       reasons.push({ code: "ENCODE_JOB_BINDING_UNAVAILABLE",
@@ -183,6 +186,7 @@ export function previewEncodeRequeue(
     reasons.push(...availability.blockingReasons.map((reason) => ({ ...reason, details: {} })));
     const replacesOutput = job.status === "completed" || job.replaceExistingOutput;
     return {
+      schemaVersion: 1,
       encodeJobId: job.id,
       status: job.status,
       revision: job.updatedAt.toISOString(),
@@ -197,6 +201,10 @@ export function previewEncodeRequeue(
       blockingReasons: reasons,
     };
   });
+  const context = { originalsLibraryPath: input.originalsLibraryPath ?? "", ownership };
+  const initial = read(context);
+  const verified = await observeEncodingCheckpoints(access, context, [initial.current]);
+  return verified === context ? initial : read(verified);
 }
 
 export function cancelEncodeJob(
@@ -232,12 +240,13 @@ export function serializeJob(job: EncodeJob) {
 
 function outputPathSelectionQualifier(
   selection: DiscSelection,
+  label: string | null,
   hasMultipleSelections: boolean,
 ): string | null {
   if (!hasMultipleSelections) {
     return null;
   }
-  const description = selection.label?.trim() ||
+  const description = label?.trim() ||
     discSelectionSourceDescription(selection.sourceIdentity);
   return `${description} ${selection.id.slice(-8)}`;
 }
@@ -256,9 +265,9 @@ export function readQueueOptions(
       requireQueueEligibleProfile(snapshot, encodingProfileId);
     }
     const bindings = snapshot.archivePlayback.listEncodingCandidates();
-    const pairs = new Map(bindings.map(({ discSelectionId, ...pair }) => [discSelectionId, pair]));
+    const bindingsBySelectionId = new Map(bindings.map(({ discSelectionId, ...binding }) => [discSelectionId, binding]));
     const selectionPage = snapshot.encodeJobs.listQueueDiscSelections({
-      discSelectionIds: [...pairs.keys()],
+      discSelectionIds: [...bindingsBySelectionId.keys()],
       historyGroup,
       encodingProfileId,
       query,
@@ -306,6 +315,7 @@ export function readQueueOptions(
       counts: selectionPage.counts,
       selections: selectionPage.selections.map((queueSelection) => {
         const selection = queueSelection.selection;
+        const { label, ...pair } = bindingsBySelectionId.get(selection.id)!;
         const recovery = snapshot.catalog.findArchiveRecovery(
           selection.originalDiscArchiveId,
         );
@@ -330,7 +340,7 @@ export function readQueueOptions(
             mediaItemsById,
             mediaLibraryPath,
             selectionQualifier: outputPathSelectionQualifier(
-              selection,
+              selection, label,
               mediaItemIdsWithMultipleSelections.has(selection.mediaItemId),
             ),
           });
@@ -409,7 +419,7 @@ export function readQueueOptions(
               };
         return {
           id: selection.id,
-          ...pairs.get(selection.id)!,
+          ...pair,
           mediaItemId: selection.mediaItemId,
           mediaTitle: mediaItem?.title ?? "Unknown Media Item",
           mediaYear: mediaItem?.year ?? null,
@@ -467,16 +477,16 @@ export function readQueueOptions(
   });
 }
 
-export function resolveQueueLogicalJobs(
+export async function resolveQueueLogicalJobs(
   access: DataAccess,
   bindings: readonly EncodeCatalogBinding[],
   encodingProfileId: EncodingProfileId,
   originalsLibraryPath: string,
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
 ) {
-  return access.readConsistentSnapshot((snapshot) => {
+  const read = (context: EncodeSourceContext) => access.readConsistentSnapshot((snapshot) => {
     requireQueueEligibleProfile(snapshot, encodingProfileId);
-    const resolve = createEncodingBindingReader(snapshot, { originalsLibraryPath, ownership });
+    const resolve = createEncodingBindingReader(snapshot, context);
     const resolutions = new Map<string, ReturnType<typeof resolve>>();
     const results = bindings.map((pair) => {
       const key = JSON.stringify([pair.bindingId, pair.completedRevisionId]);
@@ -496,6 +506,38 @@ export function resolveQueueLogicalJobs(
         ? null : jobsBySelection.get(discSelectionId) ?? null,
     }));
   });
+  const context = { originalsLibraryPath, ownership };
+  const initial = read(context);
+  const verified = await observeEncodingCheckpoints(access, context, initial.map(({ current }) => current));
+  return verified === context ? initial : read(verified);
 }
 
-export type EncodeQueueBindingResolution = ReturnType<typeof resolveQueueLogicalJobs>[number];
+export type EncodeQueueBindingResolution = Awaited<ReturnType<typeof resolveQueueLogicalJobs>>[number];
+
+export async function inspectEncodingReadinessWithBindings(
+  access: DataAccess,
+  archiveId: string,
+  originalsLibraryPath: string,
+  ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
+) {
+  const historical = await inspectEncodingReadiness(access, archiveId, originalsLibraryPath, ownership);
+  const checkpoint = historical.applicable ? historical.current.checkpoint : null;
+  const context: EncodeSourceContext = { originalsLibraryPath, ownership };
+  if (checkpoint?.verified) {
+    context.observations = new Map([[encodeCheckpointKey(historical.current.originalDiscArchiveId, checkpoint), "verified"]]);
+  }
+  const catalog = access.readConsistentSnapshot((snapshot) => {
+    const source = snapshot.archivePlayback.readEncodingSource(historical.current.originalDiscArchiveId);
+    const describe = describeEncodingBindings(snapshot, source, context);
+    const summary = describe();
+    return {
+      current: summary.current,
+      blockingReasons: summary.blockingReasons,
+      bindings: source.playback.items.map((binding) => {
+        const { current, blockingReasons } = describe(binding);
+        return { current, blockingReasons };
+      }),
+    };
+  });
+  return { ...historical, catalog };
+}

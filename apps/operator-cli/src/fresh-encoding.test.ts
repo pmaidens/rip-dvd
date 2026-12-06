@@ -25,8 +25,14 @@ it("schedules a reviewed binding and resolves repeated pairs in input order", as
       settings: { preset: "Fast 480p30" },
     });
     const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
-    movie.complete("save_draft", "synthetic-fresh-encoding-draft");
+    const draft = movie.complete("save_draft", "synthetic-fresh-encoding-draft").draft!;
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+    expect(await cli.run(["encode-resolve", "--encoding-profile-id", profile.id,
+      "--binding-id", "synthetic-draft-binding", "--completed-revision-id", draft.id])).toMatchObject({
+      exitCode: 0, result: { resolvedBindings: [{ logicalJob: null, blockingReasons: expect.arrayContaining([
+        expect.objectContaining({ code: "PLAYBACK_BINDING_UNRESOLVED" }),
+      ]) }] },
+    });
 
     const completed = movie.complete("complete", "synthetic-fresh-encoding-complete").completed!;
     const binding = access.archivePlayback.read(archive.id).items[0]!;
@@ -216,6 +222,32 @@ it("rechecks the active profile inside the enqueue transaction", async () => {
     expect(access.encodeJobs.list()).toEqual([]);
   } finally {
     access.close();
+    cli.dispose();
+  }
+});
+
+it("does not report an unrelated archive as current for a mixed pair", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const first = await seedReviewedMovieEncoding(cli);
+  const second = await seedReviewedMovieEncoding(cli, "-second");
+  try {
+    const resolve = ["encode-resolve", "--encoding-profile-id", first.profile.id];
+    const mixed = { bindingId: first.pair.bindingId, completedRevisionId: second.pair.completedRevisionId };
+    expect(await cli.run([...resolve, ...first.pairArgs, ...encodePairArgs(mixed), ...second.pairArgs])).toMatchObject({
+      exitCode: 0, result: { resolvedBindings: [
+        { ...first.pair, current: { originalDiscArchiveId: first.archive.id, sourceReady: true }, blockingReasons: [] },
+        { ...mixed, current: null, logicalJob: null, blockingReasons: [{ code: "STALE_ENCODE_BINDING" }] },
+        { ...second.pair, current: { originalDiscArchiveId: second.archive.id, sourceReady: true }, blockingReasons: [] },
+      ] },
+    });
+    expect(await cli.run(["encode-enqueue", "--key", "synthetic-mixed-binding", ...encodePairArgs(mixed),
+      "--encoding-profile-id", first.profile.id, "--output-path", join(cli.mediaLibraryPath, "synthetic-mixed.mkv")])).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_ENCODE_BINDING", current: null } },
+    });
+    expect(first.access.encodeJobs.list()).toEqual([]);
+  } finally {
+    first.access.close();
+    second.access.close();
     cli.dispose();
   }
 });

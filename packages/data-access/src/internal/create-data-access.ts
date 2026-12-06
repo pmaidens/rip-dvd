@@ -12541,6 +12541,7 @@ export function createDataAccessInternal(
   });
   const archivePlayback = createArchivePlaybackAccess(database, {
     readCatalog: discCatalog.readFrom,
+    legacyEncodingSource: sql`not ${dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id)}`,
     readEvidence(id, hasMappings) {
       const header = access.catalog.findDvdArchiveEvidenceHeader(id);
       let observations: DvdTitleIdentityObservation[] = [];

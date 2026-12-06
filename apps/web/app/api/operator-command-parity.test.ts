@@ -1,4 +1,4 @@
-import { seedReviewedMovieEncoding } from "../../../operator-cli/src/archive-playback.test-support";
+import { retainReviewedEncodingPath, seedReviewedMovieEncoding } from "../../../operator-cli/src/archive-playback.test-support";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -3154,9 +3154,11 @@ it("reports Archive Recovery conflicts for replacement previews through web and 
 
 it("returns per-binding Recovery blockers through both adapters", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { access, archive, pair, pairArgs, profile } = await seedReviewedMovieEncoding(fixture);
+  const seeded = await seedReviewedMovieEncoding(fixture);
+  const { access, archive, pair, pairArgs, profile } = seeded;
   const recoveryId = "synthetic-encode-resolution-recovery";
   try {
+    retainReviewedEncodingPath(seeded);
     markArchiveWithDvdRecoveryEvidence(fixture.databasePath, archive.id, "synthetic-encode-resolution", {
       archiveRecovery: { id: recoveryId, workStatus: "claimed" },
     });
@@ -3735,13 +3737,15 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
 it("reports Archive Recovery conflicts identically through Encode web and CLI operations", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const fixture = createOperatorWorkflowFixture();
-  const { access, archive, selection, profile, pair, pairArgs } = await seedReviewedMovieEncoding(fixture);
+  const seeded = await seedReviewedMovieEncoding(fixture);
+  const { access, archive, selection, profile, pair, pairArgs } = seeded;
   try {
     const predecessor = access.encodeJobs.enqueue({
       discSelectionId: selection.id, encodingProfileId: profile.id, outputPath: join(fixture.mediaLibraryPath, "synthetic-prior.mkv"),
     });
     access.encodeJobs.requestCancellation(predecessor.id);
     const recoveryId = "synthetic-encode-conflict-recovery";
+    retainReviewedEncodingPath(seeded);
     markArchiveWithDvdRecoveryEvidence(
       fixture.databasePath,
       archive.id,
@@ -3916,7 +3920,8 @@ it("reports Archive Recovery conflicts identically through Encode web and CLI op
 
 it("replays persisted Encode enqueue outcomes before DVD evidence blocking", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { access, archive, profile, pair, pairArgs } = await seedReviewedMovieEncoding(fixture);
+  const seeded = await seedReviewedMovieEncoding(fixture);
+  const { access, archive, profile, pair, pairArgs } = seeded;
   try {
     const outputPath = join(
       fixture.mediaLibraryPath,
@@ -3960,6 +3965,7 @@ it("replays persisted Encode enqueue outcomes before DVD evidence blocking", asy
     );
     expect(committed.status).toBe(200);
     const committedResult = await committed.json() as { job: object };
+    retainReviewedEncodingPath(seeded);
     markArchiveWithDvdRecoveryEvidence(
       fixture.databasePath,
       archive.id,
@@ -4025,7 +4031,8 @@ it("replays persisted Encode enqueue outcomes before DVD evidence blocking", asy
 
 it("replays persisted Encode requeue outcomes before DVD evidence blocking", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { access, archive, profile, pair, pairArgs, selection } = await seedReviewedMovieEncoding(fixture);
+  const seeded = await seedReviewedMovieEncoding(fixture);
+  const { access, archive, profile, pair, pairArgs, selection } = seeded;
   try {
     const original = access.encodeJobs.enqueue({
       discSelectionId: selection.id,
@@ -4075,6 +4082,7 @@ it("replays persisted Encode requeue outcomes before DVD evidence blocking", asy
     expect(committed.status).toBe(200);
     const committedResult = await committed.json() as { job: object };
     access.encodeJobs.requestCancellation(original.id);
+    retainReviewedEncodingPath(seeded);
     markArchiveWithDvdRecoveryEvidence(
       fixture.databasePath,
       archive.id,

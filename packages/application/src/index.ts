@@ -67,7 +67,7 @@ import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
 import { inspectEncodeOutputRenditionAvailability, requestEncodeOutputRendition, inspectBrowserRendition } from "./encode-output-rendition.js";
-import { inspectEncodingReadiness, listEncodingReadinessArchives } from "./encoding-readiness.js";
+import { listEncodingReadinessArchives } from "./encoding-readiness.js";
 import { inspectEncodeOutputIntervals } from "./encode-output-correspondence.js";
 import { previewEncodeOutputKeep } from "./encode-output-keep-preflight.js";
 import { keepFailedEncodeOutput } from "./encode-output-keep.js";
@@ -151,6 +151,7 @@ import type { CatalogMetadataLookup, CatalogMetadataSelection } from "./catalog-
 import {
   cancelEncodeJob,
   enqueueEncodeJob,
+  inspectEncodingReadinessWithBindings,
   previewEncodeRequeue,
   readQueueOptions,
   requeueEncodeJob,
@@ -562,7 +563,7 @@ export function createApplicationOperations(
       })) };
     },
     inspectEncodingReadiness: (archiveId: string, originalsLibraryPath: string) =>
-      inspectEncodingReadiness(access, archiveId, originalsLibraryPath, dependencies.archiveImageOwnership),
+      inspectEncodingReadinessWithBindings(access, archiveId, originalsLibraryPath, dependencies.archiveImageOwnership),
     listEncodingReadinessArchives: (offset?: number) => listEncodingReadinessArchives(access, offset),
     encodeQueueOptions: (input: {
       mediaLibraryPath: string;

@@ -676,8 +676,10 @@ result.
 `encode-resolve` accepts up to 100 pairs. The nth `--binding-id` goes with the
 nth `--completed-revision-id`. Each result in `resolvedBindings` reports the
 input pair, its current readiness and the logical job for the chosen profile.
-Repeated pairs retain their submitted positions. Copy the current pair into a
-fresh enqueue request. Use `encode-requeue-preview` for the applicable pair,
+Repeated pairs retain their submitted positions. On `encode-readiness <archive-id>`,
+`catalog.bindings` reports the current completed revision and the readiness
+and source decision for each saved playback binding. Copy the current pair
+into a fresh enqueue request. Use `encode-requeue-preview` for the applicable pair,
 source decision and replacement acknowledgement on an existing job. When
 `expectedSourceDecision` contains a decision, pass it as JSON using `--source-decision`.
 

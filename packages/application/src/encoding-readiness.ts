@@ -64,7 +64,7 @@ export function describeEncodingReadiness(
   if (evidenceFormat === null) return {
     schemaVersion: 1 as const, evidenceFormat: null,
     applicable: false as const, sourceReady: null, admissionAvailable: null,
-    message: "Historical archives retain their existing encoding path and integrity meanings.",
+    message: "Historical archive integrity evidence is reported separately from playback binding eligibility.",
     current: { originalDiscArchiveId: archiveId },
     blockingReasons: [], selections: [], assessment: null, ownership: null,
   };

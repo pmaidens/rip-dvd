@@ -1,9 +1,9 @@
-import { and, count, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { ArchivePlaybackError } from "../archive-playback.js";
 import type {
-  ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackExpected, ArchivePlaybackHistoryItem,
+  ArchiveEncodingSource, ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackExpected, ArchivePlaybackHistoryItem,
   ArchivePlaybackReadAccess, ArchivePlaybackReason, ArchivePlaybackRequest, ArchivePlaybackReviewEvidence, ArchivePlaybackSnapshot, CatalogMapping,
 } from "../archive-playback.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
@@ -279,6 +279,7 @@ function titleDamageReadiness(
 export function createArchivePlaybackAccess(database: Database, dependencies: {
   readCatalog: (id: DiscRecordId, reader: Reader) => DiscCatalogState;
   readEvidence: RecordedEvidence;
+  legacyEncodingSource: SQL;
 } & InitialPlaybackEvidence) {
   function latestReview(reader: Reader, archiveId: OriginalDiscArchiveId, sourceRevision: string, mappingId: string) {
     return reader.select({ value: archivePlaybackHistory.value }).from(archivePlaybackHistory)
@@ -454,16 +455,29 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const archives = database.selectDistinct({ id: originalDiscArchives.id }).from(originalDiscArchives)
         .innerJoin(discSelections, eq(discSelections.originalDiscArchiveId, originalDiscArchives.id))
         .where(and(eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"),
-          eq(originalDiscArchives.legacyCutoverPending, false), eq(discSelections.isCatalogActive, true))).all();
+          eq(originalDiscArchives.legacyCutoverPending, false), eq(discSelections.isCatalogActive, true),
+          eq(originalDiscArchives.discKind, "dvd"), eq(originalDiscArchives.archiveFormat, "iso"),
+          eq(originalDiscArchives.integrity, "clean_read"), inArray(discSelections.kind, ["dvd_title", "dvd_chapters"]),
+          dependencies.legacyEncodingSource)).all();
       return archives.flatMap(({ id }) => {
         if (!linkedArchives.has(id)) return [];
-        const { playback, selectionIdsByBinding } = readEncodingSource(id);
+        let source: ArchiveEncodingSource;
+        try {
+          source = readEncodingSource(id);
+        } catch (error) {
+          // An unreadable archive cannot supply a candidate. Other sources
+          // still contribute to the queue and its counts.
+          if (error instanceof DomainInvariantError || error instanceof RecordNotFoundError ||
+              error instanceof SyntaxError || error instanceof TypeError) return [];
+          throw error;
+        }
+        const { playback, selectionIdsByBinding } = source;
         const completedRevisionId = playback.expected.completedRevisionId;
         if (completedRevisionId === null || playback.admissionReasons.length > 0) return [];
         return playback.items.flatMap((binding) => {
           const discSelectionId = selectionIdsByBinding.get(binding.id);
           return discSelectionId === undefined || binding.readinessReasons.length > 0
-            ? [] : [{ bindingId: binding.id, completedRevisionId, discSelectionId }];
+            ? [] : [{ bindingId: binding.id, completedRevisionId, discSelectionId, label: binding.mapping.label }];
         });
       });
     },
