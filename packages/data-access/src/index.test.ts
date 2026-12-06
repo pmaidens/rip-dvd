@@ -10119,7 +10119,7 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
         )
         .all(),
       ).toEqual([
-        { name: "20261206121430_catalog-releases" },
+        { name: "20261206134526_catalog-releases" },
         { name: "20261206121549_archive-review-rearchive" },
         { name: "20261206081826_encode-catalog-binding" },
         { name: "20261206081651_revive-tv-catalog-titles" },

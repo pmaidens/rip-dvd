@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "53fcf894-940c-4511-b68a-fecc99fa882e",
+  "id": "afcd2b16-5ad0-4f34-89ba-915e179a5cb4",
   "prevIds": [
-    "1e070de4-90db-4a94-8e9a-932c21566bd8"
+    "23c7d0a8-dd29-44b9-8d96-2676b2fc08e4"
   ],
   "ddl": [
     {
@@ -32,6 +32,10 @@
     },
     {
       "name": "archive_requests",
+      "entityType": "tables"
+    },
+    {
+      "name": "archive_review_rearchive_plans",
       "entityType": "tables"
     },
     {
@@ -1585,6 +1589,46 @@
       "name": "updated_at",
       "entityType": "columns",
       "table": "archive_requests"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "fresh_archive_id",
+      "entityType": "columns",
+      "table": "archive_review_rearchive_plans"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "source_archive_id",
+      "entityType": "columns",
+      "table": "archive_review_rearchive_plans"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "plan",
+      "entityType": "columns",
+      "table": "archive_review_rearchive_plans"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "decision",
+      "entityType": "columns",
+      "table": "archive_review_rearchive_plans"
     },
     {
       "type": "integer",
@@ -8592,6 +8636,36 @@
     },
     {
       "columns": [
+        "fresh_archive_id"
+      ],
+      "tableTo": "original_disc_archives",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_archive_review_rearchive_plans_fresh_archive_id_original_disc_archives_id_fk",
+      "entityType": "fks",
+      "table": "archive_review_rearchive_plans"
+    },
+    {
+      "columns": [
+        "source_archive_id"
+      ],
+      "tableTo": "original_disc_archives",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_archive_review_rearchive_plans_source_archive_id_original_disc_archives_id_fk",
+      "entityType": "fks",
+      "table": "archive_review_rearchive_plans"
+    },
+    {
+      "columns": [
         "version_id"
       ],
       "tableTo": "artwork_versions",
@@ -10275,6 +10349,15 @@
     },
     {
       "columns": [
+        "fresh_archive_id"
+      ],
+      "nameExplicit": false,
+      "name": "archive_review_rearchive_plans_pk",
+      "table": "archive_review_rearchive_plans",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
         "id"
       ],
       "nameExplicit": false,
@@ -11284,6 +11367,20 @@
       "name": "archive_requests_status_idx",
       "entityType": "indexes",
       "table": "archive_requests"
+    },
+    {
+      "columns": [
+        {
+          "value": "source_archive_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"archive_review_rearchive_plans\".\"decision\" is not null",
+      "origin": "manual",
+      "name": "archive_review_rearchive_accepted_source_idx",
+      "entityType": "indexes",
+      "table": "archive_review_rearchive_plans"
     },
     {
       "columns": [
@@ -13294,6 +13391,12 @@
       "name": "archive_requests_terminal_fields_check",
       "entityType": "checks",
       "table": "archive_requests"
+    },
+    {
+      "value": "\"fresh_archive_id\" is not null",
+      "name": "archive_review_rearchive_plans_fresh_archive_id_not_null",
+      "entityType": "checks",
+      "table": "archive_review_rearchive_plans"
     },
     {
       "value": "\"id\" is not null",
