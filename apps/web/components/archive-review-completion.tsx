@@ -225,6 +225,7 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
           <p>{job.profile.displayName} v{job.profile.version} · Priority {job.priority}</p>
           <p>{job.reservation === "transfer" ? "Transfer reservation for" : "Reserve"} {job.outputPath}</p>
           {job.replacesExistingOutput && <p>Replaces the prior final when publication succeeds.</p>}
+          {job.replacesOutputIfPredecessorPublishes && <p>If the predecessor publishes a final at this destination, this job replaces it after a successful encode.</p>}
           {!job.predecessorReady && <p>Waits for the predecessor to settle.</p>}
         </div>)}
         {preview.effects.failedOutputReservationsToRelease.length > 0 && <>

@@ -333,6 +333,7 @@ function planReplacements<Validated>(reader: Reader, request: ArchiveReviewCompl
       throw new DomainInvariantError("Select a prior or active DVD video Encoding Profile with supported settings.");
     }
     const sameDestination = input.outputPath === predecessor.outputPath;
+    const replacesExistingOutput = sameDestination && (predecessor.status === "completed" || predecessor.replaceExistingOutput);
     const reviewed = {
       ...input, priority: input.priority ?? predecessor.priority, completedRevisionId,
       predecessorStatus: choice.predecessorStatus, predecessorReady: choice.predecessorReady,
@@ -342,7 +343,8 @@ function planReplacements<Validated>(reader: Reader, request: ArchiveReviewCompl
       playback: choice.playback, proof: choice.proof, mediaTitle: choice.mediaTitle,
       profile: encodingProfileEvidence(profile),
       reservation: sameDestination && predecessor.reservesOutputPath ? "transfer" as const : "new" as const,
-      replacesExistingOutput: sameDestination && (predecessor.status === "completed" || predecessor.replaceExistingOutput),
+      replacesExistingOutput,
+      replacesOutputIfPredecessorPublishes: sameDestination && !replacesExistingOutput && !choice.predecessorReady,
     };
     return { validated, reviewed, binding: choice };
   });

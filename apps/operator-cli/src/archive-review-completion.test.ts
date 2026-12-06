@@ -117,14 +117,14 @@ it("rechecks the source revision and destination reservations before recording c
   }
 });
 
-it.each(["bound", "migrated"] as const)("plans a corrected replacement for a %s predecessor", async (kind) => {
+it.each(["bound", "migrated", "bound-pending"] as const)("plans a corrected replacement for a %s predecessor", async (kind) => {
   const cli = createOperatorWorkflowFixture();
   const seeded = await seedReviewedMovieEncoding(cli);
   const { access, archive, pair, pairArgs, profile, selection } = seeded;
   try {
     const outputPath = join(cli.mediaLibraryPath, "synthetic-versioned-correction.mkv");
     let predecessorId: string;
-    if (kind === "bound") {
+    if (kind !== "migrated") {
       const first = await cli.run(["encode-enqueue", "--key", "synthetic-first-binding", "--encoding-profile-id", profile.id,
         "--output-path", outputPath, ...pairArgs]);
       expect(first).toMatchObject({ exitCode: 0, result: { job: { catalogBinding: pair } } });
@@ -137,10 +137,10 @@ it.each(["bound", "migrated"] as const)("plans a corrected replacement for a %s 
         result: { unit: { selections: [expect.objectContaining({ status: "linked", selectionId: selection.id })] } },
       });
     }
-    access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-legacy-source-worker")!);
+    if (kind !== "bound-pending") access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-legacy-source-worker")!);
     const corrected = await correctMoviePlayback(cli, seeded);
     expect(await cli.run(["archive-review", "history", archive.id, "--collection", "encode-jobs"])).toMatchObject({
-      result: { count: 1, items: [{ id: predecessorId, job: { catalogBinding: kind === "bound" ? pair : null } }] },
+      result: { count: 1, items: [{ id: predecessorId, job: { catalogBinding: kind === "migrated" ? null : pair } }] },
     });
     const read = await cli.run(["archive-review", "show", archive.id]);
     expect(read).toMatchObject({ exitCode: 0, result: { legacySourceReview: { replacementChoices: [expect.objectContaining({ bindingId: corrected.bindingId })] } } });
@@ -150,6 +150,7 @@ it.each(["bound", "migrated"] as const)("plans a corrected replacement for a %s 
     const preview = await cli.run(["archive-review", "preview", archive.id, "--json", JSON.stringify(request)]);
     expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String), effects: { replacementEncodes: [{
       predecessorEncodeJobId: predecessorId, replacementDiscSelectionId: null, playback: { titleNumber: 2 }, profile: { id: profile.id },
+      replacesExistingOutput: kind !== "bound-pending", replacesOutputIfPredecessorPublishes: kind === "bound-pending",
     }] } } });
     const { previewToken } = preview.result as { previewToken: string };
     const args = ["archive-review", "commit", archive.id, "--key", "synthetic-versioned-replacement",
@@ -158,8 +159,13 @@ it.each(["bound", "migrated"] as const)("plans a corrected replacement for a %s 
     expect(result).toMatchObject({ exitCode: 0, result: { replacementEncodeJobs: [{ predecessorEncodeJobId: predecessorId,
       discSelectionId: expect.any(String), catalogBinding: corrected, outputPath, status: "queued" }] } });
     expect(await cli.run(args)).toEqual(result);
+    if (kind === "bound-pending") {
+      const predecessor = access.encodeJobs.claimNext("synthetic-legacy-source-worker");
+      expect(predecessor).toMatchObject({ id: predecessorId });
+      access.encodeJobs.complete(predecessor!);
+    }
     const claim = access.encodeJobs.claimNext("synthetic-corrected-source-worker");
-    expect(claim).toMatchObject({ predecessorEncodeJobId: predecessorId });
+    expect(claim).toMatchObject({ predecessorEncodeJobId: predecessorId, replaceExistingOutput: true });
     expect(await cli.run(["archive-review", "history", archive.id, "--collection", "legacy-selections", "--history-id", claim!.discSelectionId]))
       .toMatchObject({ result: { items: [{ selection: { sourceIdentity: { kind: "dvd_title", titleNumber: 2 } } }] } });
   } finally {
