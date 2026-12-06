@@ -171,9 +171,26 @@ const sqlite = new DatabaseSync(loadConfig().databasePath);
 try {
   sqlite.prepare('INSERT INTO disc_records (id, dvd_metadata_fingerprint, created_at) VALUES (?, ?, ?)')
     .run('synthetic-installed-disc-record', `dvdmeta-sha256:${"1".repeat(64)}`, 1000);
+  sqlite.prepare('INSERT INTO disc_records (id, dvd_metadata_fingerprint, created_at) VALUES (?, ?, ?)')
+    .run('synthetic-installed-release-member', `dvdmeta-sha256:${"2".repeat(64)}`, 1000);
 } finally { sqlite.close(); }
 JAVASCRIPT
 record_id=synthetic-installed-disc-record
+release_review="$(invoke release search --query "Synthetic Tern Package" --exact true)"
+printf '%s\n' "$release_review" | assert_json_fields 'items.length=0'
+release_input="$(printf '%s\n' "$release_review" | node -p '
+  JSON.stringify({label:"Synthetic Tern Package",discNumber:"1",expectedDuplicateToken:JSON.parse(require("node:fs").readFileSync(0,"utf8")).duplicateReview})
+')"
+release_saved="$(invoke release create "$record_id" --key synthetic-installed-release-create --json "$release_input")"
+printf '%s\n' "$release_saved" | assert_json_fields 'release.membershipCount=1' "membership.discRecordId=$record_id"
+release_id="$(printf '%s\n' "$release_saved" | node -p 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).release.id')"
+invoke release search --query 'Tern Package' | assert_json_fields "items.0.id=$release_id"
+invoke release put-membership "$release_id" --key synthetic-installed-release-link \
+  --json '{"discRecordId":"synthetic-installed-release-member","expectedMembershipRevision":null,"discNumber":"3","role":"Bonus"}' \
+  | assert_json_fields 'release.membershipCount=2' 'membership.discNumber=3' 'membership.role=Bonus'
+invoke release show "$release_id" --disc-record-id synthetic-installed-release-member --limit 1 \
+  | assert_json_fields 'release.membershipCount=2' 'currentMembership.discNumber=3' 'memberships.length=1'
+[ "$release_saved" = "$(invoke release create "$record_id" --key synthetic-installed-release-create --json "$release_input")" ]
 printf '%s\n' "$(invoke disc-identification show "$record_id")" | assert_json_fields \
   "discRecordId=$record_id" 'decisionRevision=0' 'provenance=null'
 decision='{"expectedDecisionRevision":0,"kind":"movie","title":"The Tern Signal"}'

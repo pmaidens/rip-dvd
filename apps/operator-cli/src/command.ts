@@ -1,3 +1,4 @@
+import { describeReleaseError, RELEASE_UNAVAILABLE } from "@rip-dvd/application";
 import { ARCHIVE_REVIEW_UNAVAILABLE, describeArchiveReviewError } from "@rip-dvd/application";
 import { InvalidArchivingReviewError } from "@rip-dvd/application";
 import { StaleArchivingReviewError } from "@rip-dvd/data-access";
@@ -267,6 +268,20 @@ const commandDefinitions = [
       markUnidentifiedBody: ["expectedDecisionRevision"],
     },
     example: `rip-dvd disc-identification save synthetic-record --key synthetic-decision --json '{"expectedDecisionRevision":0,"kind":"movie","title":"The Tern Signal"}'`,
+  },
+  {
+    name: "release",
+    description: "Find and inspect Releases, create with a first member, or link a Disc Record explicitly.",
+    usage: "rip-dvd release search [--query <label>] [--exact true] [--disc-record-id <id>] [--limit <1-100>] [--cursor <cursor>] | show <release-id> [--disc-record-id <id>] [--limit <1-100>] [--cursor <cursor>] | create <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>) | put-membership <release-id> --key <key> (--json <input>|--stdin|--file <path>)",
+    inputs: {
+      arguments: ["search|show|create|put-membership", "release-id (show, put-membership)", "disc-record-id (create)"],
+      options: ["--query", "--exact", "--disc-record-id", "--limit", "--cursor", "--key", "--json", "--stdin", "--file"],
+      createBody: { label: "package label", details: "optional distinguishing packaging details", expectedDuplicateToken: "duplicateReview from an exact search for the label",
+        discNumber: "optional printed text", role: "optional text" },
+      membershipBody: { discRecordId: "Disc Record to link", expectedMembershipRevision: "null for a new membership",
+        discNumber: "optional printed text", role: "optional text" },
+    },
+    example: "rip-dvd release search --query 'Lantern Harbour' --exact true",
   },
   {
     name: "artwork",
@@ -2120,6 +2135,51 @@ async function runDiscIdentification(args: readonly string[], io: CommandIO) {
   }
 }
 
+function runRelease(args: readonly string[], io: CommandIO) {
+  const [action, ...rest] = args;
+  const [id, ...targetFlags] = rest;
+  const invalidOptions = "Invalid Release options.";
+  try {
+    if (action === "search" || action === "show") {
+      const fields = { "--limit": "limit", "--cursor": "cursor", "--disc-record-id": "discRecordId",
+        ...(action === "search" ? { "--query": "query", "--exact": "exact" } : {}) };
+      const options = parseNamedOptions(action === "search" ? rest : targetFlags, Object.keys(fields), invalidOptions);
+      const parameters = new URLSearchParams();
+      for (const [flag, name] of Object.entries(fields)) {
+        const value = options.get(flag);
+        if (value !== undefined) parameters.set(name, value);
+      }
+      return withAccess(io.openAccess, (access) => {
+        const operations = createApplicationOperations(access);
+        return action === "search" ? operations.searchReleases(parameters) : operations.showRelease(id, parameters);
+      });
+    }
+    if (action !== "create" && action !== "put-membership") {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected release search, show, create or put-membership.", 2);
+    }
+    const options = parseNamedOptions(targetFlags, ["--key", "--json", "--stdin", "--file"], invalidOptions);
+    const mutationKey = mutationKeyFromOptions(options);
+    const input = readStructuredObject(options, io);
+    if (!input || typeof input !== "object" || "mutationKey" in input || (action === "create" && "discRecordId" in input)) {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Provide the Release write as structured input, with the key and positional target supplied separately.", 2);
+    }
+    return withAccess(io.openAccess, (access) => {
+      const operations = createApplicationOperations(access);
+      const write = { ...input, mutationKey };
+      return action === "create" ? operations.createRelease({ ...write, discRecordId: id }) : operations.putReleaseMembership(id, write);
+    });
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof StructuredInputError) throw new CommandFailure(error.code, error.message, 2);
+    const failure = describeReleaseError(error);
+    if (failure) {
+      const { code, message, ...details } = failure;
+      throw new CommandFailure(code, message, 2, undefined, details);
+    }
+    throw new CommandFailure("RELEASE_UNAVAILABLE", RELEASE_UNAVAILABLE, 1);
+  }
+}
+
 function runArtworkLanguage(args: readonly string[], io: CommandIO) {
   const [action, ...flags] = args;
   try {
@@ -2810,6 +2870,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "disc-identification") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : await runDiscIdentification(rest, io));
+      return 0;
+    }
+    if (name === "release") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : runRelease(rest, io));
       return 0;
     }
     if (name === "artwork") {

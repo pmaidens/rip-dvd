@@ -12,6 +12,7 @@ import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } f
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
 import { createLegacyCatalogHistory } from "./legacy-catalog-history.js";
 import { createDiscCatalogAccess } from "./disc-catalog-store.js";
+import { createReleaseAccess } from "./release-store.js";
 import { createDiscIdentificationLookupAccess, findDiscIdentificationCatalogSeason, queueDiscIdentification, readDiscIdentificationLookup, settleLookupForOperator } from "./disc-identification-lookup-store.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
@@ -12891,6 +12892,7 @@ export function createDataAccessInternal(
       },
     },
     discCatalog,
+    releases: createReleaseAccess(database),
     legacyCatalogMigration,
     discIdentificationLookup: createDiscIdentificationLookupAccess(database, now),
     discIdentification: {

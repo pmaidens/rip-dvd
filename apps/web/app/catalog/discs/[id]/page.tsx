@@ -10,6 +10,7 @@ import { IdentifyCatalogDisc, ReopenDiscCatalog } from "../../../../components/d
 import styles from "../../../../components/disc-intake-details.module.css";
 import { MovieDiscCatalog } from "../../../../components/movie-disc-catalog";
 import { MovieDiscCatalogTitle } from "../../../../components/movie-disc-catalog-title";
+import { ReleaseField } from "../../../../components/release-field";
 import { TvCatalogWorkspace } from "../../../../components/tv-catalog-workspace";
 import workspaceStyles from "../../../../components/tv-catalog-workspace.module.css";
 import { getDataAccess } from "../../../../lib/data-access";
@@ -174,6 +175,8 @@ export default async function DiscCatalogPage({ params, searchParams }: {
         : catalog.identification?.kind === "tv_show" ? "TV Show" : "Unidentified"}</dd></div>
       {catalog.identification?.kind === "tv_show" && catalog.identification.seasonNumber !== null &&
         <div><dt>Identified Season</dt><dd>{catalog.identification.seasonNumber}</dd></div>}
+      {(catalog.identification?.kind === "movie" || catalog.identification?.kind === "tv_show") && <ReleaseField
+        key={id} discRecordId={id} discName={catalog.observedLabel || catalog.identification.title} />}
       {!tv && <div><dt>Saved source</dt><dd>{catalog.savedArchives.length ? `${catalog.savedArchives.length} saved` : "No saved archive"}</dd></div>}
     </dl>
     {catalog.subjectConflict && <p>The identified Media Item is unavailable. Review Disc Identification before mapping.</p>}

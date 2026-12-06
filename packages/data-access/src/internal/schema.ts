@@ -239,6 +239,29 @@ export const discRecords = sqliteTable("disc_records", {
   createdAt: createdAt(),
 }, (table) => [check("disc_records_id_not_null", sql`${table.id} is not null`)]);
 
+export const releases = sqliteTable("releases", {
+  id: text("id").notNull().primaryKey(),
+  label: text("label").notNull(),
+  normalizedLabel: text("normalized_label").notNull(),
+  details: text("details"),
+  membershipRevision: integer("membership_revision").notNull(),
+}, (table) => [
+  check("releases_id_not_null", sql`${table.id} is not null`),
+  index("releases_label_idx").on(table.normalizedLabel, table.id),
+]);
+
+export const releaseMemberships = sqliteTable("release_memberships", {
+  releaseId: text("release_id").notNull().references(() => releases.id, { onDelete: "restrict" }),
+  discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull()
+    .references(() => discRecords.id, { onDelete: "restrict" }),
+  discNumber: text("disc_number"),
+  role: text("role"),
+  revision: integer("revision").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.releaseId, table.discRecordId] }),
+  index("release_memberships_disc_idx").on(table.discRecordId, table.releaseId),
+]);
+
 export const discIdentificationSigningKey = sqliteTable("disc_identification_signing_key", {
   id: integer("id").primaryKey(),
   secret: text("secret").notNull().default(sql`(lower(hex(randomblob(32))))`),

@@ -1405,11 +1405,13 @@ describe("data-access facade", () => {
         "optical_drive_order",
         "rearchive_mapping_proposal_items",
         "rearchive_mapping_proposals",
+        "release_memberships",
+        "releases",
         "tmdb_roster_snapshots",
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(83);
+    expect(identifierTables).toHaveLength(85);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
       ["archive_playback_history", "`id` text NOT NULL UNIQUE"],
@@ -1438,6 +1440,7 @@ describe("data-access facade", () => {
       ["mutation_invocations", "mutation_invocations_key_not_null"],
       ["rearchive_mapping_proposal_items", "PRIMARY KEY(`target_archive_id`, `source_disc_selection_id`)"],
       ["rearchive_mapping_proposals", "`target_archive_id` text PRIMARY KEY"],
+      ["release_memberships", "PRIMARY KEY(`release_id`, `disc_record_id`)"],
     ]);
     const singletonTables = new Set([
       "artwork_language_settings",
