@@ -162,13 +162,35 @@ test("reuses an extra and saves overlapping chapters after reviewing the coverag
     await page.getByRole("button", { name: "Complete Movie Catalog" }).click();
     await expect(page.getByText("Movie Catalog completed.")).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}`));
+    access.catalog.createDiscSelection({
+      originalDiscArchiveId: archive.originalDiscArchiveId, mediaItemId: extra.id,
+      sourceIdentity: { kind: "dvd_chapters", titleNumber: 1, chapterStart: 2, chapterEnd: 4 },
+    });
+    const reviewedArchive = access.catalog.listOriginalDiscArchives({ ids: [archive.originalDiscArchiveId] })[0]!;
+    access.catalog.completeCatalogReview(reviewedArchive.id, reviewedArchive.updatedAt, "reviewed_with_selections");
     await page.getByRole("button", { name: "Correct Disc Catalog" }).click();
     await page.getByRole("button", { name: "Open correction draft" }).click();
+    await page.getByRole("button", { name: "Remove Synthetic River Interview · Chapters 2–4" }).click();
+    await expect(page.getByRole("button", { name: "Remove Synthetic River Interview · Chapters 2–4" })).toHaveCount(0);
+    await edit.click();
+    await form.getByLabel("Role").selectOption("bonus_feature");
+    await form.getByLabel("Extra title").fill("Synthetic River Commentary");
+    await form.getByLabel("Source").selectOption("chapters");
+    await form.getByLabel("First chapter").fill("2");
+    await form.getByLabel("Last chapter").fill("4");
+    await form.getByLabel("Keep these intentional overlaps").check();
+    await form.getByRole("button", { name: "Save draft" }).click();
+    const draft = page.getByRole("region", { name: "Draft dispositions" }).first();
+    await expect(draft).toContainText("Synthetic River Commentary · Chapters 2–4");
     await page.getByRole("button", { name: "Preview correction" }).click();
     const preview = page.getByRole("region", { name: "Correction preview" });
     await preview.getByText("Playback bindings", { exact: true }).click();
-    await expect(preview.getByRole("heading", { name: "Current bindings" })).toBeVisible();
-    await expect(preview.getByRole("heading", { name: "Proposed bindings" })).toBeVisible();
+    const savedPath = "Inspected Title 1 · Saved Title 1, chapters 2–4 · Angle 1";
+    const priorBinding = preview.getByRole("listitem").filter({ hasText: `Synthetic River Interview · ${savedPath}` }).last();
+    const newBinding = preview.getByRole("listitem").filter({ hasText: `Synthetic River Commentary · ${savedPath}` }).last();
+    await expect(priorBinding).toBeVisible();
+    await expect(priorBinding).not.toContainText("Review this exact playback path");
+    await expect(newBinding).toContainText("Review this exact playback path and Media Item for this saved source.");
     await expect(preview.getByRole("link", { name: "Review saved archive" }))
       .toHaveAttribute("href", `/discs/archives/${archive.originalDiscArchiveId}/review`);
     await capture(page, info, "movie-playback-preview");

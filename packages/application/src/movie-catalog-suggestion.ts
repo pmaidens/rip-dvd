@@ -41,12 +41,15 @@ function readMovieSuggestion(access: ConsistentReadAccess, id: DiscRecordId) {
   const unresolved = new Set(state.unresolvedLayoutTitleIds);
   const unclassified = layout.titles.filter(({ layoutTitleId }) => unresolved.has(layoutTitleId));
   const runtime = matchingDiscIdentificationCandidate(state.identification)?.runtimeMinutes ?? null;
+  const hasRuntime = runtime !== null && Number.isFinite(runtime) && runtime > 0;
   const runtimeMatches = new Set(unclassified.filter((title) => matchesCatalogRuntime(title, runtime)));
   const plausibleFeatures = unclassified.filter((title) => title.chapters > 0 &&
     (runtimeMatches.has(title) || title.durationSeconds >= 70 * 60));
   const hasFeature = carry.some((item) => item.action === "map" && item.role === "main_feature");
   const isBonusDisc = hasBonusDiscLabel(catalogDiscLabelHints(observedLabel ?? "").query, identification.title);
-  const candidate = !hasFeature && !isBonusDisc && plausibleFeatures.length === 1 ? plausibleFeatures[0] : null;
+  const onlyFeature = !hasFeature && !isBonusDisc && plausibleFeatures.length === 1 ? plausibleFeatures[0] : undefined;
+  const runtimeMismatch = onlyFeature !== undefined && hasRuntime && !runtimeMatches.has(onlyFeature);
+  const candidate = runtimeMismatch ? undefined : onlyFeature;
   const edits: MovieCatalogEdit[] = [];
   const titles = layout.titles.map((title) => {
     const { number: titleNumber, layoutTitleId, durationSeconds } = title;
@@ -66,9 +69,11 @@ function readMovieSuggestion(access: ConsistentReadAccess, id: DiscRecordId) {
   });
   const review = titles.filter(({ action }) => action === "review").map(({ layoutTitleId }) => layoutTitleId);
   if (review.length) questions.push({
-    code: isBonusDisc ? "EXTRAS_DISC_LABEL" : plausibleFeatures.length > 1 ? "AMBIGUOUS_FEATURES" : "UNCLASSIFIED_TITLES",
+    code: isBonusDisc ? "EXTRAS_DISC_LABEL" : plausibleFeatures.length > 1 ? "AMBIGUOUS_FEATURES" :
+      runtimeMismatch ? "FEATURE_RUNTIME_MISMATCH" : "UNCLASSIFIED_TITLES",
     message: isBonusDisc ? "Review this disc's titles for extras." : plausibleFeatures.length > 1
       ? "Several titles could be the feature. Review each title before choosing a mapping."
+      : runtimeMismatch ? "The feature-length title differs from the identified Movie runtime. Review it before mapping."
       : "Map the remaining titles or dismiss them after review.",
     layoutTitleIds: review,
   });

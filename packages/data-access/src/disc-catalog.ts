@@ -198,6 +198,7 @@ export interface DiscCatalogCompletionPreview {
     archiveId: OriginalDiscArchiveId;
     before: ArchivePlaybackSnapshot;
     after: readonly (Pick<ArchivePlaybackBinding, "state" | "playback" | "proof" | "reasons" | "readinessReasons"> &
+      Partial<Pick<ArchivePlaybackBinding, "mediaTitle" | "inspectedTitleNumber">> &
       { source: DiscCatalogSource; role: Extract<TitleDisposition, { action: "map" }>["role"] })[];
   }[];
   futureOutputs: readonly {

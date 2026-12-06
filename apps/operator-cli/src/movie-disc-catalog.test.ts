@@ -153,7 +153,8 @@ it("saves an extras-only draft during Archiving and completes after publication 
     expect(preview).toMatchObject({ exitCode: 0, result: {
       completedRevisionId: original.completed.id, archiveIds: [archive.originalDiscArchiveId], previewToken: expect.any(String),
       affectedBindings: [{ archiveId: archive.originalDiscArchiveId, after: [
-        { role: "bonus_feature", source }, { role: "trailer", source: overlap.source },
+        { role: "bonus_feature", source, mediaTitle: "Synthetic Interview", inspectedTitleNumber: 1 },
+        { role: "trailer", source: overlap.source, mediaTitle: "Synthetic Preview", inspectedTitleNumber: 1 },
       ] }],
       titles: [
         { action: "map", source, suggestedOutputName: "Synthetic Winter Crossing/extras/Synthetic Interview.mkv" },
@@ -291,6 +292,34 @@ it("proposes the runtime-matched feature and preserves the identified release ye
     expect(await fixture.run(["media-item", "show", completed.subjectId])).toMatchObject({
       exitCode: 0, result: { mediaItem: { title, year: 2004 } },
     });
+  } finally {
+    vi.useRealTimers();
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("requires manual review when the only feature-length title contradicts the identified runtime", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const title = "Synthetic Coastal Crossing";
+    const { inspection } = inspectSyntheticDvd(access, {
+      driveName: "synthetic-runtime-mismatch", volumeLabel: "SYNTHETIC_COASTAL_CROSSING",
+      titleDurationsSeconds: [7200, 2], titleChapters: [5, 1],
+    });
+    const id = inspection.discRecordId!;
+    vi.setSystemTime(Date.now() + 5_001);
+    expect(await runDiscIdentificationLookup(access, {
+      searchIdentification: async () => [{ id: 346, kind: "movie", title, year: 2004 }],
+      getIdentificationDetails: async () => ({ aliases: [], runtimeMinutes: 75, seasonNumbers: null }),
+    })).toBe(true);
+    expect(await fixture.run(["disc-catalog", "suggest", id])).toMatchObject({ exitCode: 0, result: {
+      kind: "movie", status: "needs_review", acceptance: null,
+      questions: [{ code: "FEATURE_RUNTIME_MISMATCH" }],
+      titles: [{ action: "review", evidence: ["FEATURE_LENGTH_TITLE"] }, { action: "dismiss" }],
+    } });
   } finally {
     vi.useRealTimers();
     access.close();

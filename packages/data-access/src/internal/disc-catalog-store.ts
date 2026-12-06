@@ -472,6 +472,8 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .where(sql`${activeRevision.id} is not null or ${exists(migrationIssue)}`)
       .orderBy(desc(updatedAt), asc(discRecords.id)).all();
   };
+  // A completed revision can carry mappings first staged in an earlier draft.
+  // Read the receipt from its ancestry, since later staging can replace live links.
   function revisionLineage(revisionId: string | SQLWrapper) {
     const ancestor = alias(discCatalogRevisions, "catalog_ancestor");
     return sql`with recursive lineage(id) as (
@@ -625,8 +627,11 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       ...(movieTitles ? { movieTitles } : {}),
       affectedBindings: priorBindings.map(({ archiveId, before }) => ({
         archiveId, before,
-        after: dependencies.readArchivePlayback(archiveId, reader).items.map(({ state, playback, proof, reasons, readinessReasons, mapping }) => ({
+        after: dependencies.readArchivePlayback(archiveId, reader).items.map(({
+          state, playback, proof, reasons, readinessReasons, mapping, mediaTitle, inspectedTitleNumber,
+        }) => ({
           state, playback, proof, reasons, readinessReasons, source: mapping.source, role: mapping.role,
+          ...(completed?.kind === "movie" && { mediaTitle, inspectedTitleNumber }),
         })),
       })),
       futureOutputs,

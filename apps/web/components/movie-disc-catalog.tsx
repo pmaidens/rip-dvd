@@ -30,15 +30,23 @@ function responseMessage(result: { error?: string | { message?: string } }) {
 type PreviewBinding = MoviePreview["affectedBindings"][number]["after"][number];
 
 function PlaybackBindingList({ items }: {
-  items: readonly Pick<PreviewBinding, "playback" | "reasons" | "role">[];
+  items: readonly Pick<PreviewBinding, "playback" | "reasons" | "readinessReasons" | "role" | "mediaTitle" | "inspectedTitleNumber">[];
 }) {
   if (!items.length) return <p>No mappings.</p>;
-  return <ul className={styles.evidenceItems}>{items.map(({ role, playback, reasons }, index) =>
-    <li key={index}>
-      {role.replaceAll("_", " ")} · {playback
-        ? `Title ${playback.titleNumber}${playback.chapterStart !== null ? `, chapters ${playback.chapterStart}–${playback.chapterEnd}` : ""} · Angle ${playback.effectiveAngle}`
-        : reasons.map(({ message }) => message).join(" ") || "Playback unresolved"}
-    </li>)}</ul>;
+  return <ul className={styles.evidenceItems}>{items.map(({
+    role, playback, reasons, readinessReasons, mediaTitle, inspectedTitleNumber,
+  }, index) => {
+    const messages = [...new Set([...reasons, ...readinessReasons].map(({ message }) => message))];
+    const source = playback
+      ? `Saved Title ${playback.titleNumber}${playback.chapterStart !== null ? `, chapters ${playback.chapterStart}–${playback.chapterEnd}` : ""} · Angle ${playback.effectiveAngle}`
+      : "Playback unresolved";
+    return <li key={index}>
+      {mediaTitle ?? role.replaceAll("_", " ")}
+      {inspectedTitleNumber != null && ` · Inspected Title ${inspectedTitleNumber}`}
+      {" · "}{source}
+      {messages.map((message) => <p key={message}>{message}</p>)}
+    </li>;
+  })}</ul>;
 }
 
 export function MovieDiscCatalog({ id, expected, editing, completedRevisionId, unresolvedCount, firstPageHref, children }: {
