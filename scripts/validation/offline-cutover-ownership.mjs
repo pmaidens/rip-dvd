@@ -14,7 +14,7 @@ const request = {
   originalsLibraryPath: "/media/originals",
 };
 
-if (mode === "inspect") {
+if (mode === "report") {
   console.log(JSON.stringify(ownership.inspect(request)));
 } else {
   assert.equal(mode, "hold");

@@ -22,7 +22,8 @@ function docker(args, { input, expectedStatus = 0 } = {}) {
     encoding: "utf8", input, timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
   });
   if (error || status !== expectedStatus) {
-    throw new Error(`docker ${args[0]} exited with ${signal ?? status} (expected ${expectedStatus})\n${stderr}\n${stdout}`, { cause: error });
+    const reason = error?.message ?? `exited with ${signal ?? status} (expected ${expectedStatus})`;
+    throw new Error(`docker ${args[0]} ${reason}\n${stderr}\n${stdout}`, { cause: error });
   }
   return { stdout, stderr };
 }
@@ -139,7 +140,12 @@ async function start(images, stack, libraries, services = roles) {
     } else {
       await waitForReady(id, () => {
         const { stdout: logs, stderr } = docker(["logs", id]);
-        return (logs + stderr).includes(readinessLog[role]);
+        if (!(logs + stderr).includes(readinessLog[role])) return false;
+        // The worker logs before opening SQLite. Check the actual process's
+        // descriptors before treating the ready message as startup evidence.
+        const { stdout: descriptors } = docker(["exec", id, "sh", "-c",
+          'for fd in /proc/1/fd/*; do readlink "$fd" || :; done']);
+        return descriptors.split("\n").includes(database);
       });
     }
   }
@@ -155,7 +161,7 @@ function assertSettled(stack) {
 
 function inspectOwnership(stack, archiveId) {
   return JSON.parse(docker(["exec", stack.running["archive-worker"], "node", "--input-type=module", "-e",
-    ownershipProbe, "inspect", archiveId]).stdout);
+    ownershipProbe, "--", "report", archiveId]).stdout);
 }
 
 function assertInactiveOwnership(stack, archiveId) {
@@ -168,7 +174,7 @@ function assertInactiveOwnership(stack, archiveId) {
 async function settleImageWriter(images, stack, libraries, archiveId) {
   const { stdout } = docker(["run", "--detach",
     ...containerArgs("archive-worker", stack.data, libraries, { writeLibraries: true }),
-    "--entrypoint", "node", images["archive-worker"], "--input-type=module", "-e", ownershipProbe, "hold", archiveId]);
+    "--entrypoint", "node", images["archive-worker"], "--input-type=module", "-e", ownershipProbe, "--", "hold", archiveId]);
   const holder = stdout.trim();
   await waitForReady(holder, () => docker(["logs", holder]).stdout.includes("Synthetic source and file helper ready"));
   assert.equal(inspectOwnership(stack, archiveId).workerClaim.state, "active");
@@ -186,17 +192,21 @@ function assertOffline(...volumeNames) {
   }
 }
 
-function stop(images, stack, libraries) {
+async function stop(images, stack, libraries) {
   assertSettled(stack);
-  const claims = readSql(images, stack.data, libraries, database, `
+  const readClaims = () => readSql(images, stack.data, libraries, database, `
     SELECT id FROM archive_recoveries WHERE status IN ('running', 'stopping')
     UNION ALL SELECT archive_recovery_id FROM archive_recovery_work
     UNION ALL SELECT id FROM dvd_disc_verifications WHERE status IN ('queued', 'running')
     UNION ALL SELECT id FROM encode_jobs
       WHERE partial_cleanup_claim_token IS NOT NULL OR publication_pending OR publication_completion_pending
+    UNION ALL SELECT id FROM disc_identification_lookups WHERE is_current = 1 AND state IN ('pending', 'searching')
+    UNION ALL SELECT id FROM notification_deliveries WHERE status IN ('queued', 'retrying') OR claim_token IS NOT NULL
   `);
-  assert.deepEqual(claims, [], "Recovery claims, verification helpers or Encode output writers have not settled.");
+  await waitForReady(stack.running["notification-worker"], () => readClaims().length === 0);
+  assertSettled(stack);
   const ids = Object.values(stack.running);
+  for (const id of ids) assert.equal(inspect(id).State.Running, true, "A runtime exited before the planned shutdown.");
   docker(["stop", "--timeout", "10", ...ids]);
   for (const [role, id] of Object.entries(stack.running)) {
     const { State: state } = inspect(id);
@@ -357,7 +367,7 @@ async function repairForward(candidate, stack, libraries, fixtureIds, index, bas
     assert.equal(response.state, "completed");
   }
   // Stop and preserve the current state before inspecting the ambiguous write.
-  stop(candidate, stack, libraries);
+  await stop(candidate, stack, libraries);
   const preserved = backup(candidate, stack.data, libraries, key);
   assert.equal(libraryDigests(candidate, stack.data, libraries), baseline.digests);
   const [receipt, ...duplicates] = receipts(candidate, stack.data, libraries, key, immutableBackup(preserved.file), {
@@ -408,7 +418,7 @@ async function rehearse(prior, candidate) {
   assert.equal(settings.automaticallyArchiveInsertedDvds, true);
   const legacyJob = ["inspect", "encode-jobs", ids.publishedJobId];
   const job = cli(prior, legacy.data, libraries, legacyJob).item;
-  stop(prior, legacy, libraries);
+  await stop(prior, legacy, libraries);
   const snapshot = backup(prior, legacy.data, libraries, "legacy-backup");
   const baseline = { rows: legacyRows(prior, legacy.data, libraries), digests: libraryDigests(prior, legacy.data, libraries) };
   console.log("Settled legacy work, stopped every runtime and verified the mode-0600 backup.");
@@ -425,7 +435,7 @@ async function rehearse(prior, candidate) {
   assert.deepEqual(cli(prior, legacy.data, libraries, ["archiving-settings", "get"]), settings);
   assert.deepEqual(cli(prior, legacy.data, libraries, legacyJob).item, job);
   assert.equal(libraryDigests(prior, legacy.data, libraries), baseline.digests);
-  stop(prior, legacy, libraries);
+  await stop(prior, legacy, libraries);
   console.log("Candidate migration passed. Injected offline verification failed. No-go restored the matched prior release.");
 
   const priorCopy = volume("prior-copy");
@@ -458,7 +468,7 @@ async function rehearse(prior, candidate) {
   await repairForward(candidate, live, libraries, ids, 1, baseline);
   assert.deepEqual(cli(candidate, live.data, libraries, ["archive-review", "history", ids.archiveId,
     "--collection", "encode-jobs", "--history-id", ids.publishedJobId]), jobHistory);
-  stop(candidate, live, libraries);
+  await stop(candidate, live, libraries);
   assert.equal(libraryDigests(candidate, live.data, libraries), baseline.digests);
 }
 
