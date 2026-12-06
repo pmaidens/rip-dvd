@@ -56,11 +56,12 @@ async function resolveAtWidth(
     const discovery = await discover(slot, width, {
       isWithdrawn: cache.isWithdrawn,
       cachedAsset: cached?.state === "available" && prior?.result !== "retained" ? prior?.version?.providerAssetId : undefined,
-      findPriorVersion: (matches) => {
+      findPriorVersion: async (matches) => {
         const retained = prior?.result === "retained" && cached?.state === "available" ? prior.version : null;
-        if (retained && matches(retained)) return Promise.resolve(retained);
-        return findUsableDefault(cache, slot, width, async (version) =>
-          matches(version) && await cache.hasFile(version.versionId), "other");
+        if (retained && matches(retained)) return retained;
+        const isUsable = async (version: ArtworkVersion) => matches(version) && await cache.hasFile(version.versionId);
+        return await findUsableDefault(cache, slot, width, isUsable) ??
+          await findUsableDefault(cache, slot, width, isUsable, "other");
       },
       cachedOnly: refreshFailure !== undefined,
     });
@@ -77,9 +78,11 @@ async function resolveAtWidth(
       cache.recordDefaultDiscovery(slot, { ...discovery.range, checkedAt, result: "available", versionId: published.versionId });
     } else if (!refreshFailure && (discovery.state === "no_asset" || discovery.state === "no_matching_language" ||
         discovery.state === "withdrawn" || discovery.state === "unsuitable")) {
-      const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
+      // A retained rendition was checked against this width's cached choices.
+      const range = discovery.retainedVersion ? { minimumWidth: width, maximumWidth: width }
+        : prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
       cache.recordDefaultDiscovery(slot, {
-        minimumWidth, maximumWidth, checkedAt, result: discovery.retainedVersion ? "retained" : discovery.state,
+        ...range, checkedAt, result: discovery.retainedVersion ? "retained" : discovery.state,
         versionId: discovery.retainedVersion?.versionId ?? null,
       });
     } else {

@@ -55,7 +55,7 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
       posters, logos: [image("/english-logo.png", "en"), image("/french-logo.png", "fr")],
     } });
     if (url.pathname === "/3/configuration") return Response.json({ images: {
-      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"], logo_sizes: ["w500", "original"],
+      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w185", "w780", "original"], logo_sizes: ["w500", "original"],
     } });
     if (url.hostname === "image.tmdb.org") {
       const bytes = url.pathname.endsWith("-logo.png") ? transparentLogo : poster;
@@ -86,6 +86,14 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
       poster: { provenance: { language: "en" } }, logo: { provenance: { language: "en" } },
     } });
     const { rendered: { posterVersionId: versionId } } = english.result as { rendered: { posterVersionId: string } };
+    expect(await fixture.run(["artwork", "show", automatic!, "--width", "175"])).toMatchObject({
+      exitCode: 0, result: { poster: { provenance: { rendition: "w185" } } },
+    });
+    posters = [image("/unrelated-spanish.png", "es")];
+    expect(await fixture.run(["artwork", "show", automatic!, "--width", "1000"])).toMatchObject({
+      exitCode: 0, result: { poster: { media: { versionId } } },
+    });
+    posters = allPosters;
     const review = { expectedSubjectRevision: 1, expectedArtworkRevision: 0 };
     expect(await fixture.run(["artwork", "select", pinned!, "--key", "synthetic-language-pin", "--json",
       JSON.stringify({ ...review, versionId })])).toMatchObject({ exitCode: 0, result: { choice: { kind: "poster", versionId } } });
@@ -120,6 +128,9 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     providerAvailable = true;
     posters = allPosters.filter(({ iso_639_1 }) => iso_639_1 === "fr");
     await changeLanguage(1, "ko");
+    expect(await fixture.run(["artwork", "show", automatic!, "--width", "175"])).toMatchObject({
+      exitCode: 0, result: { poster: { provenance: { language: "en", rendition: "w185" } } },
+    });
     expect(await show()).toMatchObject({ result: { poster: { media: { versionId } } } });
     posters = [image("/english.png", "es"), ...posters];
     await changeLanguage(2, "pt");
