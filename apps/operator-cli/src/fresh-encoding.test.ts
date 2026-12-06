@@ -126,7 +126,7 @@ it("discovers every reviewed binding even when bindings share an original select
     } });
     expect(await cli.run([...queue, "--selection-offset", "1"])).toMatchObject({ exitCode: 0, result: {
       counts: { notEncoded: 2, reEncode: 0 }, page: { total: 2, offset: 1 },
-      selections: [{ ...pairs.toSorted((a, b) => a.bindingId.localeCompare(b.bindingId))[1], id: selection.id }],
+      selections: [{ ...[...pairs].sort((a, b) => a.bindingId.localeCompare(b.bindingId))[1], id: selection.id }],
     } });
     const outputPath = join(cli.mediaLibraryPath, "synthetic-reviewed-overlap.mkv");
     const scheduled = await cli.run(["encode-enqueue", "--key", "synthetic-overlap-enqueue",
