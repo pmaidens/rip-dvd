@@ -14,7 +14,7 @@ import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } f
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
 import { createLegacyCatalogHistory } from "./legacy-catalog-history.js";
 import { createDiscCatalogAccess } from "./disc-catalog-store.js";
-import { createReleaseAccess } from "./release-store.js";
+import { createReleaseAccess, listDiscReleaseMemberships, requireReleaseMembership } from "./release-store.js";
 import { createDiscIdentificationLookupAccess, findDiscIdentificationCatalogSeason, queueDiscIdentification, readDiscIdentificationLookup, settleLookupForOperator } from "./disc-identification-lookup-store.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
@@ -6448,6 +6448,7 @@ export function createDataAccessInternal(
     const record = reader.select({
       discRecordId: discRecords.id,
       identity: discRecords.identificationIdentity,
+      releaseId: discRecords.identificationReleaseId,
       subjectRevision: discRecords.identificationSubjectRevision,
       decisionRevision: discRecords.identificationDecisionRevision,
       decidedAt: discRecords.identificationDecidedAt,
@@ -12955,6 +12956,7 @@ export function createDataAccessInternal(
     discIdentificationLookup: createDiscIdentificationLookupAccess(database, now),
     discIdentification: {
       find: findDiscIdentification,
+      listReleaseMemberships: (id) => listDiscReleaseMemberships(database, id),
       findLookup: (id) => readDiscIdentificationLookup(database, id),
       findCatalogSeason: (id, seasonNumber) => findDiscIdentificationCatalogSeason(database, id, seasonNumber),
       signCandidate: signDiscIdentificationCandidate,
@@ -12990,9 +12992,9 @@ export function createDataAccessInternal(
           .orderBy(desc(sql`${archiveJobs.status} = 'running'`), desc(archiveJobs.createdAt), desc(archiveJobs.id))
           .limit(1).get() ?? null;
       },
-      save({ discRecordId, mutationKey, expectedDecisionRevision, identity, candidateReview }) {
+      save({ discRecordId, mutationKey, expectedDecisionRevision, identity, candidateReview, releaseId }) {
         const operation = "disc_identification.save";
-        const semanticInput = JSON.stringify({ discRecordId, expectedDecisionRevision, identity, candidateReview });
+        const semanticInput = JSON.stringify({ discRecordId, expectedDecisionRevision, identity, candidateReview, releaseId });
         return database.transaction((transaction) => {
           const previous = readMutationInvocation<DiscIdentificationDecision>(
             transaction, mutationKey, operation, semanticInput, (stored) => JSON.parse(stored) as DiscIdentificationDecision,
@@ -13003,6 +13005,18 @@ export function createDataAccessInternal(
           if (!current) throw new RecordNotFoundError("Disc Record", discRecordId);
           if (current.decisionRevision !== expectedDecisionRevision) {
             throw new DiscIdentificationRevisionChangedError();
+          }
+
+          if (releaseId) requireReleaseMembership(transaction, releaseId, discRecordId);
+          const selectedRelease = releaseId !== undefined ? releaseId : identity === null ? null : current.releaseId ?? null;
+          const decisionRevision = current.decisionRevision + 1;
+          const decidedAt = now();
+          if (identity === undefined) {
+            transaction.update(discRecords).set({
+              identificationReleaseId: selectedRelease, identificationDecisionRevision: decisionRevision,
+            }).where(eq(discRecords.id, discRecordId)).run();
+            return recordMutationInvocation(transaction, mutationKey, operation, semanticInput,
+              { ...current, releaseId: selectedRelease, decisionRevision }, decidedAt);
           }
 
           const subject = identity?.subject;
@@ -13028,8 +13042,6 @@ export function createDataAccessInternal(
             current.identity?.title !== identity?.title || current.identity?.seasonNumber !== identity?.seasonNumber ||
             current.identity?.subject?.source !== subject?.source || current.identity?.subject?.id !== subject?.id;
           const subjectRevision = current.subjectRevision + Number(subjectChanged);
-          const decisionRevision = current.decisionRevision + 1;
-          const decidedAt = now();
           if (subjectChanged && transaction.select({ id: discCatalogs.completedRevisionId }).from(discCatalogs)
             .where(eq(discCatalogs.discRecordId, discRecordId)).get()?.id) {
             for (const archive of readDiscCatalogArchiveLinks(transaction, [discRecordId])) {
@@ -13038,6 +13050,7 @@ export function createDataAccessInternal(
           }
           transaction.update(discRecords).set({
             identificationIdentity: identity,
+            identificationReleaseId: selectedRelease,
             identificationAutomaticEvidence: null,
             identificationSubjectRevision: subjectRevision,
             identificationDecisionRevision: decisionRevision,
@@ -13054,7 +13067,7 @@ export function createDataAccessInternal(
           }
           settleLookupForOperator(transaction, discRecordId);
           return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, {
-            discRecordId, identity, subjectRevision, decisionRevision,
+            discRecordId, identity, releaseId: selectedRelease, subjectRevision, decisionRevision,
             provenance: { kind: "operator" as const, decidedAt: decidedAt.toISOString() },
           }, decidedAt);
         }, { behavior: "immediate" });
@@ -16522,6 +16535,7 @@ export function createDataAccessInternal(
         archiveReviewCompletion,
         discIdentification: {
           find: findDiscIdentification,
+          listReleaseMemberships: access.discIdentification.listReleaseMemberships,
           findLookup: access.discIdentification.findLookup,
           findCatalogSeason: access.discIdentification.findCatalogSeason,
           findObservation: access.discIdentification.findObservation,

@@ -2,7 +2,8 @@ import { expect, it } from "vitest";
 
 import { inspectSyntheticDvd } from "../../../../operator-cli/src/disc-record.test-support.js";
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support.js";
-import { getReleaseRoute, postReleaseRoute } from "../../../lib/server/release-route";
+import { deleteReleaseMembershipRoute, getReleaseRoute, postReleaseRoute } from "../../../lib/server/release-route";
+import { createDiscIdentificationRoute } from "../disc-identification/[id]/route";
 
 it("shares Release reads, guarded writes and replay between HTTP and the public CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
@@ -70,6 +71,63 @@ it("shares Release reads, guarded writes and replay between HTTP and the public 
     const shown = await get(detail, id);
     expect(shown.status).toBe(200);
     expect(await shown.json()).toEqual((await cli("show", id, "--disc-record-id", secondId)).result);
+
+    const edited = { discRecordId: firstId, expectedMembershipRevision: 1, discNumber: "3", role: "Feature" };
+    const editKey = "synthetic-edit-membership";
+    const editResponse = await post(members, { ...edited, mutationKey: editKey }, id);
+    expect(editResponse.status).toBe(200);
+    const editReceipt = await editResponse.json();
+    expect(editReceipt.membership).toMatchObject({ discNumber: "3", role: "Feature" });
+    expect(await cliWrite("put-membership", id, editKey, edited)).toMatchObject({ result: editReceipt, exitCode: 0 });
+
+    const identificationUrl = origin + "/api/disc-identification/" + firstId;
+    const identificationRequest = (method: "GET" | "POST", body?: object) => createDiscIdentificationRoute(
+      new Request(identificationUrl, {
+        method, headers: { "Content-Type": "application/json", Origin: origin, Host: "operator.example" },
+        body: body && JSON.stringify(body),
+      }), firstId, dependencies.getAccess, dependencies.getTrustedOrigin, () => null,
+    );
+    const identifyCli = (...args: string[]) => fixture.run(["disc-identification", args[0]!, firstId, ...args.slice(1)]);
+    const identifyBody = { expectedDecisionRevision: 0, releaseId: id };
+    const identifyKey = "synthetic-select-release";
+    const selected = await identificationRequest("POST", { action: "save", mutationKey: identifyKey, ...identifyBody });
+    expect(selected.status).toBe(200);
+    const selectionReceipt = await selected.json();
+    expect(selectionReceipt).toMatchObject({ releaseId: id, subjectRevision: 0 });
+    expect(await identifyCli("save", "--key", identifyKey, "--json", JSON.stringify(identifyBody))).toMatchObject({
+      exitCode: 0, result: selectionReceipt,
+    });
+    const identified = await (await identificationRequest("GET")).json();
+    expect(identified).toMatchObject({ releaseId: id, releaseMemberships: [{ releaseId: id, discNumber: "3", role: "Feature" }] });
+    expect(identified).toEqual((await identifyCli("show")).result);
+
+    const removal = { discRecordId: firstId, expectedMembershipRevision: editReceipt.membership.revision, expectedLastMember: false };
+    const remove = (input: object, mutationKey: string, requestOrigin = origin) => deleteReleaseMembershipRoute(new Request(origin + members, {
+      method: "DELETE", headers: { "Content-Type": "application/json", Origin: requestOrigin, Host: "operator.example" },
+      body: JSON.stringify({ ...input, mutationKey }),
+    }), id, dependencies);
+    const removalKey = "synthetic-remove-membership";
+    expect((await remove(removal, removalKey, "http://elsewhere.example")).status).toBe(403);
+    const wrongLast = { ...removal, expectedLastMember: true, emptyRelease: "delete" };
+    const blocked = await remove(wrongLast, removalKey);
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toEqual((await cliWrite("remove-membership", id, removalKey, wrongLast)).result);
+    const cliRemoval = await cliWrite("remove-membership", id, removalKey, removal);
+    expect(cliRemoval.exitCode).toBe(0);
+    const removed = await remove(removal, removalKey);
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toEqual(cliRemoval.result);
+
+    const cleared = await (await identificationRequest("GET")).json();
+    expect(cleared).toMatchObject({ releaseId: null, releaseMemberships: [] });
+    expect(cleared).toEqual((await identifyCli("show")).result);
+    const unavailable = { ...identifyBody, expectedDecisionRevision: cleared.decisionRevision };
+    const rejectedSelection = await identificationRequest("POST", { action: "save", mutationKey: "synthetic-unlinked-selection", ...unavailable });
+    expect(rejectedSelection.status).toBe(409);
+    expect(await rejectedSelection.json()).toEqual((await identifyCli(
+      "save", "--key", "synthetic-unlinked-selection", "--json", JSON.stringify(unavailable),
+    )).result);
+
     const missing = await get("/api/releases/synthetic-missing", "synthetic-missing");
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual((await cli("show", "synthetic-missing")).result);

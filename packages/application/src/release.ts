@@ -46,7 +46,7 @@ function writeFields(input: unknown, names: string[]) {
     throw new InvalidReleaseInputError("Provide a Release write as a JSON object.");
   }
   const fields = input as Record<string, unknown>;
-  if (Object.keys(fields).some((key) => !["mutationKey", "discNumber", "role", ...names].includes(key))) {
+  if (Object.keys(fields).some((key) => !["mutationKey", ...names].includes(key))) {
     throw new InvalidReleaseInputError("The Release write has an unexpected field.");
   }
   return fields;
@@ -58,6 +58,13 @@ function membershipFields(fields: Record<string, unknown>) {
     discNumber: text(fields.discNumber, "Printed disc number", 40),
     role: text(fields.role, "Disc role", 80),
   };
+}
+
+function membershipRevision(value: unknown) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new InvalidReleaseInputError("Provide the reviewed membership revision.");
+  }
+  return value;
 }
 
 export function createReleaseOperations(access: DataAccess) {
@@ -76,7 +83,7 @@ export function createReleaseOperations(access: DataAccess) {
       return access.releases.show(requiredId(id, "Release") as ReleaseId, parametersFor(parameters, []));
     },
     createRelease(input: unknown) {
-      const fields = writeFields(input, ["discRecordId", "label", "details", "expectedDuplicateToken"]);
+      const fields = writeFields(input, ["discRecordId", "label", "details", "expectedDuplicateToken", "discNumber", "role"]);
       const membership = membershipFields(fields);
       const label = text(fields.label, "Package label", 200);
       const token = fields.expectedDuplicateToken;
@@ -89,15 +96,29 @@ export function createReleaseOperations(access: DataAccess) {
       });
     },
     putReleaseMembership(id: string | undefined, input: unknown) {
-      const fields = writeFields(input, ["discRecordId", "expectedMembershipRevision"]);
+      const fields = writeFields(input, ["discRecordId", "expectedMembershipRevision", "discNumber", "role"]);
       const membership = membershipFields(fields);
-      if (fields.expectedMembershipRevision !== null) {
-        throw new InvalidReleaseInputError("Review a missing membership and provide a null expected membership revision.");
-      }
       return access.releases.putMembership(requiredId(id, "Release") as ReleaseId, {
         ...membership, discRecordId: requiredId(fields.discRecordId, "Disc Record") as DiscRecordId,
-        expectedMembershipRevision: null,
+        expectedMembershipRevision: fields.expectedMembershipRevision === null ? null : membershipRevision(fields.expectedMembershipRevision),
       });
+    },
+    removeReleaseMembership(id: string | undefined, input: unknown) {
+      const fields = writeFields(input, ["discRecordId", "expectedMembershipRevision", "expectedLastMember", "emptyRelease"]);
+      const releaseId = requiredId(id, "Release") as ReleaseId;
+      const removal = {
+        mutationKey: parseMutationKey(fields.mutationKey),
+        discRecordId: requiredId(fields.discRecordId, "Disc Record") as DiscRecordId,
+        expectedMembershipRevision: membershipRevision(fields.expectedMembershipRevision),
+      };
+      const { expectedLastMember, emptyRelease } = fields;
+      if (expectedLastMember === false && emptyRelease === undefined) {
+        return access.releases.removeMembership(releaseId, { ...removal, expectedLastMember });
+      }
+      if (expectedLastMember === true && (emptyRelease === "keep" || emptyRelease === "delete")) {
+        return access.releases.removeMembership(releaseId, { ...removal, expectedLastMember, emptyRelease });
+      }
+      throw new InvalidReleaseInputError("Confirm whether this is the last member and choose keep or delete when it is.");
     },
   };
 }

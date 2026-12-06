@@ -60,6 +60,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
   const [queryDraft, setQueryDraft] = useState<string | null>(null);
   const [candidate, setCandidate] = useState<DiscIdentificationCandidate | null>(null);
   const [candidateSeason, setCandidateSeason] = useState("");
+  const [releaseDraft, setReleaseDraft] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
   const [observation, setObservation] = useState<DiscIdentificationReview | null>(null);
   const [lastKnown, setLastKnown] = useState(false);
@@ -72,14 +73,21 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
   const fields = draft ?? initial;
   const suggestedQuery = review?.suggestedQuery ?? "";
   const query = queryDraft ?? suggestedQuery;
-  const dirty = candidate !== null || query !== suggestedQuery ||
+  const releaseMemberships = observation?.releaseMemberships ?? [];
+  const selectedReleaseId = releaseDraft ?? observation?.releaseId ?? "";
+  const selectedMembership = releaseMemberships.find((membership) => membership.releaseId === selectedReleaseId);
+  const unavailableSelection = Boolean(selectedReleaseId && !selectedMembership);
+  const dirty = candidate !== null || query !== suggestedQuery || releaseDraft !== null ||
     fields.kind !== initial.kind || fields.title !== initial.title || fields.season !== initial.season;
   const saving = saveState === "saving";
   const canSave = review !== null && !saving && saveState !== "conflict";
-  const canSaveIdentity = canSave && (manual ? Boolean(fields.title.trim()) : candidate !== null);
+  const hasIdentityDraft = manual ? Boolean(fields.title.trim() && (draft || releaseDraft === null)) : candidate !== null;
+  const canSaveDecision = canSave && (hasIdentityDraft || releaseDraft !== null) &&
+    (!unavailableSelection || saveState === "retry");
   const cataloging = observation?.cataloging;
   const showSaveAndOpen = offerCataloging && Boolean(cataloging?.layoutRevision);
   const savedIdentity = observation?.identity;
+  const canSaveAndOpen = canSaveDecision && Boolean(hasIdentityDraft || savedIdentity);
   const editedKind = manual ? fields.kind : candidate?.subject.kind;
   const editedTitle = manual ? fields.title.trim() : candidate?.title;
   const editedSeason = editedKind === "tv_show" ? (manual ? fields.season : candidateSeason) : "";
@@ -187,7 +195,8 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
   }
 
   async function save(action: "save" | "mark-unidentified", openCataloging = false) {
-    if (!review || !(action === "save" ? canSaveIdentity : canSave) || inFlight.current || finishing.current) return;
+    if (!review || !(action === "save" ? (openCataloging ? canSaveAndOpen : canSaveDecision) : canSave) ||
+        inFlight.current || finishing.current) return;
     const title = fields.title.trim();
     const seasonNumber = editedSeason === "" ? null : Number(editedSeason);
     if (action === "save" && seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)) {
@@ -197,8 +206,9 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
     const input = {
       action,
       expectedDecisionRevision: review.decisionRevision,
-      ...(action === "save" ? manual ? { kind: fields.kind, title, seasonNumber }
+      ...(action === "save" && hasIdentityDraft ? manual ? { kind: fields.kind, title, seasonNumber }
         : { candidate: candidate?.selection, seasonNumber } : {}),
+      ...(action === "save" && releaseDraft !== null ? { releaseId: releaseDraft || null } : {}),
     };
     const serialized = JSON.stringify(input);
     const key = pending.current?.input === serialized ? pending.current.key : createMutationKey();
@@ -222,7 +232,7 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
         return;
       }
       const saved: DiscIdentificationDecision = await response.json();
-      if (saved.discRecordId !== target.discRecordId || (action === "save" && !saved.identity)) throw new Error("Save unavailable");
+      if (saved.discRecordId !== target.discRecordId || (openCataloging && !saved.identity)) throw new Error("Save unavailable");
       finish(saved, openCataloging);
     } catch {
       setSaveState("retry");
@@ -311,6 +321,23 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
           <input type="number" min="0" step="1" disabled={saving} value={candidateSeason}
             onChange={(event) => setCandidateSeason(event.target.value)} />
         </label>}
+        {(releaseMemberships.length > 0 || unavailableSelection) && <div className={styles.fields}>
+          <label><span className={styles.fieldLabel}>Release context <small>(optional)</small></span>
+            <select value={selectedReleaseId} disabled={saving} onChange={(event) => {
+              const releaseId = event.target.value;
+              setReleaseDraft(releaseId === (observation?.releaseId ?? "") ? null : releaseId);
+            }}>
+              <option value="">No Release context</option>
+              {unavailableSelection && <option value={selectedReleaseId} disabled>Membership unavailable</option>}
+              {releaseMemberships.map(({ releaseId, label, details }) => <option key={releaseId} value={releaseId}>
+                {label}{details && ` · ${details}`}
+              </option>)}
+            </select>
+          </label>
+          {selectedMembership && <p>
+            Printed disc number {selectedMembership.discNumber ?? "unrecorded"} · Role {selectedMembership.role ?? "unrecorded"}
+          </p>}
+        </div>}
         {saveError && <p role="alert" className={styles.error}>{saveError}</p>}
         {changesMappingContext && <p role="status">
           Changing the identified work or Season requires reviewing prior title mappings.
@@ -319,9 +346,9 @@ export function DiscIdentificationDialog({ target, driveMessage, offerCataloging
         <div className={styles.actions}>
           <button ref={unidentifiedButton} type="button" aria-disabled={!canSave}
             onClick={() => void save("mark-unidentified")}>Mark unidentified</button>
-          <button ref={saveButton} type="submit" className={styles.save} aria-disabled={!canSaveIdentity}>Save</button>
+          <button ref={saveButton} type="submit" className={styles.save} aria-disabled={!canSaveDecision}>Save</button>
           {showSaveAndOpen && <button ref={saveAndOpenButton} type="submit" className={styles.save}
-            aria-disabled={!canSaveIdentity}>Save and open Cataloging</button>}
+            aria-disabled={!canSaveAndOpen}>Save and open Cataloging</button>}
         </div>
         </form>
         <TmdbCredits id="disc-identification-credits" className={styles.credits} />

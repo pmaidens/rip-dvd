@@ -121,3 +121,107 @@ it("finds, creates and explicitly links Releases on durable Disc Records", async
     fixture.dispose();
   }
 });
+
+it("guards membership edits and last-member removal across independent CLI invocations", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  const [disc, other] = ["Feature", "Bonus"].map((volumeLabel) => inspectSyntheticDvd(access, { volumeLabel, driveName: volumeLabel }));
+  for (const { drive } of [disc!, other!]) access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+  access.close();
+
+  const discRecordId = disc!.inspection.discRecordId!;
+  const otherId = other!.inspection.discRecordId!;
+  const run = (...args: string[]) => fixture.run(args);
+  const release = (...args: string[]) => run("release", ...args);
+  const write = (verb: string, id: string, key: string, body: object) =>
+    release(verb, id, "--key", key, "--json", JSON.stringify(body));
+  const create = async (label: string) => {
+    const review = await release("search", "--query", label, "--exact", "true");
+    const { duplicateReview } = review.result as { duplicateReview: string };
+    const saved = await write("create", discRecordId, label.replaceAll(" ", "-"), {
+      label, expectedDuplicateToken: duplicateReview, discNumber: "1",
+    });
+    expect(saved).toMatchObject({ exitCode: 0 });
+    return (saved.result as { release: { id: string } }).release.id;
+  };
+
+  try {
+    const id = await create("Synthetic Tern Edition");
+    const edit = { discRecordId, expectedMembershipRevision: 1, discNumber: "2", role: "Feature" };
+    const edited = await write("put-membership", id, "correct-number", edit);
+    expect(edited).toMatchObject({ exitCode: 0, result: { membership: { discNumber: "2", role: "Feature", revision: 2 } } });
+    expect(await write("put-membership", id, "stale-number", edit)).toMatchObject({
+      exitCode: 2, result: { error: { code: "RELEASE_MEMBERSHIP_CHANGED", current: { revision: 2 } } },
+    });
+
+    const identification = (verb: string, ...args: string[]) => run("disc-identification", verb, discRecordId, ...args);
+    const decision = { expectedDecisionRevision: 0, title: "The Tern Signal", kind: "movie", releaseId: id };
+    const saveIdentity = () => identification("save", "--key", "identify-tern", "--json", JSON.stringify(decision));
+    const identified = await saveIdentity();
+    expect(identified).toMatchObject({ exitCode: 0, result: { releaseId: id } });
+    expect(await run("artwork", "use-generic", discRecordId, "--key", "generic-tern-artwork", "--json",
+      JSON.stringify({ expectedSubjectRevision: 1, expectedArtworkRevision: 0 }))).toMatchObject({
+      exitCode: 0, result: { artworkRevision: 1, choice: { kind: "generic" } },
+    });
+    const secondId = await create("Synthetic Collector Package");
+    expect(await identification("show")).toMatchObject({ exitCode: 0, result: {
+      releaseId: id, releaseMemberships: expect.arrayContaining([
+        expect.objectContaining({ releaseId: id, discNumber: "2", role: "Feature" }),
+        expect.objectContaining({ releaseId: secondId, discNumber: "1" }),
+      ]),
+    } });
+
+    const deletion = { discRecordId, expectedMembershipRevision: 2, expectedLastMember: true, emptyRelease: "delete" };
+    const added = await write("put-membership", id, "link-bonus", {
+      discRecordId: otherId, expectedMembershipRevision: null, discNumber: "2",
+    });
+    expect(added).toMatchObject({ exitCode: 0, result: { membership: { discNumber: "2" } } });
+    expect(await write("remove-membership", id, "outdated-delete", deletion)).toMatchObject({
+      exitCode: 2, result: { error: { code: "RELEASE_MEMBERSHIP_CHANGED", isLastMember: false } },
+    });
+    expect(await release("show", id)).toMatchObject({ exitCode: 0, result: { release: { membershipCount: 2 } } });
+
+    const removal = { discRecordId, expectedMembershipRevision: 2, expectedLastMember: false };
+    const removed = await write("remove-membership", id, "unlink-tern", removal);
+    expect(removed).toMatchObject({ exitCode: 0, result: { release: { id, membershipCount: 1 }, membership: null } });
+    expect(await identification("show")).toMatchObject({ exitCode: 0, result: {
+      releaseId: null, subjectRevision: 1, identity: { title: "The Tern Signal" },
+      releaseMemberships: [expect.objectContaining({ releaseId: secondId, discNumber: "1" })],
+    } });
+    expect(await run("artwork", "show", discRecordId)).toMatchObject({
+      exitCode: 0, result: { subjectRevision: 1, artworkRevision: 1, choice: { kind: "generic" } },
+    });
+    expect(await saveIdentity()).toEqual(identified);
+    const { revision } = (added.result as { membership: { revision: number } }).membership;
+    const last = { discRecordId: otherId, expectedMembershipRevision: revision, expectedLastMember: true };
+    expect(await write("remove-membership", id, "missing-choice", last)).toMatchObject({
+      exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } },
+    });
+    const kept = await write("remove-membership", id, "keep-tern-package", { ...last, emptyRelease: "keep" });
+    expect(kept).toMatchObject({ exitCode: 0, result: { release: { id, membershipCount: 0 } } });
+    expect(await release("search", "--query", "Synthetic Tern Edition")).toMatchObject({
+      exitCode: 0, result: { items: [expect.objectContaining({ id, membershipCount: 0 })] },
+    });
+
+    const relinked = await write("put-membership", id, "link-tern-again", { discRecordId, expectedMembershipRevision: null });
+    expect(relinked).toMatchObject({ exitCode: 0 });
+    expect(await write("remove-membership", id, "aba-delete", deletion)).toMatchObject({
+      exitCode: 2, result: { error: { code: "RELEASE_MEMBERSHIP_CHANGED", isLastMember: true } },
+    });
+    const reviewedDeletion = {
+      ...deletion, expectedMembershipRevision: (relinked.result as { membership: { revision: number } }).membership.revision,
+    };
+    const deleted = await write("remove-membership", id, "delete-tern-package", reviewedDeletion);
+    expect(deleted).toMatchObject({ exitCode: 0, result: { release: null, membership: null } });
+    expect(await release("search", "--query", "Synthetic Tern Edition")).toMatchObject({
+      exitCode: 0, result: { items: [] },
+    });
+    expect(await write("remove-membership", id, "delete-tern-package", reviewedDeletion)).toEqual(deleted);
+    expect(await write("remove-membership", id, "delete-tern-package", { ...reviewedDeletion, emptyRelease: "keep" }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } } });
+    expect(await write("remove-membership", id, "unlink-tern", removal)).toEqual(removed);
+    expect(await write("put-membership", id, "correct-number", edit)).toEqual(edited);
+  } finally {
+    fixture.dispose();
+  }
+});

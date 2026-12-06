@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReleaseDetails, ReleaseSave, ReleaseSearch, ReleaseSummary } from "@rip-dvd/data-access";
+import type { ReleaseDetails, ReleaseMembership, ReleaseRemoval, ReleaseSave, ReleaseSearch, ReleaseSummary } from "@rip-dvd/data-access";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { createMutationKey } from "../lib/mutation-key";
@@ -12,6 +12,10 @@ type MemberDraft = { discNumber: string; role: string };
 type CreateDraft = MemberDraft & { label: string; details: string };
 const blankMember = { discNumber: "", role: "" };
 const blankRelease = { ...blankMember, label: "", details: "" };
+
+function memberDraft(membership: ReleaseMembership | null): MemberDraft {
+  return membership ? { discNumber: membership.discNumber ?? "", role: membership.role ?? "" } : blankMember;
+}
 
 function searchUrl(parameters: Record<string, string>, cursor?: string) {
   return `${endpoint}?${new URLSearchParams({ ...parameters, ...(cursor && { cursor }) })}`;
@@ -61,9 +65,9 @@ export function ReleaseField({ discRecordId, discName }: { discRecordId: string;
       }}>Choose Release</button>
       <p className={styles.status} role="status">{status}</p>
       {historyId && <ReleaseDialog discRecordId={discRecordId} discName={discName} historyId={historyId}
-        onDismiss={(saved) => {
+        onDismiss={(message) => {
           setHistoryId(null);
-          if (saved) setStatus(`Release saved · ${saved.release.label}`);
+          if (message) setStatus(message);
           linked.retry();
           trigger.current?.focus();
         }} />}
@@ -73,10 +77,12 @@ export function ReleaseField({ discRecordId, discName }: { discRecordId: string;
 
 type View = { kind: "picker" | "create" } | { kind: "inspect"; release: ReleaseSummary; from: "picker" | "create" };
 type Dismissal = "close" | "picker" | "create";
-type Pending = { url: string; body: string };
+type Pending = { url: string; body: string } & ({ method: "POST" } | { method: "DELETE"; label: string });
+type MembershipEdit = { revision: number | null; original: MemberDraft; draft: MemberDraft };
+type RemovalReview = { label: string; revision: number; isLastMember: boolean };
 
 function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
-  discRecordId: string; discName: string; historyId: string; onDismiss: (saved: ReleaseSave | null) => void;
+  discRecordId: string; discName: string; historyId: string; onDismiss: (message: string | null) => void;
 }) {
   const headingId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -84,6 +90,10 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   const keepEditing = useRef<HTMLButtonElement>(null);
   const retrySave = useRef<HTMLButtonElement>(null);
   const saveProblem = useRef<HTMLParagraphElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const memberForm = useRef<HTMLFormElement>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const cancelRemovalButton = useRef<HTMLButtonElement>(null);
   const returnFocusTo = useRef<HTMLElement | null>(null);
   const inFlight = useRef(false);
   const finishing = useRef(false);
@@ -96,7 +106,8 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   const [detailsCursor, setDetailsCursor] = useState<string>();
   const [comparison, setComparison] = useState<{ label: string; cursor?: string } | null>(null);
   const [draft, setDraft] = useState<CreateDraft>(blankRelease);
-  const [member, setMember] = useState<MemberDraft>(blankMember);
+  const [memberEdit, setMemberEdit] = useState<MembershipEdit | null>(null);
+  const [removal, setRemoval] = useState<RemovalReview | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [sending, setSending] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -109,8 +120,13 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   const details = useReleaseRead<ReleaseDetails>(releaseUrl
     ? `${releaseUrl}?${new URLSearchParams({ discRecordId, ...(detailsCursor && { cursor: detailsCursor }) })}` : null);
 
+  const packageDetails = details.value;
+  const currentMembership = packageDetails?.currentMembership ?? null;
+  const currentRevision = currentMembership?.revision ?? null;
+  const memberReviewChanged = memberEdit !== null && memberEdit.revision !== currentRevision;
   const createDirty = Object.values(draft).some(Boolean);
-  const memberDirty = Object.values(member).some(Boolean);
+  const memberDirty = memberEdit !== null &&
+    (memberEdit.draft.discNumber !== memberEdit.original.discNumber || memberEdit.draft.role !== memberEdit.original.role);
   const dirty = createDirty || memberDirty || pending !== null;
 
   useLayoutEffect(() => {
@@ -120,6 +136,7 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   }, []);
   useLayoutEffect(() => { heading.current?.focus(); }, [view]);
   useLayoutEffect(() => { if (dismissal) keepEditing.current?.focus(); }, [dismissal]);
+  useLayoutEffect(() => { if (removal) cancelRemovalButton.current?.focus(); }, [removal]);
   useLayoutEffect(() => {
     if (sending || !saveError) return;
     if (pending) retrySave.current?.focus();
@@ -147,12 +164,12 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
     return () => window.removeEventListener("popstate", back);
   });
 
-  function finish(saved: ReleaseSave | null = null, removeHistoryEntry = true) {
+  function finish(message: string | null = null, removeHistoryEntry = true) {
     if (finishing.current) return;
     finishing.current = true;
     const hasHistoryEntry = window.history.state?.[historyKey] === historyId;
     dialog.current?.close();
-    onDismiss(saved);
+    onDismiss(message);
     if (removeHistoryEntry && hasHistoryEntry) window.history.back();
   }
 
@@ -165,7 +182,8 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
       setDraft(blankRelease);
       setComparison(null);
     }
-    setMember(blankMember);
+    setMemberEdit(null);
+    setRemoval(null);
     setSaveError("");
     setView({ kind: target });
   }
@@ -180,6 +198,7 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   function inspect(release: ReleaseSummary, from: "picker" | "create") {
     setDetailsCursor(undefined);
     setSaveError("");
+    setMemberEdit(null);
     setView({ kind: "inspect", release, from });
   }
 
@@ -192,22 +211,28 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
     setSaveError("");
     try {
       const response = await fetch(request.url, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: request.body,
+        method: request.method, headers: { "Content-Type": "application/json" }, body: request.body,
         signal: AbortSignal.timeout(12_000),
       });
       if (response.status >= 500) throw new Error("Unconfirmed save");
       const body = await response.json();
       if (!response.ok) {
         setPending(null);
+        if (request.method === "DELETE") setRemoval(null);
         setSaveError(body.error?.message ?? "Release could not be saved.");
         if (body.error?.code === "RELEASE_DUPLICATES_CHANGED") setComparison(null);
-        if (body.error?.code === "RELEASE_MEMBERSHIP_CHANGED") {
+        if (body.error?.code === "RELEASE_MEMBERSHIP_CHANGED" || (releaseUrl && response.status === 404)) {
           setDetailsCursor(undefined);
           details.retry();
         }
         return;
       }
-      finish(body as ReleaseSave);
+      if (request.method === "DELETE") {
+        const removed = body as ReleaseRemoval;
+        finish(`${removed.release ? "Release membership removed" : "Release deleted"} · ${request.label}`);
+      } else {
+        finish(`Release saved · ${(body as ReleaseSave).release.label}`);
+      }
     } catch {
       setSaveError("The save result is unconfirmed. Retry the original save to check it.");
     } finally {
@@ -219,25 +244,44 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   function saveNew() {
     const expectedDuplicateToken = compare.value?.duplicateReview;
     if (pending || !expectedDuplicateToken || compare.value?.nextCursor || comparison?.label !== draft.label.trim()) return;
-    void save({ url: endpoint, body: JSON.stringify({ ...draft, discRecordId, expectedDuplicateToken, mutationKey: createMutationKey() }) });
+    void save({ method: "POST", url: endpoint,
+      body: JSON.stringify({ ...draft, discRecordId, expectedDuplicateToken, mutationKey: createMutationKey() }) });
   }
 
   function saveMembership() {
-    if (pending || !releaseUrl || !details.value || details.value.currentMembership) return;
-    void save({ url: `${releaseUrl}/memberships`, body: JSON.stringify({
-      ...member, discRecordId, expectedMembershipRevision: null, mutationKey: createMutationKey(),
+    if (pending || !releaseUrl || !packageDetails || memberReviewChanged || (currentMembership && !memberDirty)) return;
+    void save({ method: "POST", url: `${releaseUrl}/memberships`, body: JSON.stringify({
+      ...(memberEdit?.draft ?? blankMember), discRecordId, expectedMembershipRevision: currentRevision, mutationKey: createMutationKey(),
     }) });
   }
 
-  const packageDetails = details.value;
+  function removeMembership(emptyRelease?: "keep" | "delete") {
+    if (pending || !releaseUrl || !removal) return;
+    void save({ method: "DELETE", url: `${releaseUrl}/memberships`, label: removal.label, body: JSON.stringify({
+      discRecordId, expectedMembershipRevision: removal.revision, expectedLastMember: removal.isLastMember,
+      emptyRelease, mutationKey: createMutationKey(),
+    }) });
+  }
+
+  function cancelRemoval() {
+    if (pending) return;
+    setRemoval(null);
+    requestAnimationFrame(() => removeButton.current?.focus());
+  }
+
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={headingId}
-    onCancel={(event) => { event.preventDefault(); if (dismissal) resume(); else dismiss("close"); }} onKeyDown={trapTab}>
+    onCancel={(event) => {
+      event.preventDefault();
+      if (dismissal) resume();
+      else if (removal && !pending) cancelRemoval();
+      else dismiss("close");
+    }} onKeyDown={trapTab}>
     <header className={styles.header}>
-      <div><h2 ref={heading} id={headingId} tabIndex={-1}>{dismissal ? "Discard Release changes?"
-        : view.kind === "inspect" ? view.release.label : view.kind === "create" ? "Create Release" : "Choose Release"}</h2>
-        <p className={styles.discName}>{discName}</p>
+      <div><h2 ref={heading} id={headingId} tabIndex={-1}>{dismissal ? "Discard Release changes?" : removal
+        ? "Remove Release membership?" : view.kind === "inspect" ? view.release.label : view.kind === "create" ? "Create Release" : "Choose Release"}</h2>
+        {!removal && <p className={styles.discName}>{discName}</p>}
       </div>
-      {!dismissal && <button type="button" disabled={sending} onClick={() => dismiss("close")}>Close</button>}
+      {!dismissal && !removal && <button type="button" disabled={sending} onClick={() => dismiss("close")}>Close</button>}
     </header>
     {dismissal && <>
       <p>{pending ? "The original save may have committed. Keep editing to retry it." : "Your unsaved Release changes will be discarded."}</p>
@@ -246,7 +290,18 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
         <button type="button" onClick={() => { setDismissal(null); changeView(dismissal); }}>Discard changes</button>
       </div>
     </>}
-    <div hidden={dismissal !== null}>
+    {removal && !dismissal && <>
+      <p>Remove {discName} from {removal.label}?</p>
+      {removal.isLastMember && <p>This is the last known membership. Choose whether to keep the empty Release.</p>}
+      <div className={styles.actions}>
+        <button ref={cancelRemovalButton} type="button" disabled={Boolean(pending)} onClick={cancelRemoval}>Cancel</button>
+        {removal.isLastMember ? <>
+          <button type="button" disabled={Boolean(pending)} onClick={() => removeMembership("keep")}>Remove disc and keep Release</button>
+          <button type="button" disabled={Boolean(pending)} onClick={() => removeMembership("delete")}>Remove disc and delete Release</button>
+        </> : <button type="button" disabled={Boolean(pending)} onClick={() => removeMembership()}>Remove disc</button>}
+      </div>
+    </>}
+    <div hidden={dismissal !== null || removal !== null}>
       {view.kind === "picker" && <>
         <form className={styles.search} onSubmit={(event) => {
           event.preventDefault();
@@ -312,17 +367,50 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
             {packageDetails.nextCursor && <button type="button" disabled={Boolean(pending)}
               onClick={() => page(() => setDetailsCursor(packageDetails.nextCursor ?? undefined))}>Next membership page</button>}
           </div>}
-          {packageDetails.currentMembership ? <p>This Disc Record is linked · {membershipText(packageDetails.currentMembership)}</p>
-            : <form className={styles.form} onSubmit={(event) => { event.preventDefault(); saveMembership(); }}>
-              <MembershipFields draft={member} change={setMember} disabled={Boolean(pending)} />
-              <button type="submit" className={styles.primary} disabled={Boolean(pending)}>Save membership</button>
-            </form>}
+          {currentMembership && <>
+            <p>This Disc Record is linked · {membershipText(currentMembership)}</p>
+            {!memberEdit && <div className={styles.actions}>
+              <button ref={editButton} type="button" disabled={Boolean(pending)} onClick={() => {
+                const original = memberDraft(currentMembership);
+                setMemberEdit({ revision: currentMembership.revision, original, draft: original });
+                requestAnimationFrame(() => memberForm.current?.querySelector("input")?.focus());
+              }}>Edit membership</button>
+              <button ref={removeButton} type="button" disabled={Boolean(pending)} onClick={() => {
+                setSaveError("");
+                setRemoval({ label: packageDetails.release.label, revision: currentMembership.revision,
+                  isLastMember: packageDetails.release.membershipCount === 1 });
+              }}>Remove membership</button>
+            </div>}
+          </>}
+          {(memberEdit || !currentMembership) && <form ref={memberForm} className={styles.form}
+            onSubmit={(event) => { event.preventDefault(); saveMembership(); }}>
+            <MembershipFields draft={memberEdit?.draft ?? blankMember} change={(draft) =>
+              setMemberEdit((previous) => previous ? { ...previous, draft } : { revision: null, original: blankMember, draft })}
+              disabled={Boolean(pending)} />
+            {memberReviewChanged && <button type="button" onClick={() => {
+              if (memberEdit) setMemberEdit({ ...memberEdit, revision: currentRevision, original: memberDraft(currentMembership) });
+              setSaveError("");
+              requestAnimationFrame(() => memberForm.current?.querySelector("input")?.focus());
+            }}>Review current membership</button>}
+            <div className={styles.actions}>
+              {currentMembership && <button type="button" disabled={Boolean(pending)} onClick={() => {
+                setMemberEdit(null);
+                setSaveError("");
+                requestAnimationFrame(() => editButton.current?.focus());
+              }}>Cancel edit</button>}
+              <button type="submit" className={styles.primary} disabled={Boolean(pending) || memberReviewChanged || Boolean(currentMembership && !memberDirty)}>
+                Save membership
+              </button>
+            </div>
+          </form>}
         </>}
         <button type="button" disabled={Boolean(pending)} onClick={() => dismiss(view.from)}>
           {view.from === "create" ? "Back to Create Release" : "Back to Releases"}
         </button>
       </>}
-      {sending && <p role="status">Saving Release…</p>}
+    </div>
+    <div hidden={dismissal !== null}>
+      {sending && <p role="status">{pending?.method === "DELETE" ? "Removing membership…" : "Saving Release…"}</p>}
       {saveError && <p ref={saveProblem} role="alert" tabIndex={-1} className={styles.error}>{saveError}</p>}
       {pending && !sending && <button ref={retrySave} className={styles.primary} type="button"
         onClick={() => void save(pending)}>Retry original save</button>}

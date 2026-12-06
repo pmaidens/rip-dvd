@@ -1,5 +1,5 @@
 import {
-  configuredTmdbCatalogLookup, createApplicationOperations, InvalidDiscIdentificationInputError, InvalidMutationKeyError,
+  configuredTmdbCatalogLookup, createApplicationOperations, describeReleaseError, InvalidDiscIdentificationInputError, InvalidMutationKeyError,
   type CatalogMetadataLookup,
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
@@ -32,6 +32,8 @@ async function respond(operation: () => unknown) {
       return errorResponse("DISC_IDENTIFICATION_REVISION_CHANGED", error.message, 409);
     }
     if (error instanceof MutationKeyConflictError) return errorResponse("MUTATION_KEY_CONFLICT", error.message, 409);
+    const releaseFailure = describeReleaseError(error);
+    if (releaseFailure?.code === "RELEASE_MEMBERSHIP_CHANGED") return noStoreJsonResponse({ error: releaseFailure }, 409);
     return errorResponse("DISC_IDENTIFICATION_UNAVAILABLE", unavailableMessage, 503);
   }
 }

@@ -13,12 +13,14 @@ import {
   type DiscInspectionId,
   type DiscRecordId,
   type MediaItemId,
+  type ReleaseId,
   type TmdbIdentity,
 } from "@rip-dvd/data-access";
 
 import { resolveArtworkPreview } from "./artwork-previews.js";
 import { catalogDiscLabelHints, type CatalogMetadataLookup } from "./catalog-automation.js";
 import { describeCataloging } from "./disc-catalog-lifecycle.js";
+import { validId } from "./disc-intake-pagination.js";
 import { archivingMetric } from "./disc-intake-presentation.js";
 import { parseMutationKey } from "./mutation-key.js";
 
@@ -136,6 +138,8 @@ export function readDiscIdentification(access: ConsistentReadAccess, id: string 
   return {
     schemaVersion: 1 as const,
     ...decision,
+    releaseId: decision.releaseId ?? null,
+    releaseMemberships: access.discIdentification.listReleaseMemberships(discRecordId),
     lookup: identificationLookupPresentation(decision, access.discIdentification.findLookup(discRecordId)),
     observedLabel,
     suggestedQuery: suggestedTitleQuery(observedLabel),
@@ -305,7 +309,7 @@ export function saveDiscIdentification(access: DataAccess, id: string | undefine
   }
   const fields = input as Record<string, unknown>;
   const allowed = action === "save"
-    ? ["mutationKey", "expectedDecisionRevision", "seasonNumber", ...("candidate" in fields ? ["candidate"] : ["kind", "title"])]
+    ? ["mutationKey", "expectedDecisionRevision", "releaseId", "seasonNumber", ...("candidate" in fields ? ["candidate"] : ["kind", "title"])]
     : ["mutationKey", "expectedDecisionRevision"];
   if (Object.keys(fields).some((key) => !allowed.includes(key))) {
     throw new InvalidDiscIdentificationInputError("The identification decision contains unsupported fields.");
@@ -315,9 +319,14 @@ export function saveDiscIdentification(access: DataAccess, id: string | undefine
   if (typeof expectedDecisionRevision !== "number" || !Number.isSafeInteger(expectedDecisionRevision) || expectedDecisionRevision < 0) {
     throw new InvalidDiscIdentificationInputError("Provide the expected operator-decision revision from Disc Identification.");
   }
+  const { releaseId } = fields;
+  if (releaseId !== undefined && releaseId !== null && (typeof releaseId !== "string" || !validId(releaseId))) {
+    throw new InvalidDiscIdentificationInputError("Provide a linked Release ID or null.");
+  }
+  const contextOnly = releaseId !== undefined && !["candidate", "kind", "title", "seasonNumber"].some((key) => key in fields);
   const decision = "candidate" in fields ? candidateIdentity(fields.candidate, fields.seasonNumber) :
-    { identity: action === "save" ? manualIdentity(fields) : null };
+    { identity: action === "mark-unidentified" ? null : contextOnly ? undefined : manualIdentity(fields) };
   return { schemaVersion: 1 as const, ...access.discIdentification.save({
-    discRecordId, mutationKey, expectedDecisionRevision, ...decision,
+    discRecordId, mutationKey, expectedDecisionRevision, ...decision, releaseId: releaseId as ReleaseId | null | undefined,
   }) };
 }

@@ -43,3 +43,12 @@ export function postReleaseRoute(request: Request, releaseId?: string, { getAcce
     });
   });
 }
+
+export function deleteReleaseMembershipRoute(request: Request, releaseId: string, { getAccess, getTrustedOrigin } = defaults): Promise<Response> {
+  return runTrustedMutationRoute(request, {
+    method: "DELETE", getTrustedOrigin, notFoundError: RELEASE_UNAVAILABLE, unavailableError: RELEASE_UNAVAILABLE,
+  }, async () => {
+    const input: unknown = await request.json().catch(() => null);
+    return releaseResponse(() => createApplicationOperations(getAccess()).removeReleaseMembership(releaseId, input));
+  });
+}
