@@ -37,8 +37,9 @@ interface EncodeJobsRuntimeConfig {
   originalsLibraryPath?: string;
 }
 
+const queueFilters = ["historyGroup", "query", "selectionOffset", "profileOffset"];
 const queueFields = [
-  "historyGroup", "query", "selectionOffset", "profileOffset", "encodingProfileId",
+  ...queueFilters, "encodingProfileId",
   "resolveBindingId", "resolveCompletedRevisionId",
 ];
 const schedulingFields = [
@@ -135,6 +136,12 @@ export async function createEncodeJobsRoute(
       if ([...parameters.keys()].some((field) => !queueFields.includes(field))) {
         throw new InvalidEncodeJobInputError("Invalid Encoding options");
       }
+      const bindingIds = parameters.getAll("resolveBindingId");
+      const revisionIds = parameters.getAll("resolveCompletedRevisionId");
+      const resolve = bindingIds.length > 0 || revisionIds.length > 0;
+      if (resolve && queueFilters.some((field) => parameters.has(field))) {
+        throw new InvalidEncodeJobInputError("Resolution cannot be combined with queue filters.");
+      }
       const historyGroup = encodeQueueHistoryGroup(parameters);
       if (historyGroup === null) {
         return response({ error: "Invalid Encode Job history group" }, 400);
@@ -162,13 +169,7 @@ export async function createEncodeJobsRoute(
       ) {
         throw new InvalidEncodeJobInputError("Invalid Encoding Profile.");
       }
-      const bindingIds = parameters.getAll("resolveBindingId");
-      const revisionIds = parameters.getAll("resolveCompletedRevisionId");
-      const resolve = bindingIds.length > 0 || revisionIds.length > 0;
       const pairs = resolve ? parseEncodeBindingPairs(bindingIds, revisionIds) : [];
-      if (resolve && ["query", "historyGroup", "selectionOffset", "profileOffset"].some((field) => parameters.has(field))) {
-        throw new InvalidEncodeJobInputError("Resolution cannot be combined with queue filters.");
-      }
       if (resolve && encodingProfileId === undefined) {
         throw new InvalidEncodeJobInputError("Encoding Profile is required.");
       }
@@ -218,7 +219,7 @@ export async function createEncodeJobsRoute(
         (action !== "cancel" && action !== "requeue" &&
           action !== "preview_requeue")
       ) {
-        return response({ error: "Invalid Encode Job command" }, 400);
+        throw new InvalidEncodeJobInputError();
       }
       const fields = ["action", "encodeJobId", ...(action === "requeue"
         ? [...schedulingFields, "expectedRevision", "acknowledgeReplacement"]

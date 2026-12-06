@@ -2,7 +2,7 @@ import { truncateSync } from "node:fs";
 import { join } from "node:path";
 
 import type { EncodeQueueBindingResolution } from "@rip-dvd/application";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { correctMoviePlayback, seedBoundCheckpointEncoding, seedReviewedMovieEncoding } from "../../../../operator-cli/src/archive-playback.test-support";
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
@@ -74,6 +74,69 @@ it("matches requeue preview and stale correction rejection across both adapters"
     expect(cli.result).toMatchObject({ error: { code: "STALE_ENCODE_BINDING", affectedIds: { ...pair, encodeJobId: job.id } } });
     expect(access.encodeJobs.find(job.id)).toMatchObject({ status: "cancelled" });
   } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("rejects an obsolete replacement preview after another retry changes the job", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, pairArgs, profile, selection } = await seedReviewedMovieEncoding(fixture);
+  const config = () => ({ ...fixture, webTrustedOrigin: origin });
+  try {
+    const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
+      outputPath: join(fixture.mediaLibraryPath, "synthetic-replacement.mkv") });
+    const first = access.encodeJobs.claimNext("synthetic-first-encode")!;
+    access.encodeJobs.complete(first);
+    const cliPreview = await fixture.run(["encode-requeue-preview", "--encode-job-id", job.id]);
+    expect(cliPreview.exitCode).toBe(0);
+    expect(cliPreview.result).toMatchObject({ acknowledgementRequired: true });
+    const { revision } = cliPreview.result as { revision: string };
+    const requeueArgs = ["encode-requeue", "--encode-job-id", job.id, ...pairArgs];
+    const replacementArgs = [...requeueArgs, "--revision", revision, "--acknowledge"];
+    const requeue = (mutationKey: string, fields: Record<string, unknown>) =>
+      createEncodeJobsRoute(mutation("PATCH", {
+        ...pair, action: "requeue", encodeJobId: job.id, mutationKey, ...fields,
+      }), () => access, config);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(revision) + 1000);
+    const retryKey = "synthetic-newer-replacement";
+    expect((await fixture.run([...replacementArgs, "--key", retryKey])).exitCode).toBe(0);
+    async function expectStalePreview(status: "queued" | "failed") {
+      const current = access.encodeJobs.find(job.id)!;
+      expect(current.status).toBe(status);
+      const mutationKey = `synthetic-previous-preview-${status}`;
+      const http = await requeue(mutationKey, { expectedRevision: revision, acknowledgeReplacement: true });
+      const cli = await fixture.run([...replacementArgs, "--key", mutationKey]);
+      expect(http.status).toBe(409);
+      expect(cli.exitCode).toBe(2);
+      expect(await http.json()).toEqual(cli.result);
+      expect(cli.result).toMatchObject({ error: {
+        code: "STALE_ENCODE_PREVIEW",
+        affectedIds: { ...pair, encodeJobId: job.id },
+        current: { status, revision: current.updatedAt.toISOString() },
+      } });
+      expect(access.encodeJobs.find(job.id)).toEqual(current);
+    }
+    await expectStalePreview("queued");
+
+    vi.setSystemTime(Date.parse(revision) + 2000);
+    const replacement = access.encodeJobs.claimNext("synthetic-failing-replacement")!;
+    access.encodeJobs.fail(replacement, "Synthetic replacement failure");
+    const failed = access.encodeJobs.find(job.id)!;
+    expect(failed.replaceExistingOutput).toBe(false);
+    await expectStalePreview("failed");
+    for (const fields of [{ expectedRevision: 42 }, { acknowledgeReplacement: "false" }]) {
+      for (const key of ["synthetic-malformed-preview", retryKey]) {
+        const http = await requeue(key, fields);
+        expect(http.status).toBe(400);
+        expect(await http.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
+      }
+    }
+    expect(access.encodeJobs.find(job.id)).toEqual(failed);
+  } finally {
+    vi.useRealTimers();
     access.close();
     fixture.dispose();
   }
@@ -155,6 +218,38 @@ it("reports malformed paired resolution profile inputs as structured errors", as
       expect(await response.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
       expect(cli).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
     }
+    url.searchParams.set("encodingProfileId", profile.id);
+    url.searchParams.set("selectionOffset", "x");
+    const response = await createEncodeJobsRoute(new Request(url), () => access, () => ({ ...fixture, webTrustedOrigin: origin }));
+    const cli = await fixture.run(["encode-resolve", ...pairArgs, "--encoding-profile-id", profile.id, "--selection-offset", "x"]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
+    expect(cli).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("matches structured failures for missing or malformed requeue job IDs", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, pairArgs } = await seedReviewedMovieEncoding(fixture);
+  try {
+    for (const encodeJobId of [undefined, " ", "x".repeat(257)]) {
+      const idArgs = encodeJobId === undefined ? [] : ["--encode-job-id", encodeJobId];
+      const mutationKey = "synthetic-invalid-job-id";
+      for (const [action, writeFields, cliArgs] of [
+        ["preview_requeue", {}, ["encode-requeue-preview", ...idArgs]],
+        ["requeue", { ...pair, mutationKey }, ["encode-requeue", ...idArgs, ...pairArgs, "--key", mutationKey]],
+      ] as const) {
+        const response = await createEncodeJobsRoute(mutation("PATCH", { action, encodeJobId, ...writeFields }),
+          () => access, () => ({ ...fixture, webTrustedOrigin: origin }));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
+        expect(await fixture.run([...cliArgs])).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
+      }
+    }
+    expect(access.encodeJobs.list()).toEqual([]);
   } finally {
     access.close();
     fixture.dispose();

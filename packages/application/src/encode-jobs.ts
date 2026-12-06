@@ -79,7 +79,7 @@ export function parseEncodeEnqueueInput(
   const catalogBinding = parseEncodeBinding(input);
   const encodingProfileId = requiredEncodeId(input.encodingProfileId) as EncodingProfileId;
   const outputPath = mediaOutputPath(input.outputPath, mediaLibraryPath);
-  const priority = input.priority ?? 0;
+  const priority = input.priority === undefined ? 0 : input.priority;
   if (outputPath === null || !Number.isSafeInteger(priority)) {
     throw new InvalidEncodeJobInputError("Invalid Encode Job output path or priority");
   }
@@ -139,13 +139,19 @@ export async function requeueEncodeJob(
     (input.priority !== undefined && !Number.isSafeInteger(input.priority))) {
     throw new InvalidEncodeJobInputError("Invalid Encode Job output path or priority");
   }
+  const { expectedRevision, acknowledgeReplacement } = input;
+  if ((expectedRevision !== undefined &&
+        (typeof expectedRevision !== "string" || expectedRevision.trim().length === 0 || expectedRevision.length > 256)) ||
+      (acknowledgeReplacement !== undefined && typeof acknowledgeReplacement !== "boolean")) {
+    throw new InvalidEncodeJobInputError("Invalid Encode Job replacement preview or acknowledgement.");
+  }
   const options = {
     catalogBinding,
     outputPath,
     priority: input.priority as number | undefined,
     mutationKey: parseMutationKey(input.mutationKey),
-    expectedRevision: typeof input.expectedRevision === "string" ? input.expectedRevision : undefined,
-    acknowledgeReplacement: input.acknowledgeReplacement === true,
+    expectedRevision,
+    acknowledgeReplacement: acknowledgeReplacement === true,
     expectedSourceDecision: parseEncodeSourceDecision(input.expectedSourceDecision),
   };
   const replay = access.encodeJobs.replayRequeue(encodeJobId, options);

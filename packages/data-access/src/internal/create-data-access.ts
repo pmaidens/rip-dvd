@@ -1821,6 +1821,20 @@ export function createDataAccessInternal(
     });
   }
 
+  function requireCurrentEncodeRequeueRevision(
+    current: Pick<EncodeJob, "id" | "status" | "updatedAt">,
+    options?: EncodeJobRequeueOptions,
+  ) {
+    if (options?.expectedRevision === undefined) return;
+    const revision = current.updatedAt.toISOString();
+    if (options.expectedRevision !== revision) {
+      throw new StaleEncodeRequeuePreviewError(
+        { encodeJobId: current.id, ...options.catalogBinding },
+        { revision, status: current.status },
+      );
+    }
+  }
+
   const hasDvdRecoveryEvidenceSchema = sqlite.prepare(`
     select 1
     from sqlite_schema
@@ -6192,6 +6206,7 @@ export function createDataAccessInternal(
         options?.assertSourceDecision?.();
         requireDvdRecoveryEvidenceEncodingAvailableForEncodeJob(transaction, id);
         const current = transaction.select().from(encodeJobs).where(eq(encodeJobs.id, id)).get();
+        if (current) requireCurrentEncodeRequeueRevision(current, options);
         if (current?.status !== expectedStatus) return undefined;
         const replacesOutput = current.status === "completed" || current.replaceExistingOutput;
         const effectiveOutputPath = replacesOutput ? current.outputPath : options?.outputPath;
@@ -6201,12 +6216,6 @@ export function createDataAccessInternal(
         if (options?.mutationKey !== undefined && replacesOutput) {
           if (options.acknowledgeReplacement !== true || !options.expectedRevision) {
             throw new DomainInvariantError("Encode Job replacement consequences must be acknowledged");
-          }
-          if (current.updatedAt.toISOString() !== options.expectedRevision) {
-            throw new StaleEncodeRequeuePreviewError(
-              { encodeJobId: id, ...options.catalogBinding },
-              { revision: current.updatedAt.toISOString(), status: current.status },
-            );
           }
           if (options.outputPath !== undefined && options.outputPath !== targetOutputPath) {
             throw new DomainInvariantError("This Encode Job must retain its output path when requeued");
@@ -27394,14 +27403,16 @@ export function createDataAccessInternal(
             { behavior: "immediate" },
           );
           if (racedReplay) return racedReplay;
-          // A competing retry may have made this job nonterminal before the
-          // queue adapter reached its source assertion. Report stale source
-          // evidence before falling back to the workflow-state rejection.
-          if (error instanceof InvalidStatusTransitionError && options?.assertSourceDecision) {
+          // The queue may reject nonterminal jobs before invoking the adapter.
+          // Check for stale source evidence and preview revisions in that case.
+          if (error instanceof InvalidStatusTransitionError &&
+              (options?.assertSourceDecision || options?.expectedRevision !== undefined)) {
             const receipt = database.transaction((transaction) => {
               const committed = replayEncodeMutation(transaction, options.mutationKey, "encode_job.requeue", semanticInput);
               if (committed) return committed;
-              options.assertSourceDecision!();
+              options.assertSourceDecision?.();
+              const current = transaction.select().from(encodeJobs).where(eq(encodeJobs.id, id)).get();
+              if (current) requireCurrentEncodeRequeueRevision(current, options);
               return null;
             }, { behavior: "immediate" });
             if (receipt) return receipt;
