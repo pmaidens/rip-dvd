@@ -72,12 +72,13 @@ interface HistoryResult {
   nextCursor: string | null;
 }
 
-export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempts = false, refreshable = false, empty, children }: {
+export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempts = false, refreshable = false, empty, renderEmpty = false, children }: {
   url: string;
   label: string;
   attempts?: boolean;
   refreshable?: boolean;
   empty?: string;
+  renderEmpty?: boolean;
   children: (page: T, lastKnown: boolean) => ReactNode;
 }) {
   const [cursor, setCursor] = useState<string>();
@@ -113,7 +114,7 @@ export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempt
           <RecoveryButton target={region} recover={() => read.reload()}>Check for evidence</RecoveryButton>
         </div>
       )}
-      {page?.availability === "available" && (page.items.length > 0 ? children(page, lastKnown) :
+      {page?.availability === "available" && (page.items.length > 0 || renderEmpty ? children(page, lastKnown) :
         <p>{empty ?? `No ${label.toLowerCase()} recorded.`}</p>)}
       {(page?.previousCursor || page?.nextCursor || cursor) && (
         <div className={styles.controls} role="group" aria-label={`Page ${label.toLowerCase()}`}>

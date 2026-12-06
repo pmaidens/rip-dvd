@@ -138,7 +138,7 @@ function readAssessment<T>(read: () => T): T | null {
   try {
     return read();
   } catch (error) {
-    if (!(error instanceof DomainInvariantError)) throw error;
+    if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
     return null;
   }
 }
@@ -317,7 +317,7 @@ export async function readArchiveReviewDamage(
       return { ...source, collection: "source-ranges" as const, scope: "current" as const, items: ranges ?? [],
         availability: source.available ? "available" as const : "unavailable" as const,
         reason: source.available ? null : source.unavailableReason === "DVD_EVIDENCE_NOT_RECORDED"
-          ? "No saved source range evidence was recorded for this archive."
+          ? "No checkpoint-bound source range evidence was recorded for this archive."
           : "Current source ranges are unavailable. Check the saved checkpoint and Archive Recovery." };
     }
     const evidence = inspectCatalogTitleDamage(access, id, { limit, cursor });
@@ -341,7 +341,9 @@ export async function readArchiveReviewDamage(
     }
     const assessment = snapshot.catalog.findArchiveReviewTitleDamageAssessment(id, historyId);
     if (!assessment) throw new RecordNotFoundError("Title Damage Assessment", historyId);
-    const current = availability === "available" && snapshot.dvdTitleDamageAssessments.inspect(id).currentAssessmentIdentity === historyId;
+    const observed = availability === "available"
+      ? readAssessment(() => snapshot.dvdTitleDamageAssessments.inspect(id)) : null;
+    const current = observed && observed.currentAssessmentIdentity === historyId;
     const { items, ...evidence } = assessment;
     const page = pageBoundEvidence(query, decodedCursor, {
       binding: evidenceBinding([assessment.checkpoint, assessment.titleIdentityReviewSetIdentity, historyId]),

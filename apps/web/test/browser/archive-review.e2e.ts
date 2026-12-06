@@ -38,7 +38,8 @@ test("opens standalone Archive Review and follows saved evidence before Catalogi
   await page.getByRole("link", { name: "Close evidence" }).click();
   await page.getByRole("link", { name: "View Title Damage Assessment" }).click();
   await expect(page.getByText("Current evidence · checkpoint 1")).toBeVisible();
-  await expect(page.getByText("Title 1 · ", { exact: false }).first()).toBeVisible();
+  await expect(page.getByText("Title 1", { exact: true })).toBeVisible();
+  await expect(page.getByText("known unrecovered source sector", { exact: false }).first()).toBeVisible();
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
   await page.getByRole("link", { name: "Back to Original Disc Archive" }).click();

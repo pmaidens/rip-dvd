@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
+import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
 import { DetailHistoryPage, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
 import styles from "./disc-intake-details.module.css";
 
@@ -200,19 +201,29 @@ function EvidenceDetail({ api, href, collection, historyId }: {
         <p>{items[0]?.current ? "Current evidence" : "Historical evidence"}</p>
         <StructuralFindings assessment={assessment} />
       </>}
-    </DetailHistoryPage> : collection === "source-ranges" ? <DetailHistoryPage<RangePage> url={url} label={title}>
+    </DetailHistoryPage> : collection === "source-ranges" ? <DetailHistoryPage<RangePage> url={url} label={title} renderEmpty>
       {({ items, ...page }) => <>
         <p>{page.scope === "recorded" ? (page.current ? "Recorded current checkpoint" : "Historical checkpoint") : "Current checkpoint"}</p>
-        <ul className={styles.evidenceItems}>{items.map((range) => <li key={range.startLba}>
-          Sector {range.startLba.toLocaleString()} · {range.sectorCount.toLocaleString()} sectors · {words(range.classification)}
-        </li>)}</ul>
+        {items.length === 0 ? <p>No unrecovered source ranges recorded.</p> :
+          <ul className={styles.evidenceItems}>{items.map((range) => <li key={range.startLba}>
+            Sector {range.startLba.toLocaleString()} · {range.sectorCount.toLocaleString()} sectors · {words(range.classification)}
+          </li>)}</ul>}
+
       </>}
-    </DetailHistoryPage> : <DetailHistoryPage<TitleEvidencePage> url={url} label={title}>
+    </DetailHistoryPage> : <DetailHistoryPage<TitleEvidencePage> url={url} label={title} renderEmpty>
       {({ current, assessment, items }) => <>
-        <p>{current ? "Current evidence" : "Historical evidence"} · checkpoint {assessment.checkpoint.manifestRevision}</p>
-        <ul className={styles.evidenceItems}>{items.map((item) => <li key={item.titleIdentityId}>
-          Title {item.displayTitleNumber} · {item.unrecoveredUniqueSourceSectorCount.toLocaleString()} unrecovered sectors
-        </li>)}</ul>
+        <p>{current === null ? "Recorded evidence · current assessment unavailable" : current ? "Current evidence" : "Historical evidence"} · checkpoint {assessment.checkpoint.manifestRevision}</p>
+        {assessment.unknownTitleImpact.unrecoveredSourceSectorCount > 0 && <p>
+          Unknown title impact · {assessment.unknownTitleImpact.unrecoveredSourceSectorCount.toLocaleString()} unrecovered sectors outside known title paths.
+        </p>}
+        <Reasons reasons={assessment.unknownTitleImpact.reasons} />
+        {items.length === 0 && <p>No titles were mapped in this assessment.</p>}
+        <ol className={styles.items}>{items.map((item) => <li className={styles.attempt} key={item.titleIdentityId}>
+          <strong>Title {item.displayTitleNumber}</strong>
+          <div className={styles.controls}>
+            <CatalogReviewTitleDamageAssessmentEvidence assessment={item} />
+          </div>
+        </li>)}</ol>
       </>}
     </DetailHistoryPage>}
     <Link href={href}>Close evidence</Link>
