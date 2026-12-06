@@ -1,4 +1,4 @@
-import { listArchiveReviews, listDiscCatalogs } from "@rip-dvd/application";
+import { listArchiveReviews, readCatalogingAttention } from "@rip-dvd/application";
 import type {
   ConsistentReadAccess,
   DataAccess,
@@ -82,15 +82,8 @@ function readSnapshot(access: ConsistentReadAccess): ActionOverviewSnapshot {
   const failedEncodeJobs = allEncodeJobs.filter(
     (job) => job.status === "failed",
   );
-  const draftCatalogs = listDiscCatalogs(access, new URLSearchParams({ state: "draft", limit: String(PREVIEW_LIMIT) }));
-  const mappingReviews = listDiscCatalogs(access, new URLSearchParams({ state: "needs_mapping_review", limit: String(PREVIEW_LIMIT) }));
+  const cataloging = readCatalogingAttention(access, PREVIEW_LIMIT);
   const archiveReviews = listArchiveReviews(access, new URLSearchParams({ limit: String(PREVIEW_LIMIT) }));
-  const cataloging = category([...draftCatalogs.items, ...mappingReviews.items].map((catalog) => ({
-    id: catalog.discRecordId,
-    label: catalog.identification?.title || catalog.observedLabel || "Unlabelled disc",
-    occurredAt: new Date(catalog.updatedAt),
-  })));
-  cataloging.count = draftCatalogs.count + mappingReviews.count;
   const archiveProblems = allArchives.filter((archive) =>
     isFilesystemProblem(archive.verificationStatus),
   );

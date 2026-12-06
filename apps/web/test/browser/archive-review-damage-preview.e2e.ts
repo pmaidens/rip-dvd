@@ -47,7 +47,7 @@ async function fetchFromBrowserServer(route: Route): Promise<APIResponse> {
 }
 
 async function openArchiveReview(page: Page, discLabel: string): Promise<void> {
-  await page.goto("/discs/archives");
+  await page.goto(`/discs/archives?${new URLSearchParams({ query: discLabel })}`);
   await page.getByRole("link", { name: discLabel, exact: true }).click();
   await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeVisible();
 }

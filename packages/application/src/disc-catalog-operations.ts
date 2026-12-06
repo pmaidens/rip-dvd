@@ -66,6 +66,22 @@ export function listDiscCatalogs(access: ConsistentReadAccess, parameters: URLSe
     (offset, end) => matches.slice(offset, end));
 }
 
+export function readCatalogingAttention(access: ConsistentReadAccess, limit: number) {
+  const heads = access.discCatalog.listCatalogHeads();
+  const items: { id: DiscRecordId; label: string }[] = [];
+  let count = 0;
+  for (const { id } of heads) {
+    const catalog = access.discCatalog.read(id);
+    const { state } = describeCataloging(catalog);
+    if (state !== "draft" && state !== "needs_mapping_review") continue;
+    count += 1;
+    if (items.length < limit) {
+      items.push({ id, label: catalog.identification.identity?.title || observedDiscCatalogLabel(access, id) || "Unlabelled disc" });
+    }
+  }
+  return { count, items };
+}
+
 type LinkedLegacySelection = Extract<ReturnType<ConsistentReadAccess["discCatalog"]["readMigrationHistory"]>[number], { status: "linked" }>;
 
 export function readDiscCatalogHistory(access: ConsistentReadAccess, id: string | undefined, parameters: URLSearchParams) {

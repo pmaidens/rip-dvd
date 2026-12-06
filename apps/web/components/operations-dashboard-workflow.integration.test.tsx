@@ -754,8 +754,9 @@ describe("end-to-end operations dashboard workflow", () => {
     );
     expect(response.status).toBe(200);
     const review = await response.json();
-    expect(review.archive).toMatchObject({ id: archive.id, integrity: "watchable_salvage" });
-    expect(archive).toMatchObject({
+    expect(review.archive).toMatchObject({
+      id: archive.id,
+      integrity: "watchable_salvage",
       badSectorCount: 1,
       badAreaCount: 1,
       badSectorRanges: [{ startLba: 1, sectorCount: 1 }],

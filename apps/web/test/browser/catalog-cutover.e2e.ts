@@ -94,11 +94,32 @@ test("finds the separate workflows and rejects old requests after refreshing a b
     }
 
     const submit = page.getByRole("button", { name: "Request fresh archive" });
+    const submission = "**/api/rearchive-requests";
+    let initialKey = "";
+    await page.route(submission, async (route) => {
+      initialKey = route.request().postDataJSON().mutationKey;
+      const endpoint = new URL(route.request().url());
+      const host = endpoint.host;
+      endpoint.hostname = "127.0.0.1";
+      const response = await route.fetch({ url: endpoint.href, headers: { ...route.request().headers(), host } });
+      expect(response.status()).toBe(201);
+      await route.abort();
+    }, { times: 1 });
     await submit.click();
+    await expect(page.getByText("Re-archive Request creation failed. Try again.")).toBeVisible();
+    const [request] = access.archiveRequests.listForRearchiveSources([archive.id]);
+    expect(request?.status).toBe("pending");
+    access.archiveRequests.cancelWithReplay({ mutationKey: `${suffix}-cancel`, id: request!.id });
+
+    await nav.getByRole("link", { name: "Archive Review", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Archive Reviews" })).toBeVisible();
+    await reviewLink.click();
+    const replay = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/rearchive-requests"));
+    await submit.click();
+    expect((await replay).postDataJSON().mutationKey).toBe(initialKey);
     const requestLink = page.getByRole("link", { name: "View Re-archive Request" });
-    await expect(requestLink).toBeVisible();
-    await page.reload();
-    await expect(requestLink).toBeVisible();
+    await expect(requestLink).toHaveAttribute("href", `/discs/requests/${request!.id}`);
+    expect(access.archiveRequests.listForRearchiveSources([archive.id])).toHaveLength(1);
     await requestLink.click();
     await expect(page.getByRole("heading", { name: "Archive Request", exact: true })).toBeVisible();
   } finally {

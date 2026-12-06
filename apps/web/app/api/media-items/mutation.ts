@@ -28,7 +28,7 @@ export function mutateMediaItemRoute(
     const fields = id === undefined ? ["mediaItem", "mutationKey"]
       : ["acknowledgedRevision", "mutationKey", deleting ? "action" : "changes"];
     if (Object.keys(input).some((field) => !fields.includes(field))) return invalidInput();
-    if (acknowledgedRevision !== undefined && typeof acknowledgedRevision !== "string") {
+    if (id !== undefined && typeof acknowledgedRevision !== "string") {
       return noStoreJsonResponse({ error: "Preview and acknowledge the Media Item revision." }, 400);
     }
     const parsed = parseCatalogReviewCommand(id === undefined

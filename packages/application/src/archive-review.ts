@@ -1,4 +1,5 @@
 import {
+  archiveBoundaryEvidenceFromRecord,
   archiveReviewSourceRevision,
   ArchivePlaybackError,
   ArchiveReviewRearchiveError,
@@ -197,7 +198,11 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       schemaVersion: 1,
       archive: { id, label, discKind: archive.discKind, format: archive.archiveFormat,
         savedAt: archive.archivedAt.toISOString(), integrity: evidenceUnavailable ? "unknown" : physical.integrity,
-        sizeBytes: archive.sizeBytes },
+        sizeBytes: archive.sizeBytes, boundaryEvidence: archiveBoundaryEvidenceFromRecord(archive),
+        badSectorCount: evidenceUnavailable ? null : physical.badSectorCount,
+        badAreaCount: evidenceUnavailable ? null : physical.badAreaCount,
+        badSectorRanges: !evidenceUnavailable && physical.integrity === "watchable_salvage" &&
+          (physical.badSectorRanges?.length ?? 0) <= 32 ? physical.badSectorRanges : null },
       source: {
         detectedDiscId: archive.detectedDiscId,
         archiveJobId: job?.id ?? null,

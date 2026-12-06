@@ -1374,4 +1374,5 @@ export * from "./damage-preview-rendition.js";
 
 export { runDiscIdentificationLookup } from "./automatic-disc-identification.js";
 
-export { listArchiveReviews, listDiscCatalogs };
+export { listArchiveReviews };
+export { readCatalogingAttention } from "./disc-catalog-operations.js";

@@ -13,6 +13,8 @@ import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { ArchiveReviewCompletion } from "./archive-review-completion";
 import { ArchiveReviewDamageDecision, DamageDecisionPaths } from "./archive-review-damage-decision";
 import { submitRearchiveRequest } from "../lib/rearchive-request";
+import { ArchiveBoundaryDescription } from "./archive-boundary-description";
+import { ArchiveIntegrityDescription } from "./archive-integrity-description";
 import { ArchiveReviewRearchive } from "./archive-review-rearchive";
 import { DecisionRejection, postDecision } from "./archive-review-request";
 import { TitleDamageAssessmentEvidence } from "./title-damage-assessment-evidence";
@@ -427,20 +429,17 @@ function FreshArchiveRequest({ id, activeRequestId, disabled, refresh }: {
   disabled: boolean;
   refresh(): void;
 }) {
-  const key = useRef<string | null>(null);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
-  const requestId = activeRequestId ?? (disabled ? submittedId : null);
+  const requestId = activeRequestId ?? submittedId;
 
   async function submit() {
     if (pending || disabled) return;
-    key.current ??= createMutationKey();
     setPending(true);
     setFailed(false);
     try {
-      setSubmittedId(await submitRearchiveRequest(id, key.current));
-      key.current = null;
+      setSubmittedId(await submitRearchiveRequest(id));
       refresh();
     } catch {
       setFailed(true);
@@ -449,13 +448,13 @@ function FreshArchiveRequest({ id, activeRequestId, disabled, refresh }: {
     }
   }
 
-  return requestId ? <Link href={`/discs/requests/${encodeURIComponent(requestId)}`}>View Re-archive Request</Link>
-    : <>
-      <button type="button" disabled={disabled || pending} onClick={submit}>
-        {pending ? "Requesting fresh archive…" : "Request fresh archive"}
-      </button>
-      {failed && <p role="status">Re-archive Request creation failed. Try again.</p>}
-    </>;
+  return <>
+    {requestId && <Link href={`/discs/requests/${encodeURIComponent(requestId)}`}>View Re-archive Request</Link>}
+    {!activeRequestId && <button type="button" disabled={disabled || pending} onClick={submit}>
+      {pending ? "Requesting fresh archive…" : "Request fresh archive"}
+    </button>}
+    {failed && <p role="status">Re-archive Request creation failed. Try again.</p>}
+  </>;
 }
 
 export function ArchiveReviewDetails({ id }: { id: string }) {
@@ -491,6 +490,8 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
           <div><dt>Archive Recovery</dt><dd>{review.recovery ? words(review.recovery.status) : "Unrecorded"}</dd></div>
           {review.source.continuityRisk && <div><dt>Source-Continuity Risk</dt><dd>Recorded</dd></div>}
         </dl>
+        <ArchiveIntegrityDescription {...review.archive} />
+        <ArchiveBoundaryDescription boundaryEvidence={review.archive.boundaryEvidence} />
         <div className={styles.controls}>
           {review.source.archiveRequestId && <Link href={`/discs/requests/${encodeURIComponent(review.source.archiveRequestId)}`}>Archive Request</Link>}
           {review.source.discInspectionId && <Link href={`/discs/inspections/${encodeURIComponent(review.source.discInspectionId)}`}>Disc Inspection</Link>}

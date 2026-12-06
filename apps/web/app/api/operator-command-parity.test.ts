@@ -2684,6 +2684,11 @@ it("shares Media Item search, revision previews, keyed mutations, and replay bet
       changes: { title: "Unkeyed change" },
     }, itemId);
     expect(missingKey.status).toBe(400);
+    const missingRevision = await route({
+      mutationKey: "synthetic-unreviewed-media-item-edit",
+      changes: { title: "Unreviewed change" },
+    }, itemId);
+    expect(missingRevision.status).toBe(400);
     expect(access.catalog.listMediaItems({ ids: [itemId as MediaItemId] })[0]?.title)
       .toBe("Synthetic Extra Film");
     const updated = await fixture.run([
@@ -2823,10 +2828,11 @@ it("requires the same reviewed metadata change for an Episode linked to a Disc C
     }), episode.id, () => access, () => trustedOrigin);
     const updateArgs = ["media-item", "update", episode.id, "--key", key, "--title", changes.title];
     const cliRejection = await fixture.run(updateArgs);
-    expect(webRejection.status).toBe(409);
+    expect(webRejection.status).toBe(400);
     expect(cliRejection).toMatchObject({ exitCode: 2, result: { error: {
-      code: "MEDIA_ITEM_ACTION_REJECTED", message: (await webRejection.json()).error,
+      code: "MEDIA_ITEM_ACTION_REJECTED",
     } } });
+    expect(access.catalog.listMediaItems({ ids: [episode.id] })[0]?.title).toBe(episode.title);
     const update = (origin: string, acknowledgedRevision = preview.revision) => updateMediaItemRoute(new Request(url.origin + url.pathname, {
       method: "POST", headers: { "Content-Type": "application/json", host: url.host, origin },
       body: JSON.stringify({ changes, mutationKey: key, acknowledgedRevision }),
