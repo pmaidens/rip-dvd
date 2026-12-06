@@ -2629,6 +2629,8 @@ async function renderMutationDashboard(
           return Response.json({
             preview: {
               revision: "2026-09-22T12:00:00.000Z",
+              bindingId: "synthetic-dashboard-binding",
+              completedRevisionId: "synthetic-dashboard-revision",
               acknowledgementRequired: false,
               outputPath: null,
             },

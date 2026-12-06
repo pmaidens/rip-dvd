@@ -7,7 +7,7 @@ import {
   describeDetectedDiscArchiveAction,
   type ArchiveJobTiming,
   encodeOutputArtifactReferences,
-  encodeRequeueAvailability,
+  createEncodeRequeueAvailabilityReader,
   isArchiveRequestRetryable,
   parseCatalogReviewCursor,
   readCatalogReviewPage,
@@ -57,7 +57,6 @@ import type {
 } from "@rip-dvd/data-access";
 import {
   archiveBoundaryEvidenceFromRecord,
-  DVD_RECOVERY_EVIDENCE_ENCODING,
   isEncodeJobSafelyTerminal,
   withAuthoritativeDvdArchiveIntegrity,
   WORKER_KINDS,
@@ -361,6 +360,7 @@ export interface DashboardSnapshot {
 }
 
 export interface DashboardSnapshotOptions {
+  mediaLibraryPath?: string;
   activityLimit?: number;
   catalogReviewLimit?: number;
   catalogReviewCursor?: CatalogReviewArchiveListCursor;
@@ -782,14 +782,16 @@ function encodeFailureEvidencePresentation(
   };
 }
 
+type EncodeRetryAvailability = { eligible: boolean; reason: string | null };
+
 function encodeFailureRetryGuidance(
   job: EncodeJob,
-  canRetry: boolean,
+  availability: EncodeRetryAvailability,
   reportRetryability: EncodeJobFailureReport["retryability"] = "appropriate",
 ) {
   switch (job.status) {
     case "failed":
-      return canRetry
+      return availability.eligible
         ? {
             retryability: reportRetryability,
             detail: reportRetryability === "appropriate"
@@ -800,8 +802,7 @@ function encodeFailureRetryGuidance(
           }
         : {
             retryability: "not_appropriate" as const,
-            detail:
-              "Retry requires an active Disc Selection with completed Catalog Review.",
+            detail: availability.reason ?? "Retry requires an eligible playback binding.",
           };
     case "queued":
     case "running":
@@ -917,18 +918,18 @@ function encodeFailureSuggestedAction(
     case "cancellation_requested":
       return "Let the current Encode Job transition finish before deciding whether any further action is needed.";
     case "failed":
-      return "Review the current Encode Job and Disc Selection state. This report does not recommend retrying unchanged.";
+      return "Review the current playback binding and the Encode Job's retry requirements.";
   }
 }
 
 function encodeJobFailureReportInvestigation(
   job: EncodeJob,
   report: EncodeJobFailureReport,
-  canRetry: boolean,
+  availability: EncodeRetryAvailability,
 ): DashboardInvestigation {
   const retry = encodeFailureRetryGuidance(
     job,
-    canRetry,
+    availability,
     report.retryability,
   );
   const presentation = encodeFailureEvidencePresentation(report);
@@ -1075,9 +1076,9 @@ function workerIncidentInvestigation(
 
 function legacyEncodeJobInvestigation(
   job: EncodeJob,
-  canRetry: boolean,
+  availability: EncodeRetryAvailability,
 ): DashboardInvestigation {
-  const retry = encodeFailureRetryGuidance(job, canRetry);
+  const retry = encodeFailureRetryGuidance(job, availability);
   return {
     incidentId: `encode-job-failure:legacy:${job.id}`,
     worker: "Encode Worker",
@@ -1108,6 +1109,7 @@ function readDashboardSnapshotRecords(
   access: ConsistentReadAccess,
   {
     activityLimit,
+    mediaLibraryPath,
     catalogReviewLimit = activityLimit,
     catalogReviewCursor,
     catalogReviewView = "needs_review",
@@ -1489,20 +1491,6 @@ function readDashboardSnapshotRecords(
           ))],
         }),
   );
-  const terminalSelectionIds =
-    encodeJobSource.status === "loaded"
-      ? encodeJobSource.value
-          .filter((job) => isTerminalEncodeJobStatus(job.status))
-          .map((job) => job.discSelectionId)
-      : [];
-  const terminalRequeueSelectionSource = readSource(() =>
-    terminalSelectionIds.length === 0
-      ? []
-      : access.catalog.listDiscSelections({
-          ids: [...new Set(terminalSelectionIds)],
-          encodeEligibleOnly: true,
-        }),
-  );
   const relevantMediaItemIds =
     selectionSource.status === "error" ||
       correctedSelectionSource.status === "error"
@@ -1780,7 +1768,6 @@ function readDashboardSnapshotRecords(
     selectionSource.status === "error" ||
     selectionSupersessionSource.status === "error" ||
     correctedSelectionSource.status === "error" ||
-    terminalRequeueSelectionSource.status === "error" ||
     mediaItemSource.status === "error" ||
     profileSource.status === "error"
       ? unavailable<DashboardEncodeJob>()
@@ -1809,11 +1796,7 @@ function readDashboardSnapshotRecords(
           const profilesById = new Map(
             profileSource.value.map((profile) => [profile.id, profile]),
           );
-          const terminalRequeueSelectionIds = new Set(
-            terminalRequeueSelectionSource.value.map(
-              (selection) => selection.id,
-            ),
-          );
+          const readRequeueAvailability = createEncodeRequeueAvailabilityReader(access, mediaLibraryPath);
           const relationshipJobs = encodeJobLinkSource.value;
           const encodeJobsById = new Map(
             relationshipJobs.map((job) => [job.id, job]),
@@ -1882,20 +1865,10 @@ function readDashboardSnapshotRecords(
                     }
                   : undefined;
               const failureReports = failureReportsByJobId.get(job.id) ?? [];
-              const requeue = encodeRequeueAvailability(
-                access,
-                job,
-                terminalRequeueSelectionIds.has(job.discSelectionId),
-                selection !== undefined &&
-                    evidenceHeadersByArchiveId.has(
-                      selection.originalDiscArchiveId,
-                    )
-                  ? DVD_RECOVERY_EVIDENCE_ENCODING
-                  : undefined,
-              );
+              const requeue = readRequeueAvailability(job, selection, profile);
               const canRequeue = requeue.eligible;
               const structuredInvestigations = failureReports.map((report) =>
-                encodeJobFailureReportInvestigation(job, report, canRequeue)
+                encodeJobFailureReportInvestigation(job, report, requeue)
               );
               const primaryFailureIsUnclassified = job.status === "failed" &&
                 includeInvestigations &&
@@ -1907,7 +1880,7 @@ function readDashboardSnapshotRecords(
               const investigations = [
                 ...structuredInvestigations,
                 ...(primaryFailureIsUnclassified
-                  ? [legacyEncodeJobInvestigation(job, canRequeue)]
+                  ? [legacyEncodeJobInvestigation(job, requeue)]
                   : []),
               ];
               const failedOutputPage = access.encodeJobs.listValidationFailedOutputSummaries(job.id, { limit: DASHBOARD_ENCODE_OUTPUT_ARTIFACT_LIMIT + 1 });

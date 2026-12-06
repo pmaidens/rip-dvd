@@ -1170,6 +1170,7 @@ export const archivePlaybackHistory = sqliteTable("archive_playback_history", {
 }, (table) => [
   index("archive_playback_history_archive_idx").on(table.archiveId, table.sequence),
   index("archive_playback_history_reviewed_idx").on(table.archiveId, table.sourceRevision, table.mappingId, table.reviewed, table.sequence),
+  index("archive_playback_history_binding_idx").on(sql`json_extract(${table.value}, '$.binding.id')`, table.sequence),
 ]);
 
 export const legacyCatalogLayouts = sqliteTable("legacy_catalog_layouts", {
@@ -2734,6 +2735,8 @@ export const encodeJobs = sqliteTable(
       .notNull()
       .references(() => encodingProfiles.id, { onDelete: "restrict" }),
     expectedSourceDecision: text("expected_source_decision", { mode: "json" }).$type<EncodeSourceDecision>(),
+    catalogBinding: text("catalog_binding", { mode: "json" }).$type<import("../archive-playback.js").EncodeCatalogBinding>(),
+    requeueGeneration: integer("requeue_generation").notNull().default(0),
     outputPath: text("output_path").notNull(),
     reservesOutputPath: integer("reserves_output_path", { mode: "boolean" })
       .notNull()

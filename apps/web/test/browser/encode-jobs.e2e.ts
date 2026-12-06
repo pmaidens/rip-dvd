@@ -306,13 +306,13 @@ test("queues a mixed worklist after resolving a new shared profile", async ({
   await search.fill(`Queue new ${variant}`);
   await search.press("Enter");
   const newSelection = manager.getByRole("checkbox", {
-    name: `Select Queue new ${variant} (2026) · DVD main feature`,
+    name: `Select Queue new ${variant} (2026) · DVD title 1`,
   });
   await tabTo(page, newSelection);
   await expectVisibleKeyboardFocus(newSelection);
   await page.keyboard.press("Space");
   await expect(newSelection).toBeChecked();
-  await checkSelection(`Queue failed ${variant}`, "DVD main feature");
+  await checkSelection(`Queue failed ${variant}`, "DVD title 1");
   await checkSelection(`Queue second ${variant}`, "DVD title 1");
   await checkSelection(`Queue conflict ${variant}`, "DVD title 2");
 
@@ -320,7 +320,7 @@ test("queues a mixed worklist after resolving a new shared profile", async ({
   await expectVisibleKeyboardFocus(reEncode);
   await page.keyboard.press("Enter");
   await expect(reEncode).toHaveAttribute("aria-pressed", "true");
-  await checkSelection(`Queue completed ${variant}`, "DVD main feature");
+  await checkSelection(`Queue completed ${variant}`, "DVD title 1");
   await expect(manager.getByText("5 selected", { exact: true }).first())
     .toBeVisible();
 
@@ -368,7 +368,8 @@ test("queues a mixed worklist after resolving a new shared profile", async ({
     const url = new URL(response.url());
     return url.pathname === "/api/encode-jobs" &&
       url.searchParams.get("encodingProfileId") !== null &&
-      url.searchParams.has("resolveDiscSelectionId");
+      url.searchParams.getAll("resolveBindingId").length === 5 &&
+      url.searchParams.getAll("resolveCompletedRevisionId").length === 5;
   });
   await profile.selectOption({
     label: `Queue alternate profile ${variant} · Version 1`,
@@ -406,7 +407,8 @@ test("queues a mixed worklist after resolving a new shared profile", async ({
       response.url().endsWith("/api/encode-jobs") &&
       (method === "POST" || method === "PATCH")
     ) {
-      const body = response.request().postDataJSON() as { action?: unknown };
+      const body = response.request().postDataJSON() as { action?: unknown; bindingId?: unknown; completedRevisionId?: unknown };
+      expect(body).toMatchObject({ bindingId: expect.any(String), completedRevisionId: expect.any(String) });
       mutations.push({
         action: typeof body.action === "string" ? body.action : null,
         method,

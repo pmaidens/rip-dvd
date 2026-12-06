@@ -39,7 +39,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createNodeDvdCopyRunner } from "../../archive-worker/src/dvd-archiver";
 import { DVD_READ_FAILURE_RESULT_PREFIX } from "../../archive-worker/src/dvd-recovery-contracts";
-import { markArchiveWithDvdRecoveryEvidence } from "../../operator-cli/src/operator-workflow.test-support";
+import { seedReviewedMovieEncoding } from "../../operator-cli/src/archive-playback.test-support";
+import { createOperatorWorkflowFixture, markArchiveWithDvdRecoveryEvidence } from "../../operator-cli/src/operator-workflow.test-support";
 
 import {
   catalogReviewActivityRevision,
@@ -429,9 +430,13 @@ describe("readDashboardSnapshot", () => {
     expect(revision()).not.toBe(runningRevision);
   });
 
-  it("maps every structured Encode failure reason without exposing diagnostics", () => {
-    const access = dataAccessFixture.create();
-    const { job } = seedEncodeJob(access);
+  it("maps every structured Encode failure reason without exposing diagnostics", async ({ onTestFinished }) => {
+    const fixture = createOperatorWorkflowFixture();
+    onTestFinished(() => fixture.dispose());
+    const { access, selection, profile } = await seedReviewedMovieEncoding(fixture);
+    onTestFinished(() => access.close());
+    const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
+      outputPath: join(fixture.mediaLibraryPath, "synthetic-failure-details.mkv") });
     const reports = [
       {
         reasonCode: "input_unavailable",

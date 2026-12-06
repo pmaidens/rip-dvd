@@ -666,17 +666,28 @@ codes and exit status 2.
 
 # Encode Job commands
 
-Use `encode-queue` to read eligible Disc Selections, active DVD video Encoding
-Profiles, suggested output paths, and paged `not_encoded` or `re_encode`
-history. Supply `--encoding-profile-id` to see each row's `queueAction`, with an
-eligibility reason when blocked. `--query`, `--selection-offset`, and
-`--profile-offset` narrow or page the result. `encode-resolve` accepts up to 100
-repeated `--disc-selection-id` flags and reports the logical job for each one
-under the chosen profile. `inspect encode-jobs [id]` gives status, failure
-reports, actions, and history; `wait encode-jobs <id> --timeout-ms <n>` waits
-without cancelling work. When a suggested path is reserved, `queueAction`
-names that conflict and exposes an eligible `enqueue-with-output-path`
-alternate requiring `outputPath`.
+Use `encode-queue` to read current playback bindings, their completed Disc
+Catalog revisions, active DVD video Encoding Profiles, suggested output paths,
+and paged `not_encoded` or `re_encode` history. Supply `--encoding-profile-id`
+to read each row's `queueAction`, including its reason when blocked. Use
+`--query`, `--selection-offset`, and `--profile-offset` to narrow or page the
+result.
+
+`encode-resolve` accepts up to 100 pairs. The nth `--binding-id` goes with the
+nth `--completed-revision-id`. Each result in `resolvedBindings` reports the
+input pair, its current readiness and the logical job for the chosen profile.
+Repeated pairs retain their submitted positions. On `encode-readiness <archive-id>`,
+`catalog.bindings` reports the current completed revision and the readiness
+and source decision for each saved playback binding. Copy the current pair
+into a fresh enqueue request. Use `encode-requeue-preview` for the applicable pair,
+source decision and replacement acknowledgement on an existing job. Pass both
+binding flags to preview a specific current binding for that job. When
+`expectedSourceDecision` contains a decision, pass it as JSON using `--source-decision`.
+
+`inspect encode-jobs [id]` gives status, failure reports, actions, and history.
+`wait encode-jobs <id> --timeout-ms <n>` waits without cancelling work. When a
+suggested path is reserved, `queueAction` names the conflict and offers an
+`enqueue-with-output-path` action.
 
 Every Encode Job mutation requires a key created before submission. Generate
 one with `rip-dvd generate-key` and keep it for retries. The same key
@@ -686,12 +697,13 @@ Each successful mutation returns `job.id` and `work: { kind: "encode-jobs", id }
 
 ```sh
 rip-dvd encode-queue --encoding-profile-id <profile-id>
-rip-dvd encode-resolve --encoding-profile-id <profile-id> --disc-selection-id <selection-id>
-rip-dvd encode-enqueue --key <key> --disc-selection-id <selection-id> --encoding-profile-id <profile-id> --output-path /media/movies/example.mkv
+rip-dvd encode-resolve --encoding-profile-id <profile-id> --binding-id <binding-id> --completed-revision-id <revision-id>
+rip-dvd encode-enqueue --key <key> --binding-id <binding-id> --completed-revision-id <revision-id> --encoding-profile-id <profile-id> --output-path /media/movies/example.mkv
 rip-dvd encode-cancel --key <key> --encode-job-id <job-id>
-rip-dvd encode-requeue --key <new-key> --encode-job-id <job-id>
+rip-dvd encode-requeue-preview --encode-job-id <job-id>
+rip-dvd encode-requeue --key <new-key> --encode-job-id <job-id> --binding-id <binding-id> --completed-revision-id <revision-id>
 rip-dvd encode-requeue-preview --encode-job-id <completed-job-id>
-rip-dvd encode-requeue --key <new-key> --encode-job-id <completed-job-id> --revision <preview-revision> --acknowledge
+rip-dvd encode-requeue --key <new-key> --encode-job-id <completed-job-id> --binding-id <binding-id> --completed-revision-id <revision-id> --revision <preview-revision> --acknowledge
 rip-dvd encode-output inspect encode-output-v1.published.<encode-job-id>
 rip-dvd encode-output intervals encode-output-v1.published.<encode-job-id> --json '{"assessmentIdentity":"<recorded-assessment-id>","titleIdentityObservationId":"<recorded-observation-id>","intervalIndexes":[0]}'
 rip-dvd encode-output acknowledge-inspection encode-output-v1.published.<encode-job-id> --key <key> --json '{"acknowledged":true,"reviewToken":"<operatorInspection.reviewToken>"}'
@@ -885,11 +897,11 @@ Profile, including after completion. Use `encode-requeue` for a terminal job.
 If another job reserves its output path, supply `--output-path` with a safe
 path inside the configured media library when requeueing a failed or cancelled
 job. Queue and detail results expose this as an alternate action requiring
-`outputPath`. A completed job keeps its output path; a different `--output-path` is
-rejected so the worker can apply its existing replacement checks. Requeueing a
-completed job or a failed replacement first requires `encode-requeue-preview`.
-Pass its `revision` with `--acknowledge`; a later job change returns
-`STALE_ENCODE_PREVIEW`. Queue and detail actions list these required inputs and
+`outputPath`. A replacement keeps its stored output path and requires that path
+to be inside the current media library. Requeueing a completed job or a failed
+replacement first requires `encode-requeue-preview`. Pass its opaque `revision`
+with `--acknowledge`. An obsolete revision returns `STALE_ENCODE_PREVIEW`.
+Queue and detail actions list these required inputs and
 the preview action. Running cancellation remains cooperative; the worker
 settles it after observing the request. Malformed inputs return exit 2 with a
 JSON error. Database or configuration failures return exit 1.
@@ -952,21 +964,20 @@ returns all blocking reasons, and unavailable inspection succeeds with JSON
 Inspect source readiness with `rip-dvd encode-readiness <archive-id>`. Omit the
 archive ID to list archive choices, using `--offset <n>` for later pages.
 The result reports current evidence identities, every blocker in priority
-order, and each selection's concrete content, assessment and acceptance.
-`sourceReady` describes source evidence only. New-format admission remains
-closed even when the source is ready. Historical archives return
-`applicable: false` and retain their existing encoding path.
+order, and each saved playback binding's content, assessment and acceptance.
+`sourceReady` describes source evidence only. Admission for
+`dvd-recovery-evidence-v1` remains closed even when the source is ready. The
+legacy `selections` field remains available for inspecting selection evidence.
 
-For evidence-format archives, `encode-readiness <archive-id>` returns
-`selections[].expectedSourceDecision`. Pass that complete object as JSON in
-`encode-enqueue --source-decision '<object>'`. Requeue preview returns the same
-object for `encode-requeue --source-decision '<object>'`. Requests require the
-reviewed checkpoint, concrete selection, assessment and applicable acceptance
-identities. Stale requests return current identities and every current blocker
+Use `catalog.bindings[].current` to get the binding ID, completed revision
+and `expectedSourceDecision` for fresh enqueue. When that decision is present,
+pass it as JSON using `encode-enqueue --source-decision '<object>'`. For
+requeue, use the pair and decision from `encode-requeue-preview`. The decision
+records the reviewed checkpoint, concrete content, assessment and applicable
+acceptance identities. Stale requests return current identities and blockers
 without queueing work. Mutation keys bind these identities as well as output
 settings. Matching source decisions survive compression-only changes and
-ordinary retries. New-format admission remains closed until the full core path
-passes its release gate.
+ordinary retries.
 
 Encode Job inspection includes `claimSnapshots` and a `claimSnapshotPage` with
 `limit`, `offset`, and `nextOffset`. Each new-format winning claim retains its

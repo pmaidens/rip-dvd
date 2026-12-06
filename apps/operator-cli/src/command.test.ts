@@ -1,3 +1,4 @@
+import { seedReviewedMovieEncoding } from "./archive-playback.test-support.js";
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -1699,14 +1700,7 @@ it("accepts Media Item JSON from stdin and files in the server-local executable"
 
 it("manages Encode Jobs through keyed commands and retains replay and later history", async () => {
   const current = fixture();
-  const { archive, correctedSelection } = seedCatalogReviewForReadFixture(current);
-  const setup = current.openAccess();
-  setup.catalog.completeCatalogReview(
-    archive.id,
-    setup.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
-    "reviewed_with_selections",
-  );
-  const profile = setup.encodingProfiles.list({ mediaDomain: "dvd_video", activeOnly: true })[0]!;
+  const { selection, pair, pairArgs, access: setup, profile } = await seedReviewedMovieEncoding(current);
   const secondProfile = setup.encodingProfiles.create({
     key: "synthetic-second-encode",
     displayName: "Second synthetic encode",
@@ -1719,12 +1713,12 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
   expect(queue.exitCode).toBe(0);
   expect(queue.result).toMatchObject({
     selections: expect.arrayContaining([expect.objectContaining({
-      id: correctedSelection.id,
+      id: selection.id,
       queueAction: {
         name: "enqueue",
         eligible: true,
         requiredInputs: [
-          "mutationKey", "discSelectionId", "encodingProfileId", "outputPath",
+          "mutationKey", "bindingId", "completedRevisionId", "encodingProfileId", "outputPath",
         ],
         reason: null,
         blockingReasons: [],
@@ -1733,18 +1727,18 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
   });
   const resolved = await current.run([
     "encode-resolve", "--encoding-profile-id", profile.id,
-    "--disc-selection-id", correctedSelection.id,
+    ...pairArgs,
   ]);
-  expect(resolved.result).toEqual({
-    resolvedDiscSelections: [{ discSelectionId: correctedSelection.id, logicalJob: null }],
+  expect(resolved.result).toMatchObject({
+    resolvedBindings: [{ ...pair, logicalJob: null, blockingReasons: [] }],
   });
 
   const outputPath = (queue.result as {
     selections: { id: string; suggestedOutputPath: string }[];
-  }).selections.find(({ id }) => id === correctedSelection.id)!.suggestedOutputPath;
+  }).selections.find(({ id }) => id === selection.id)!.suggestedOutputPath;
   const enqueueArgs = [
     "encode-enqueue", "--key", "synthetic-encode-key-1",
-    "--disc-selection-id", correctedSelection.id,
+    ...pairArgs,
     "--encoding-profile-id", profile.id,
     "--output-path", outputPath,
   ];
@@ -1757,11 +1751,11 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
   const jobId = (queued.result as { job: { id: string } }).job.id;
   expect((await current.run(["encode-queue", "--encoding-profile-id", secondProfile.id])).result)
     .toMatchObject({ selections: expect.arrayContaining([expect.objectContaining({
-      id: correctedSelection.id,
+      id: selection.id,
       queueAction: {
         name: "enqueue", eligible: false,
         requiredInputs: [
-          "mutationKey", "discSelectionId", "encodingProfileId", "outputPath",
+          "mutationKey", "bindingId", "completedRevisionId", "encodingProfileId", "outputPath",
         ],
         reason: "Suggested output path is reserved; choose another path.",
         blockingReasons: [{
@@ -1772,7 +1766,7 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
           name: "enqueue-with-output-path",
           eligible: true,
           requiredInputs: [
-            "mutationKey", "discSelectionId", "encodingProfileId", "outputPath",
+            "mutationKey", "bindingId", "completedRevisionId", "encodingProfileId", "outputPath",
           ],
           reason: "Choose an unreserved output path inside the media library.",
           blockingReasons: [],
@@ -1809,7 +1803,7 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
 
   const competing = await current.run([
     "encode-enqueue", "--key", "synthetic-encode-key-2",
-    "--disc-selection-id", correctedSelection.id,
+    ...pairArgs,
     "--encoding-profile-id", secondProfile.id,
     "--output-path", outputPath,
   ]);
@@ -1817,14 +1811,15 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
   const alternateAction = {
     name: "requeue-with-output-path",
     eligible: true,
-    requiredInputs: ["mutationKey", "encodeJobId", "outputPath"],
+    requiredInputs: ["mutationKey", "encodeJobId", "bindingId", "completedRevisionId", "outputPath"],
     blockingReasons: [],
   };
   expect((await current.run(["encode-queue", "--encoding-profile-id", profile.id])).result)
     .toMatchObject({ selections: expect.arrayContaining([expect.objectContaining({
-      id: correctedSelection.id,
+      id: selection.id,
       queueAction: expect.objectContaining({
         name: "requeue", eligible: false,
+        blockingReasons: [expect.objectContaining({ code: "ENCODE_OUTPUT_PATH_RESERVED" })],
         alternate: expect.objectContaining(alternateAction),
       }),
     })]) });
@@ -1836,12 +1831,12 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
       }),
     ]) } });
   const blocked = await current.run([
-    "encode-requeue", "--key", "synthetic-requeue-key-1", "--encode-job-id", jobId,
+    "encode-requeue", "--key", "synthetic-requeue-key-1", "--encode-job-id", jobId, ...pairArgs,
   ]);
   expect(blocked.result).toMatchObject({ error: { code: "ENCODE_JOB_REJECTED" } });
   const replacementPath = `${current.mediaLibraryPath}/synthetic-retry.mkv`;
   const requeueArgs = [
-    "encode-requeue", "--key", "synthetic-requeue-key-1", "--encode-job-id", jobId,
+    "encode-requeue", "--key", "synthetic-requeue-key-1", "--encode-job-id", jobId, ...pairArgs,
     "--output-path", replacementPath,
   ];
   const requeued = await current.run(requeueArgs);
@@ -1865,14 +1860,14 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
         name: "requeue",
         eligible: true,
         requiredInputs: [
-          "mutationKey", "encodeJobId", "expectedRevision",
+          "mutationKey", "encodeJobId", "bindingId", "completedRevisionId", "expectedRevision",
           "acknowledgeReplacement",
         ],
         blockingReasons: [],
         preview: {
           name: "preview-requeue",
           requiredInputs: ["encodeJobId"],
-          provides: ["expectedRevision"],
+          provides: ["bindingId", "completedRevisionId", "expectedRevision"],
         },
       })]),
     },
@@ -1889,7 +1884,7 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
   });
   expect((await current.run([
     "encode-requeue", "--key", "synthetic-completed-missing-ack",
-    "--encode-job-id", jobId,
+    "--encode-job-id", jobId, ...pairArgs,
   ])).result).toMatchObject({ error: { code: "ENCODE_JOB_REJECTED" } });
   const refresh = current.openAccess();
   refresh.encodeJobs.requeue(jobId as EncodeJobId);
@@ -1899,7 +1894,7 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
   refresh.close();
   expect((await current.run([
     "encode-requeue", "--key", "synthetic-completed-stale-key",
-    "--encode-job-id", jobId,
+    "--encode-job-id", jobId, ...pairArgs,
     "--revision", (stalePreview.result as { revision: string }).revision,
     "--acknowledge",
   ])).result).toMatchObject({ error: { code: "STALE_ENCODE_PREVIEW" } });
@@ -1909,7 +1904,7 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
   const currentRevision = (currentPreview.result as { revision: string }).revision;
   expect((await current.run([
     "encode-requeue", "--key", "synthetic-completed-path-key",
-    "--encode-job-id", jobId,
+    "--encode-job-id", jobId, ...pairArgs,
     "--output-path", `${current.mediaLibraryPath}/unsupported-change.mkv`,
     "--revision", currentRevision,
     "--acknowledge",
@@ -1918,20 +1913,20 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
     .toMatchObject({ item: { status: "completed" } });
   expect((await current.run(["encode-queue", "--history-group", "re_encode", "--encoding-profile-id", profile.id])).result)
     .toMatchObject({ selections: expect.arrayContaining([expect.objectContaining({
-      id: correctedSelection.id,
+      id: selection.id,
       queueAction: {
         name: "requeue",
         eligible: true,
         reason: null,
         requiredInputs: [
-          "mutationKey", "encodeJobId", "expectedRevision",
+          "mutationKey", "encodeJobId", "bindingId", "completedRevisionId", "expectedRevision",
           "acknowledgeReplacement",
         ],
         blockingReasons: [],
         preview: {
           name: "preview-requeue",
           requiredInputs: ["encodeJobId"],
-          provides: ["expectedRevision"],
+          provides: ["bindingId", "completedRevisionId", "expectedRevision"],
         },
       },
     })]) });
@@ -1957,7 +1952,7 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
     .toMatchObject({ outcome: "settled", current: { status: "cancelled" } });
   const replacementArgs = [
     "encode-requeue", "--key", "synthetic-completed-requeue-key",
-    "--encode-job-id", jobId, "--revision", currentRevision, "--acknowledge",
+    "--encode-job-id", jobId, ...pairArgs, "--revision", currentRevision, "--acknowledge",
   ];
   const replacement = await current.run(replacementArgs);
   expect(replacement.result).toMatchObject({
@@ -1968,19 +1963,12 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
 
 it("returns one durable Encode Job to concurrent processes using the same key", async () => {
   const current = fixture();
-  const { archive, correctedSelection } = seedCatalogReviewForReadFixture(current);
-  const setup = current.openAccess();
-  setup.catalog.completeCatalogReview(
-    archive.id,
-    setup.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
-    "reviewed_with_selections",
-  );
-  const profile = setup.encodingProfiles.list({ mediaDomain: "dvd_video", activeOnly: true })[0]!;
+  const { selection, pairArgs, access: setup, profile } = await seedReviewedMovieEncoding(current);
   setup.close();
   const entry = fileURLToPath(new URL("../dist/entry.js", import.meta.url));
   const args = [
     entry, "encode-enqueue", "--key", "synthetic-concurrent-encode-key",
-    "--disc-selection-id", correctedSelection.id,
+    ...pairArgs,
     "--encoding-profile-id", profile.id,
     "--output-path", `${current.mediaLibraryPath}/concurrent.mkv`,
   ];
@@ -2007,7 +1995,7 @@ it("returns one durable Encode Job to concurrent processes using the same key", 
   expect(second.status).toBe(0);
   expect(second.result).toEqual(first.result);
   const check = current.openAccess();
-  expect(check.encodeJobs.listForDiscSelection(correctedSelection.id)).toHaveLength(1);
+  expect(check.encodeJobs.listForDiscSelection(selection.id)).toHaveLength(1);
   check.close();
 });
 
@@ -2221,48 +2209,11 @@ it("inspects full attempts and keeps request intent separate from job attempts",
 
 it("reports encode action eligibility and correction evidence through the public command", async () => {
   const current = fixture();
-  const access = current.openAccess();
-  const drive = access.catalog.upsertOpticalDrive({
-    devicePath: "/dev/synthetic-drive", isEnabled: true, isPresent: true,
-  });
-  const disc = access.catalog.registerDetectedDisc({
-    opticalDriveId: drive.id, discKind: "dvd", fingerprint: "synthetic-encode-disc",
-  });
-  access.catalog.updateDetectedDiscStatus(disc.id, "scanned");
-  access.archiveRequests.create({ detectedDiscId: disc.id });
-  const started = beginSettledDiscInspectionForTest(access, {
-    opticalDriveId: drive.id, mediaGeneration: "synthetic-encode-generation",
-    mediaCapacityBytes: 2_048,
-  });
-  access.discInspections.record(started.claim, {
-    type: "metadata", volumeLabel: "SYNTHETIC_DISC", titleCount: 0, chapterCount: 0,
-    audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 2_048,
-  });
-  const inspection = access.discInspections.record(started.claim, {
-    type: "complete", detectedDiscId: disc.id,
-  });
-  started.restoreSystemTime();
-  const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
-  const completed = access.archiveJobs.publish(claim, {
-    archivePath: "/synthetic/original.iso", sizeBytes: 2_048,
-    boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(2_048),
-    integrityEvidence: createCleanReadArchiveIntegrityEvidence("dvd-recovery-v1"),
-  });
-  const archive = access.catalog.listOriginalDiscArchives({ ids: [completed.originalDiscArchiveId!] })[0]!;
-  const item = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic Movie" });
-  const selection = access.catalog.createDiscSelection({
-    originalDiscArchiveId: archive.id, mediaItemId: item.id,
-    sourceIdentity: { kind: "main_feature" },
-  });
-  const revisedArchive = access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!;
-  access.catalog.completeCatalogReview(archive.id, revisedArchive.updatedAt, "reviewed_with_selections");
-  const profile = access.encodingProfiles.create({
-    key: "synthetic-encode", displayName: "Synthetic encode", mediaDomain: "dvd_video",
-    settings: { preset: "Fast 480p30" },
-  });
+  const { access, selection, profile } = await seedReviewedMovieEncoding(current);
+  const outputPath = join(current.mediaLibraryPath, "synthetic-output.mkv");
   const job = access.encodeJobs.enqueue({
     discSelectionId: selection.id, encodingProfileId: profile.id,
-    outputPath: "/synthetic/output.mkv",
+    outputPath,
   });
   access.close();
 
@@ -2283,7 +2234,7 @@ it("reports encode action eligibility and correction evidence through the public
     ]),
   } });
   const serializedResult = JSON.stringify(result.result);
-  expect(serializedResult).not.toContain("/synthetic/output.mkv");
+  expect(serializedResult).not.toContain(outputPath);
   expect(serializedResult).not.toContain("outputValidationFilesystemIdentity");
 
   const writer = current.openAccess();

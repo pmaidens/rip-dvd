@@ -23,23 +23,31 @@ function normalizedAbsolutePath(value: string): string | null {
   return `/${segments.join("/")}`;
 }
 
-export function mediaOutputPath(
-  value: unknown,
-  mediaLibraryPath: string,
-): string | null {
+export function parseMediaOutputPath(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const requested = value.trim();
   if (requested.length === 0 || requested.length > 4_096) return null;
-  const library = normalizedAbsolutePath(mediaLibraryPath);
   const outputPath = normalizedAbsolutePath(requested);
+  return outputPath?.toLowerCase().endsWith(".mkv") ? outputPath : null;
+}
+
+export function mediaOutputPath(value: unknown, mediaLibraryPath: string): string | null {
+  const outputPath = parseMediaOutputPath(value);
+  const library = normalizedAbsolutePath(mediaLibraryPath);
   if (
     library === null ||
     outputPath === null ||
     library === "/" ||
-    !outputPath.startsWith(`${library}/`) ||
-    !outputPath.toLowerCase().endsWith(".mkv")
+    !outputPath.startsWith(`${library}/`)
   ) return null;
   return outputPath;
+}
+
+export function encodeRequeueOutputBlockingReason(path: string, mediaLibraryPath?: string) {
+  return mediaLibraryPath === undefined || mediaOutputPath(path, mediaLibraryPath) !== null ? null : {
+    code: "ENCODE_OUTPUT_PATH_UNAVAILABLE",
+    message: "The Encode Job's output must be an MKV path inside the current media library.",
+  };
 }
 
 export function suggestedMediaOutputPath(input: {

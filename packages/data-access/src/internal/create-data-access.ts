@@ -4,7 +4,7 @@ import type { CatalogAccess } from "../types.js";
 import type { ArchiveReviewHistoryCollection, ArchiveReviewHistoryFilter } from "../types.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { findArchiveDiscRecordIds, readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
-import { StaleArchivingReviewError } from "../errors.js";
+import { StaleArchivingReviewError, StaleEncodeRequeuePreviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
 import { createLegacyCatalogHistory } from "./legacy-catalog-history.js";
@@ -46,6 +46,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { encodeRequeueRevision } from "../encode-requeue-preview.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -1790,9 +1791,11 @@ export function createDataAccessInternal(
       );
   }
 
-  function encodeEnqueueSemanticInput(input: import("../types.js").EncodeJobEnqueueInput) {
+  function encodeEnqueueSemanticInput(input: import("../types.js").EncodeJobEnqueueReplayInput) {
     return JSON.stringify({
-      discSelectionId: input.discSelectionId,
+      ...(input.catalogBinding === undefined
+        ? { discSelectionId: input.discSelectionId }
+        : { catalogBinding: input.catalogBinding }),
       encodingProfileId: input.encodingProfileId,
       outputPath: requireNonEmpty(input.outputPath, "outputPath"),
       priority: input.priority ?? 0,
@@ -1812,10 +1815,25 @@ export function createDataAccessInternal(
       priority: options?.priority ?? null,
       expectedRevision: options?.expectedRevision ?? null,
       acknowledgeReplacement: options?.acknowledgeReplacement ?? false,
+      ...(options?.catalogBinding === undefined ? {} : { catalogBinding: options.catalogBinding }),
       ...(options?.expectedSourceDecision === undefined ? {} : {
         expectedSourceDecision: JSON.parse(canonicalPublicationJson(options.expectedSourceDecision)),
       }),
     });
+  }
+
+  function requireCurrentEncodeRequeueRevision(
+    current: EncodeJob,
+    options?: EncodeJobRequeueOptions,
+  ) {
+    if (options?.expectedRevision === undefined) return;
+    const revision = encodeRequeueRevision(current);
+    if (options.expectedRevision !== revision) {
+      throw new StaleEncodeRequeuePreviewError(
+        { encodeJobId: current.id, ...options.catalogBinding },
+        { revision, status: current.status },
+      );
+    }
   }
 
   const hasDvdRecoveryEvidenceSchema = sqlite.prepare(`
@@ -2673,7 +2691,15 @@ export function createDataAccessInternal(
     with requested_selection as (
       select
         ? as has_completed_encode,
-        ? as search_pattern
+        ? as search_pattern,
+        ? as bindings
+    ),
+    requested_binding as materialized (
+      select
+        json_extract(value, '$.discSelectionId') as selection_id,
+        json_extract(value, '$.bindingId') as binding_id,
+        json_extract(value, '$.sourceDescription') as source_description
+      from json_each((select bindings from requested_selection))
     ),
     completed_selection_history as (
       select distinct history_job.disc_selection_id
@@ -2685,6 +2711,7 @@ export function createDataAccessInternal(
     eligible_selection as (
       select
         disc_selection.id,
+        requested_binding.binding_id,
         reviewed_archive.catalog_reviewed_at,
         rip_dvd_normalize_media_item_title(media_item.title)
           as normalized_media_title,
@@ -2692,12 +2719,12 @@ export function createDataAccessInternal(
         rip_dvd_normalize_media_item_title(
           media_item.title || ' ' ||
           coalesce(cast(media_item.year as text), '') || ' ' ||
-          rip_dvd_disc_selection_source_description(
+          coalesce(requested_binding.source_description, rip_dvd_disc_selection_source_description(
             disc_selection.kind,
             disc_selection.title_number,
             disc_selection.chapter_start,
             disc_selection.chapter_end
-          )
+          ))
         ) as searchable_details,
         case when completed_selection_history.disc_selection_id is null
           then 0 else 1 end as has_completed_encode
@@ -2708,10 +2735,15 @@ export function createDataAccessInternal(
         on media_item.id = disc_selection.media_item_id
       left join completed_selection_history
         on completed_selection_history.disc_selection_id = disc_selection.id
+      left join requested_binding on requested_binding.selection_id = disc_selection.id
       where disc_selection.is_catalog_active = 1
         and reviewed_archive.catalog_review_outcome =
           'reviewed_with_selections'
         and reviewed_archive.legacy_cutover_pending = 0
+        and (
+          (select bindings from requested_selection) is null or
+          requested_binding.binding_id is not null
+        )
         ${dvdRecoveryEvidenceEncodeExclusion.rawSql}
     ),
     queue_counts as (
@@ -2741,6 +2773,7 @@ export function createDataAccessInternal(
     queue_page as (
       select
         id,
+        binding_id,
         catalog_reviewed_at,
         normalized_media_title,
         media_year
@@ -2753,14 +2786,16 @@ export function createDataAccessInternal(
           then normalized_media_title end,
         case when requested_selection.has_completed_encode = 1
           then media_year end,
-        id
+        id,
+        binding_id
       limit ? offset ?
     )
     select
       queue_counts.not_encoded,
       queue_counts.re_encode,
       matching_count.total,
-      queue_page.id
+      queue_page.id,
+      queue_page.binding_id
     from queue_counts
     cross join matching_count
     cross join requested_selection
@@ -2772,7 +2807,8 @@ export function createDataAccessInternal(
         then queue_page.normalized_media_title end,
       case when requested_selection.has_completed_encode = 1
         then queue_page.media_year end,
-      queue_page.id
+      queue_page.id,
+      queue_page.binding_id
   `);
 
   function getCatalogReviewCoverage(
@@ -6173,19 +6209,7 @@ export function createDataAccessInternal(
       }, { behavior: "immediate" }),
     progressDetailsChanged: (current, previous) =>
       current?.phase !== previous?.phase,
-    requeue: (id, expectedStatus, current, update, options) => {
-      const effectiveOutputPath =
-        expectedStatus === "completed" || current.replaceExistingOutput
-          ? current.outputPath
-          : options?.outputPath;
-      const keepsOutputPath =
-        effectiveOutputPath === undefined ||
-        effectiveOutputPath === current.outputPath;
-      const preservesTerminalReplacement =
-        expectedStatus !== "completed" &&
-        keepsOutputPath &&
-        current.replaceExistingOutput;
-      const targetOutputPath = effectiveOutputPath ?? current.outputPath;
+    requeue: (id, expectedStatus, _current, update, options) => {
       return database.transaction((transaction) => {
         const semanticInput = encodeRequeueSemanticInput(id, options);
         const replay = replayEncodeMutation(
@@ -6194,33 +6218,24 @@ export function createDataAccessInternal(
         );
         if (replay) return replay;
         options?.assertSourceDecision?.();
-        requireDvdRecoveryEvidenceEncodingAvailableForEncodeJob(
-          transaction,
-          id,
-        );
-        if (
-          options?.mutationKey !== undefined &&
-          (expectedStatus === "completed" || current.replaceExistingOutput)
-        ) {
-          const latest = transaction.select({
-            status: encodeJobs.status,
-            replaceExistingOutput: encodeJobs.replaceExistingOutput,
-            updatedAt: encodeJobs.updatedAt,
-          }).from(encodeJobs).where(eq(encodeJobs.id, id)).get();
+        requireDvdRecoveryEvidenceEncodingAvailableForEncodeJob(transaction, id);
+        const current = transaction.select().from(encodeJobs).where(eq(encodeJobs.id, id)).get();
+        if (current) requireCurrentEncodeRequeueRevision(current, options);
+        if (current?.status !== expectedStatus) return undefined;
+        const replacesOutput = current.status === "completed" || current.replaceExistingOutput;
+        const effectiveOutputPath = replacesOutput ? current.outputPath : options?.outputPath;
+        const keepsOutputPath = effectiveOutputPath === undefined || effectiveOutputPath === current.outputPath;
+        const preservesTerminalReplacement = current.status !== "completed" && current.replaceExistingOutput;
+        const targetOutputPath = effectiveOutputPath ?? current.outputPath;
+        if (options?.mutationKey !== undefined && replacesOutput) {
           if (options.acknowledgeReplacement !== true || !options.expectedRevision) {
-            throw new DomainInvariantError(
-              "Encode Job replacement consequences must be acknowledged",
-            );
+            throw new DomainInvariantError("Encode Job replacement consequences must be acknowledged");
           }
-          if (
-            latest === undefined ||
-            latest.status !== expectedStatus ||
-            latest.replaceExistingOutput !== current.replaceExistingOutput ||
-            latest.updatedAt.toISOString() !== options.expectedRevision
-          ) {
-            throw new DomainInvariantError("Encode Job replacement preview is stale");
+          if (options.outputPath !== undefined && options.outputPath !== targetOutputPath) {
+            throw new DomainInvariantError("This Encode Job must retain its output path when requeued");
           }
         }
+        options?.assertOutputPath?.(targetOutputPath);
         const outputOwner = transaction
           .select({ id: encodeJobs.id })
           .from(encodeJobs)
@@ -6240,6 +6255,7 @@ export function createDataAccessInternal(
           .update(encodeJobs)
           .set({
             ...update,
+            requeueGeneration: current.requeueGeneration + 1,
             completedAt: current.completedAt,
             expectedSourceDecision: options?.expectedSourceDecision ?? null,
             outputPath: effectiveOutputPath,
@@ -6269,6 +6285,7 @@ export function createDataAccessInternal(
               isNull(encodeJobs.partialCleanupClaimToken),
               isNull(encodeJobs.partialCleanupLeaseToken),
               eq(encodeJobs.publicationPending, false),
+              eq(encodeJobs.publicationCompletionPending, false),
               exists(
                 transaction
                   .select({ id: discSelections.id })
@@ -12532,6 +12549,7 @@ export function createDataAccessInternal(
   });
   const archivePlayback = createArchivePlaybackAccess(database, {
     readCatalog: discCatalog.readFrom,
+    legacyEncodingSource: sql`not ${dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id)}`,
     readEvidence(id, hasMappings) {
       const header = access.catalog.findDvdArchiveEvidenceHeader(id);
       let observations: DvdTitleIdentityObservation[] = [];
@@ -24995,6 +25013,7 @@ export function createDataAccessInternal(
         const pageRows = encodeQueueDiscSelectionPageStatement.all(
           options.historyGroup === "re_encode" ? 1 : 0,
           searchPattern,
+          options.bindings === undefined ? null : JSON.stringify(options.bindings),
           limit,
           offset,
         ) as unknown as Array<{
@@ -25002,15 +25021,14 @@ export function createDataAccessInternal(
           re_encode: number;
           total: number;
           id: DiscSelectionId | null;
+          binding_id: string | null;
         }>;
         const countRow = pageRows[0];
         const counts = {
           notEncoded: countRow?.not_encoded ?? 0,
           reEncode: countRow?.re_encode ?? 0,
         };
-        const selectionIds = pageRows.flatMap((row) =>
-          row.id === null ? [] : [row.id]
-        );
+        const selectionIds = [...new Set(pageRows.flatMap(({ id }) => id === null ? [] : [id]))];
         const selectionById = new Map(
           (selectionIds.length === 0
             ? []
@@ -25022,15 +25040,6 @@ export function createDataAccessInternal(
               .map(toDiscSelection))
             .map((selection) => [selection.id, selection]),
         );
-        const selections = selectionIds.map((id) => {
-          const selection = selectionById.get(id);
-          if (!selection) {
-            throw new DomainInvariantError(
-              `Encode queue Disc Selection ${id} disappeared during hydration`,
-            );
-          }
-          return selection;
-        });
         // The page is bounded to 100 selections. Rank their history in one
         // scan instead of running a correlated self-scan for every job.
         const historicalJobIds = selectionIds.length === 0
@@ -25114,12 +25123,15 @@ export function createDataAccessInternal(
         );
 
         return {
-          selections: selections.map((selection) => {
+          selections: pageRows.flatMap(({ id, binding_id }) => {
+            if (id === null) return [];
+            const selection = requireRow(selectionById.get(id), "Encode queue Disc Selection", id);
             const priorCompletedJob =
               priorCompletedJobsBySelectionId.get(selection.id) ?? null;
             const logicalJob =
               logicalJobsBySelectionId.get(selection.id) ?? null;
-            return {
+            return [{
+              ...(binding_id === null ? {} : { bindingId: binding_id }),
               selection,
               hasCompletedEncode: priorCompletedJob !== null,
               priorCompletedJob: priorCompletedJob === null
@@ -25142,7 +25154,7 @@ export function createDataAccessInternal(
                     status: logicalJob.status,
                     queueAvailable: isEncodeJobSafelyTerminal(logicalJob),
                   },
-            };
+            }];
           }),
           counts,
           total: countRow?.total ?? 0,
@@ -25353,6 +25365,7 @@ export function createDataAccessInternal(
                 id: newId<EncodeJobId>(),
                 discSelectionId: input.discSelectionId,
                 encodingProfileId: input.encodingProfileId,
+                catalogBinding: input.catalogBinding,
                 expectedSourceDecision: input.expectedSourceDecision ?? null,
                 outputPath,
                 priority: input.priority ?? 0,
@@ -27360,6 +27373,7 @@ export function createDataAccessInternal(
           throw new DomainInvariantError("priority must be a safe integer");
         }
         const semanticInput = encodeRequeueSemanticInput(id, {
+          catalogBinding: options?.catalogBinding,
           outputPath,
           priority: options?.priority,
           expectedRevision: options?.expectedRevision,
@@ -27376,18 +27390,9 @@ export function createDataAccessInternal(
           { behavior: "immediate" },
         );
         if (replay) return replay;
-        if (options?.mutationKey !== undefined && outputPath !== undefined) {
-          const current = database.select().from(encodeJobs)
-            .where(eq(encodeJobs.id, id)).get();
-          if (current && (current.status === "completed" || current.replaceExistingOutput) &&
-            current.outputPath !== outputPath) {
-            throw new DomainInvariantError(
-              "This Encode Job must retain its output path when requeued",
-            );
-          }
-        }
         try {
           return encodeJobQueue.requeue(id, {
+            catalogBinding: options?.catalogBinding,
             outputPath,
             priority: options?.priority,
             mutationKey: options?.mutationKey,
@@ -27395,6 +27400,7 @@ export function createDataAccessInternal(
             acknowledgeReplacement: options?.acknowledgeReplacement,
             expectedSourceDecision: options?.expectedSourceDecision,
             assertSourceDecision: options?.assertSourceDecision,
+            assertOutputPath: options?.assertOutputPath,
           });
         } catch (error) {
           const racedReplay = database.transaction(
@@ -27407,11 +27413,19 @@ export function createDataAccessInternal(
             { behavior: "immediate" },
           );
           if (racedReplay) return racedReplay;
-          // A competing retry may have made this job nonterminal before the
-          // queue adapter reached its source assertion. Report stale source
-          // evidence before falling back to the workflow-state rejection.
-          if (error instanceof InvalidStatusTransitionError && options?.assertSourceDecision) {
-            database.transaction(() => options.assertSourceDecision!(), { behavior: "immediate" });
+          // The queue may reject nonterminal jobs before invoking the adapter.
+          // Check for stale source evidence and preview revisions in that case.
+          if (error instanceof InvalidStatusTransitionError &&
+              (options?.assertSourceDecision || options?.expectedRevision !== undefined)) {
+            const receipt = database.transaction((transaction) => {
+              const committed = replayEncodeMutation(transaction, options.mutationKey, "encode_job.requeue", semanticInput);
+              if (committed) return committed;
+              options.assertSourceDecision?.();
+              const current = transaction.select().from(encodeJobs).where(eq(encodeJobs.id, id)).get();
+              if (current) requireCurrentEncodeRequeueRevision(current, options);
+              return null;
+            }, { behavior: "immediate" });
+            if (receipt) return receipt;
           }
           throw error;
         }

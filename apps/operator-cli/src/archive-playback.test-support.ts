@@ -8,11 +8,11 @@ import { withEvidenceGuardsDisabled, writeCommittedArchiveEvidence } from "./arc
 import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
 import type { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
-export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
+export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>, suffix = "") {
   const access = cli.openAccess();
-  const movie = seedMovie(access, "Synthetic Playback Feature");
+  const movie = seedMovie(access, `Synthetic Playback Feature${suffix}`);
   async function saveArchive(corrected = false) {
-    const submitted = await cli.run(["submit-archive-request", "--key", "synthetic-playback-archive",
+    const submitted = await cli.run(["submit-archive-request", "--key", `synthetic-playback-archive${suffix}`,
       "--detected-disc-id", movie.disc.id]);
     if (submitted.exitCode !== 0) throw new Error(JSON.stringify(submitted.result));
     const claim = access.archiveJobs.startForInspection(movie.inspection.id, "synthetic-worker")!;
@@ -22,7 +22,7 @@ export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflo
       outOfRangeEvidence: normalBoundary.endpointProof.outOfRangeEvidence,
     }) : normalBoundary;
     const job = access.archiveJobs.publish(claim, {
-      archivePath: join(cli.originalsLibraryPath, "synthetic-playback.iso"),
+      archivePath: join(cli.originalsLibraryPath, `synthetic-playback${suffix}.iso`),
       sizeBytes: boundaryEvidence.publishedSizeBytes,
       boundaryEvidence,
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
@@ -134,4 +134,93 @@ export async function seedArchiveDamageReview(cli: ReturnType<typeof createOpera
     access.close();
     throw error;
   }
+}
+
+export async function seedReviewedMovieEncoding(cli: ReturnType<typeof createOperatorWorkflowFixture>, suffix = "") {
+  const { access, movie, saveArchive } = seedArchivePlayback(cli, suffix);
+  try {
+    const archive = await saveArchive();
+    const selection = access.catalog.createDiscSelection({
+      originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 },
+    });
+    access.catalog.completeCatalogReview(
+      archive.id, access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
+      "reviewed_with_selections",
+    );
+    const completed = movie.complete("complete", `synthetic-reviewed-encoding-catalog${suffix}`).completed!;
+    const binding = access.archivePlayback.read(archive.id).items[0]!;
+    const profile = access.encodingProfiles.create({
+      key: `synthetic-reviewed-dvd${suffix}`, displayName: "Synthetic DVD", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" },
+    });
+    const pair = { bindingId: binding.id, completedRevisionId: completed.id };
+    return { access, archive, movie, selection, completed, profile, pair, pairArgs: encodePairArgs(pair) };
+  } catch (error) {
+    access.close();
+    throw error;
+  }
+}
+
+export function encodePairArgs(pair: { bindingId: string; completedRevisionId: string }) {
+  return ["--binding-id", pair.bindingId, "--completed-revision-id", pair.completedRevisionId];
+}
+
+export async function seedBoundCheckpointEncoding(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
+  const seeded = await seedCheckpointPlayback(cli);
+  try {
+    const { access, archive, completed, observation, recordObservations, recordStructure, recordDamage } = seeded;
+    const original = recordObservations([observation(1)]).items[0]!.observation;
+    await recordStructure();
+    await recordDamage(original);
+    const binding = access.archivePlayback.read(archive.id).items[0]!;
+    const profile = access.encodingProfiles.create({
+      key: "synthetic-checkpoint-encoding", displayName: "Synthetic checkpoint", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" },
+    });
+    const pair = { bindingId: binding.id, completedRevisionId: completed.id };
+    return { ...seeded, archive: access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!,
+      original, profile, pair, pairArgs: encodePairArgs(pair) };
+  } catch (error) {
+    seeded.access.close();
+    throw error;
+  }
+}
+
+export async function correctMoviePlayback(
+  cli: ReturnType<typeof createOperatorWorkflowFixture>,
+  seeded: Awaited<ReturnType<typeof seedReviewedMovieEncoding>>,
+) {
+  const { access, movie, archive, completed, pair } = seeded;
+  const catalog = access.discCatalog.read(movie.id);
+  const draft = catalog.draft ? catalog : access.discCatalog.reopen({
+    discRecordId: movie.id, mutationKey: "synthetic-encoding-correction-draft",
+    completedRevisionId: pair.completedRevisionId, expected: catalog.expected,
+  });
+  const [first, second] = draft.layout!.titles;
+  const correction = {
+    kind: "movie", intent: "complete", expected: draft.expected,
+    subject: { mediaItemId: completed.subjectId },
+    edits: [
+      { action: "remove_disposition", layoutTitleId: first!.layoutTitleId },
+      { action: "dismiss", layoutTitleId: first!.layoutTitleId, reason: "Synthetic alternate cut" },
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: second!.layoutTitleId },
+        target: { identifiedMovie: true } },
+    ],
+  } as const;
+  const preview = await cli.run(["disc-catalog", "preview", movie.id, "--json", JSON.stringify(correction)]);
+  if (preview.exitCode !== 0) throw new Error(JSON.stringify(preview.result));
+  const { previewToken } = preview.result as { previewToken: string };
+  access.discCatalog.save({ ...correction, discRecordId: movie.id,
+    mutationKey: "synthetic-encoding-correction", acknowledge: true, previewToken });
+  const source = access.archivePlayback.read(archive.id);
+  return { bindingId: source.items[0]!.id, completedRevisionId: source.expected.completedRevisionId! };
+}
+
+export function retainReviewedEncodingPath(seeded: Awaited<ReturnType<typeof seedReviewedMovieEncoding>>) {
+  const { access, archive } = seeded;
+  const { expected, items: [binding] } = access.archivePlayback.read(archive.id);
+  const input = { action: "bind_playback" as const, expected, mappingId: binding!.mapping.mappingId, playback: binding!.playback! };
+  const { previewToken } = access.archivePlayback.preview(archive.id, input);
+  access.archivePlayback.commit(archive.id, input, "synthetic-retain-before-injected-checkpoint", previewToken!);
 }

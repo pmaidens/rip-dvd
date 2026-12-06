@@ -60,6 +60,7 @@ export * from "./dvd-title-damage-assessment.js";
 export * from "./dvd-title-damage-decision.js";
 export * from "./encode-output-validation.js";
 export * from "./encode-output-keep.js";
+export { encodeRequeueRevision } from "./encode-requeue-preview.js";
 export {
   assertDvdArchiveBoundaryEvidenceDigest,
   assertDvdArchiveEvidenceManifestDigests,

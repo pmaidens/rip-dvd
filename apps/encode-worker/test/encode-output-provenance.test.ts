@@ -3,7 +3,7 @@ import { copyFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { createApplicationOperations, encodeOutputArtifactIdentity, type EncodeOutputInspection, type EncodingReadiness } from "@rip-dvd/application";
+import { encodeOutputArtifactIdentity, type EncodeOutputInspection, type EncodingReadiness } from "@rip-dvd/application";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import { createNodeEncodeOutputValidator, pollEncodeWorker } from "../src/encode-worker.js";
 import { seedEncodeClaim } from "../../operator-cli/src/encode-claim.test-support.js";
@@ -111,9 +111,8 @@ linux.each(["full_title", "chapters", "surround"])("publishes a valid %s with re
         async () => assessmentMappings(seeded.assessment!.items));
       access.catalog.completeCatalogReview(archive.id, access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt, "reviewed_with_selections");
       const current = (await fixture.run(["encode-readiness", archive.id])).result as EncodingReadiness;
-      job = await createApplicationOperations(access).enqueueEncodeJob({ discSelectionId: current.selections[0]!.discSelectionId,
+      job = access.encodeJobs.enqueue({ discSelectionId: current.selections[0]!.discSelectionId,
         encodingProfileId: seeded.profile.id, outputPath: join(fixture.mediaLibraryPath, "synthetic-chapter-output.mkv"),
-        mediaLibraryPath: fixture.mediaLibraryPath, originalsLibraryPath: fixture.originalsLibraryPath,
         expectedSourceDecision: current.selections[0]!.expectedSourceDecision, mutationKey: "synthetic-chapter-output" });
     }
     const sample = join(fixture.operatorHostPath, "synthetic-valid-output.mkv");

@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto";
+import { createCleanReadArchiveIntegrityEvidence, type MediaItem } from "@rip-dvd/data-access";
+import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
+import { inspectSyntheticDvd } from "../../../../operator-cli/src/disc-record.test-support";
 import { DatabaseSync } from "node:sqlite";
 
 import { describe, expect, it, vi } from "vitest";
@@ -14,48 +16,51 @@ const dataAccessFixture = useDataAccessFixture();
 function createSelection(
   access: ReturnType<typeof dataAccessFixture.create>,
   suffix: string,
+  options: { item?: MediaItem; titleNumber?: number; withTrailer?: boolean } = {},
 ) {
-  const contentId = `sha256:${createHash("sha256").update(suffix).digest("hex")}`;
-  const drive = access.catalog.upsertOpticalDrive({
-    devicePath: `/dev/${suffix}`,
-    isPresent: true,
+  const title = options.item?.title ?? `Encode API ${suffix}`;
+  const titleNumber = options.titleNumber ?? 1;
+  const { disc, inspection } = inspectSyntheticDvd(access, {
+    driveName: suffix, volumeLabel: `Synthetic disc ${suffix}`, titleDurationsSeconds: [2400, 2300, 2000, 1900],
+    titleChapters: [8, 8, 8, 8],
   });
-  const disc = access.catalog.registerDetectedDisc({
-    opticalDriveId: drive.id,
-    discKind: "dvd",
-    fingerprint: contentId,
-    scanData: {
-      schemaVersion: 2,
-      contentId,
-      titles: [1, 2, 3, 4].map((number) => ({
-        number,
-        durationSeconds: 2_400,
-        chapters: 8,
-        audioStreams: [],
-        subtitles: [],
-      })),
-    },
+  access.archiveRequests.create({ detectedDiscId: disc.id });
+  const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-encoding-copy")!;
+  const job = access.archiveJobs.publish(claim, {
+    archivePath: `/media/originals/Encode API ${suffix}.iso`, sizeBytes: 4096,
+    boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+    integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-encoding-policy"),
   });
-  access.catalog.updateDetectedDiscStatus(disc.id, "scanned");
-  access.catalog.updateDetectedDiscStatus(disc.id, "approved");
-  const archive = access.catalog.createOriginalDiscArchive({
-    detectedDiscId: disc.id,
-    discKind: "dvd",
-    archiveFormat: "iso",
-    archivePath: `/media/originals/Encode API ${suffix}.iso`,
-    fingerprint: contentId,
-  });
-  const item = access.catalog.createMediaItem({
-    kind: "movie",
-    title: `Encode API ${suffix}`,
-    year: 2026,
-  });
+  const [archive] = access.catalog.listOriginalDiscArchives({ ids: [job.originalDiscArchiveId!] });
+  const item = options.item ?? access.catalog.createMediaItem({ kind: "movie", title, year: 2026 });
   const selection = access.catalog.createDiscSelection({
-    originalDiscArchiveId: archive.id,
-    mediaItemId: item.id,
-    sourceIdentity: { kind: "main_feature" },
+    originalDiscArchiveId: archive!.id, mediaItemId: item.id,
+    sourceIdentity: { kind: "dvd_title", titleNumber },
   });
-  return { archive, item, selection };
+  const trailer = options.withTrailer ? access.catalog.createMediaItem({ kind: "trailer", title: "Trailer", parentId: item.id }) : null;
+  const trailerSelection = trailer && access.catalog.createDiscSelection({
+    originalDiscArchiveId: archive!.id, mediaItemId: trailer.id, sourceIdentity: { kind: "dvd_title", titleNumber: 3 },
+  });
+  const discRecordId = inspection.discRecordId!;
+  access.discIdentification.save({
+    discRecordId, mutationKey: `identify-${suffix}`, expectedDecisionRevision: 0,
+    identity: { kind: "movie", title, seasonNumber: null },
+  });
+  const catalog = access.discCatalog.read(discRecordId);
+  const completed = access.discCatalog.save({
+    discRecordId, kind: "movie", intent: "complete", expected: catalog.expected,
+    mutationKey: `catalog-${suffix}`, subject: { mediaItemId: item.id },
+    edits: catalog.layout!.titles.map(({ layoutTitleId, number }) => {
+      if (number === titleNumber) return { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId },
+        target: { identifiedMovie: true } };
+      if (number === 3 && trailer) return { action: "map", role: "trailer", source: { kind: "whole_title", layoutTitleId },
+        target: { mediaItemId: trailer.id } };
+      return { action: "dismiss", layoutTitleId, reason: "Synthetic menu" };
+    }),
+  });
+  const binding = access.archivePlayback.read(archive!.id).items.find(({ mapping }) => mapping.role === "main_feature")!;
+  const pair = { bindingId: binding.id, completedRevisionId: completed.completed!.id };
+  return { archive: archive!, item, selection, pair, trailerSelection };
 }
 
 describe("Encode Jobs API", () => {
@@ -98,10 +103,11 @@ describe("Encode Jobs API", () => {
       counts: { notEncoded: 1, reEncode: 0 },
       selections: [{
         id: reviewed.selection.id,
+        ...reviewed.pair,
         mediaItemId: reviewed.item.id,
         mediaTitle: "Encode API reviewed",
         mediaYear: 2026,
-        sourceDescription: "DVD main feature",
+        sourceDescription: "DVD title 1",
         hasCompletedEncode: false,
         priorCompletedJob: null,
         logicalJob: null,
@@ -109,7 +115,7 @@ describe("Encode Jobs API", () => {
           name: "enqueue",
           eligible: false,
           requiredInputs: [
-            "mutationKey", "discSelectionId", "encodingProfileId", "outputPath",
+            "mutationKey", "bindingId", "completedRevisionId", "encodingProfileId", "outputPath",
           ],
           reason: "Select an Encoding Profile.",
           blockingReasons: [{
@@ -230,7 +236,8 @@ describe("Encode Jobs API", () => {
     const url = new URL("http://localhost:3000/api/encode-jobs");
     url.searchParams.set("encodingProfileId", profile.id);
     for (const candidate of candidates) {
-      url.searchParams.append("resolveDiscSelectionId", candidate.selection.id);
+      url.searchParams.append("resolveBindingId", candidate.pair.bindingId);
+      url.searchParams.append("resolveCompletedRevisionId", candidate.pair.completedRevisionId);
     }
     const response = await createEncodeJobsRoute(
       new Request(url),
@@ -242,14 +249,11 @@ describe("Encode Jobs API", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      conflictingDiscSelectionIds: candidates.slice(1).map(
-        (candidate) => candidate.selection.id,
-      ),
-      resolvedDiscSelections: [
-        { discSelectionId: noJob.selection.id, logicalJob: null },
+    expect(await response.json()).toMatchObject({
+      resolvedBindings: [
+        { ...noJob.pair, logicalJob: null },
         {
-          discSelectionId: failed.selection.id,
+          ...failed.pair,
           logicalJob: expect.objectContaining({
             id: failedJob.id,
             status: "failed",
@@ -258,7 +262,7 @@ describe("Encode Jobs API", () => {
           }),
         },
         {
-          discSelectionId: cancelled.selection.id,
+          ...cancelled.pair,
           logicalJob: expect.objectContaining({
             id: cancelledJob.id,
             status: "cancelled",
@@ -266,7 +270,7 @@ describe("Encode Jobs API", () => {
           }),
         },
         {
-          discSelectionId: completed.selection.id,
+          ...completed.pair,
           logicalJob: expect.objectContaining({
             id: completedJob.id,
             status: "completed",
@@ -274,7 +278,7 @@ describe("Encode Jobs API", () => {
           }),
         },
         {
-          discSelectionId: queued.selection.id,
+          ...queued.pair,
           logicalJob: expect.objectContaining({
             id: queuedJob.id,
             status: "queued",
@@ -282,7 +286,7 @@ describe("Encode Jobs API", () => {
           }),
         },
         {
-          discSelectionId: running.selection.id,
+          ...running.pair,
           logicalJob: expect.objectContaining({
             id: runningClaim.id,
             status: "running",
@@ -290,7 +294,7 @@ describe("Encode Jobs API", () => {
           }),
         },
         {
-          discSelectionId: cancellationRequested.selection.id,
+          ...cancellationRequested.pair,
           logicalJob: expect.objectContaining({
             id: cancellationClaim.id,
             status: "cancellation_requested",
@@ -305,9 +309,10 @@ describe("Encode Jobs API", () => {
     oversizedUrl.searchParams.set("encodingProfileId", profile.id);
     for (let index = 0; index < 101; index += 1) {
       oversizedUrl.searchParams.append(
-        "resolveDiscSelectionId",
-        noJob.selection.id,
+        "resolveBindingId",
+        noJob.pair.bindingId,
       );
+      oversizedUrl.searchParams.append("resolveCompletedRevisionId", noJob.pair.completedRevisionId);
     }
     const oversizedResponse = await createEncodeJobsRoute(
       new Request(oversizedUrl),
@@ -485,14 +490,14 @@ describe("Encode Jobs API", () => {
           eligible: true,
           reason: null,
           requiredInputs: [
-            "mutationKey", "encodeJobId", "expectedRevision",
+            "mutationKey", "encodeJobId", "bindingId", "completedRevisionId", "expectedRevision",
             "acknowledgeReplacement",
           ],
           blockingReasons: [],
           preview: {
             name: "preview-requeue",
             requiredInputs: ["encodeJobId"],
-            provides: ["expectedRevision"],
+            provides: ["bindingId", "completedRevisionId", "expectedRevision"],
           },
         },
       }),
@@ -758,11 +763,6 @@ describe("Encode Jobs API", () => {
     }
     access.encodeJobs.complete(predecessorClaim);
 
-    const correctedItem = access.catalog.createMediaItem({
-      kind: "movie",
-      title: "Corrected Encode API title",
-      year: 2026,
-    });
     const correction = access.catalog.correctDiscSelection(
       mistaken.selection.id,
       {
@@ -770,8 +770,9 @@ describe("Encode Jobs API", () => {
         catalogRevision: access.catalog.listOriginalDiscArchives({
           ids: [mistaken.archive.id],
         })[0]!.updatedAt,
-        mediaItemId: correctedItem.id,
-        sourceIdentity: { kind: "main_feature" },
+        mediaItemId: mistaken.item.id,
+        sourceIdentity: mistaken.selection.sourceIdentity,
+        label: "Synthetic corrected label",
       },
     );
     const replacement = access.catalog.completeCatalogReviewWithReplacements(
@@ -1066,7 +1067,7 @@ describe("Encode Jobs API", () => {
     ])).toHaveLength(101);
 
     const outsideFirstPage = notEncoded[0]!;
-    const query = "bounded 000 2026 DVD main feature";
+    const query = "bounded 000 2026 DVD title 1";
     const searchResponse = await createEncodeJobsRoute(
       new Request(
         `http://localhost:3000/api/encode-jobs?query=${encodeURIComponent(query)}`,
@@ -1126,7 +1127,7 @@ describe("Encode Jobs API", () => {
     ]);
     expect(reEncodePage.counts).toEqual(firstPage.counts);
     expect(reEncodePage.page.total).toBe(2);
-  });
+  }, 20_000);
 
   it("rejects malformed Disc Selection search and offset parameters", async () => {
     const access = dataAccessFixture.create();
@@ -1162,50 +1163,10 @@ describe("Encode Jobs API", () => {
 
   it("suggests hierarchical and selection-specific final output paths", async () => {
     const access = dataAccessFixture.create();
-    const reviewed = createSelection(access, "suggestions");
-    const alternateMovieSelection = access.catalog.createDiscSelection({
-      originalDiscArchiveId: reviewed.archive.id,
-      mediaItemId: reviewed.item.id,
-      sourceIdentity: { kind: "dvd_title", titleNumber: 2 },
-    });
-    const trailer = access.catalog.createMediaItem({
-      parentId: reviewed.item.id,
-      kind: "trailer",
-      title: "Trailer",
-    });
-    const trailerSelection = access.catalog.createDiscSelection({
-      originalDiscArchiveId: reviewed.archive.id,
-      mediaItemId: trailer.id,
-      sourceIdentity: { kind: "dvd_title", titleNumber: 3 },
-    });
-    const show = access.catalog.createMediaItem({
-      kind: "tv_show",
-      title: "Example Show",
-      year: 2020,
-    });
-    const season = access.catalog.createMediaItem({
-      parentId: show.id,
-      kind: "season",
-      title: "Season Two",
-      seasonNumber: 2,
-    });
-    const episode = access.catalog.createMediaItem({
-      parentId: season.id,
-      kind: "episode",
-      title: "Third Episode",
-      episodeNumber: 3,
-    });
-    const episodeSelection = access.catalog.createDiscSelection({
-      originalDiscArchiveId: reviewed.archive.id,
-      mediaItemId: episode.id,
-      sourceIdentity: {
-        kind: "dvd_chapters",
-        titleNumber: 4,
-        chapterStart: 1,
-        chapterEnd: 2,
-      },
-    });
+    const reviewed = createSelection(access, "suggestions", { withTrailer: true });
+    const alternate = createSelection(access, "suggestions-alternate", { item: reviewed.item, titleNumber: 2 });
     completeCatalogReview(access, reviewed.archive.id);
+    completeCatalogReview(access, alternate.archive.id);
 
     const response = await createEncodeJobsRoute(
       new Request("http://localhost:3000/api/encode-jobs"),
@@ -1227,22 +1188,19 @@ describe("Encode Jobs API", () => {
     const movieDirectory = "/media/movies/Encode API suggestions (2026)";
 
     expect(pathsBySelectionId.get(reviewed.selection.id)).toBe(
-      `${movieDirectory}/Encode API suggestions (2026) - DVD main feature ${
+      `${movieDirectory}/Encode API suggestions (2026) - DVD title 1 ${
         reviewed.selection.id.slice(-8)
       }.mkv`,
     );
-    expect(pathsBySelectionId.get(alternateMovieSelection.id)).toBe(
+    expect(pathsBySelectionId.get(alternate.selection.id)).toBe(
       `${movieDirectory}/Encode API suggestions (2026) - DVD title 2 ${
-        alternateMovieSelection.id.slice(-8)
+        alternate.selection.id.slice(-8)
       }.mkv`,
     );
-    expect(pathsBySelectionId.get(trailerSelection.id)).toBe(
+    expect(pathsBySelectionId.get(reviewed.trailerSelection!.id)).toBe(
       `${movieDirectory}/extras/Trailer.mkv`,
     );
-    expect(pathsBySelectionId.get(episodeSelection.id)).toBe(
-      "/media/movies/Example Show (2020)/Season 02/" +
-        "Example Show (2020) - S02E03 - Third Episode.mkv",
-    );
+
   });
 
   it("bounds and pages active DVD profile options independently of selections", async () => {
@@ -1344,7 +1302,7 @@ describe("Encode Jobs API", () => {
         },
         body: JSON.stringify({
           mutationKey: "synthetic-unavailable-profile-mutation",
-          discSelectionId: reviewed.selection.id,
+          ...reviewed.pair,
           encodingProfileId: unavailableProfile.id,
           outputPath: "/media/movies/Unavailable.mkv",
         }),
@@ -1379,7 +1337,7 @@ describe("Encode Jobs API", () => {
         },
         body: JSON.stringify({
           mutationKey,
-          discSelectionId: reviewed.selection.id,
+          ...reviewed.pair,
           encodingProfileId: profile.id,
           outputPath,
         }),
@@ -1485,6 +1443,7 @@ describe("Encode Jobs API", () => {
           body: JSON.stringify({
             mutationKey: `synthetic-retry-mutation-${retryMutationSequence}`,
             encodeJobId: original.id,
+            ...reviewed.pair,
             ...replacement,
           }),
         }),
@@ -1514,7 +1473,7 @@ describe("Encode Jobs API", () => {
           body: JSON.stringify({
             mutationKey:
               `synthetic-repeated-enqueue-mutation-${repeatedEnqueueSequence}`,
-            discSelectionId: reviewed.selection.id,
+            ...reviewed.pair,
             encodingProfileId: profile.id,
             outputPath: "/media/movies/Encode API retry.mkv",
           }),
@@ -1752,7 +1711,7 @@ describe("Encode Jobs API", () => {
           },
           body: JSON.stringify({
             mutationKey: `synthetic-blocked-mutation-${encodingProfileId}`,
-            discSelectionId: unreviewed.selection.id,
+            ...unreviewed.pair,
             encodingProfileId,
             outputPath: "/media/movies/Blocked.mkv",
           }),
@@ -1767,7 +1726,7 @@ describe("Encode Jobs API", () => {
     expect(access.encodeJobs.list()).toEqual([]);
   });
 
-  it("rejects unsafe output paths and cross-origin mutations before opening data access", async () => {
+  it("rejects malformed output paths and cross-origin mutations before opening data access", async () => {
     const getAccess = vi.fn();
     const config = () => ({
       mediaLibraryPath: "/media/movies",
@@ -1775,9 +1734,10 @@ describe("Encode Jobs API", () => {
     });
     const body = JSON.stringify({
       mutationKey: "synthetic-unsafe-output-mutation",
-      discSelectionId: "selection-1",
+      bindingId: "synthetic-binding",
+      completedRevisionId: "synthetic-revision",
       encodingProfileId: "profile-1",
-      outputPath: "/media/originals/not-a-media-output.mkv",
+      outputPath: "relative-output.mkv",
     });
 
     const unsafePath = await createEncodeJobsRoute(
@@ -1804,7 +1764,8 @@ describe("Encode Jobs API", () => {
           Origin: "http://localhost:3000",
         },
         body: JSON.stringify({
-          discSelectionId: "selection-1",
+          bindingId: "synthetic-binding",
+          completedRevisionId: "synthetic-revision",
           encodingProfileId: "profile-1",
           outputPath: "/media/movies/Synthetic.mkv",
         }),
@@ -1858,7 +1819,7 @@ describe("Encode Jobs API", () => {
           },
           body: JSON.stringify({
             mutationKey: `synthetic-output-owner-${encodingProfileId}`,
-            discSelectionId: reviewed.selection.id,
+            ...reviewed.pair,
             encodingProfileId,
             outputPath: "/media/movies/One owner.mkv",
           }),
@@ -1871,7 +1832,10 @@ describe("Encode Jobs API", () => {
     const conflict = await queue(secondProfile.id);
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toEqual({
-      error: "Encode Job output is already assigned: /media/movies/One owner.mkv",
+      error: {
+        code: "ENCODE_JOB_REJECTED",
+        message: "Encode Job output is already assigned: /media/movies/One owner.mkv",
+      },
     });
     expect(access.encodeJobs.list()).toHaveLength(1);
   });

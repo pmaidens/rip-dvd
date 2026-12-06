@@ -1,13 +1,12 @@
 import { loadConfig } from "@rip-dvd/config";
 import {
+  parseEncodeEnqueueInput,
   createApplicationOperations,
   InvalidEncodeJobInputError,
-  EncodeSourceDecisionRejectedError,
+  EncodeBindingRejectedError,
+  parseEncodeBindingPairs,
   InvalidEncodeSourceDecisionError,
   InvalidMutationKeyError,
-  parseEncodeEnqueueInput,
-  readQueueOptions,
-  resolveQueueLogicalJobs,
   serializeJob,
 } from "@rip-dvd/application";
 import {
@@ -17,9 +16,9 @@ import {
   InvalidStatusTransitionError,
   MutationKeyConflictError,
   RecordNotFoundError,
+  StaleEncodeRequeuePreviewError,
   validateEncodeQueueSearchQuery,
   type DataAccess,
-  type DiscSelectionId,
   type EncodeQueueHistoryGroup,
   type EncodingProfileId,
 } from "@rip-dvd/data-access";
@@ -32,13 +31,19 @@ import {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const ENCODE_SELECTION_PAGE_SIZE = 100;
-
 interface EncodeJobsRuntimeConfig {
   mediaLibraryPath: string;
   webTrustedOrigin: string;
   originalsLibraryPath?: string;
 }
+
+const queueFilters = ["historyGroup", "query", "selectionOffset", "profileOffset"];
+const queueFields = [
+  ...queueFilters, "encodingProfileId",
+  "resolveBindingId", "resolveCompletedRevisionId",
+];
+const bindingFields = ["bindingId", "completedRevisionId"];
+const schedulingFields = ["mutationKey", ...bindingFields, "outputPath", "priority", "expectedSourceDecision"];
 
 function response(body: unknown, status = 200): Response {
   return Response.json(body, {
@@ -127,6 +132,15 @@ export async function createEncodeJobsRoute(
   try {
     if (request.method === "GET") {
       const parameters = new URL(request.url).searchParams;
+      if ([...parameters.keys()].some((field) => !queueFields.includes(field))) {
+        throw new InvalidEncodeJobInputError("Invalid Encoding options");
+      }
+      const bindingIds = parameters.getAll("resolveBindingId");
+      const revisionIds = parameters.getAll("resolveCompletedRevisionId");
+      const resolve = bindingIds.length > 0 || revisionIds.length > 0;
+      if (resolve && queueFilters.some((field) => parameters.has(field))) {
+        throw new InvalidEncodeJobInputError("Resolution cannot be combined with queue filters.");
+      }
       const historyGroup = encodeQueueHistoryGroup(parameters);
       if (historyGroup === null) {
         return response({ error: "Invalid Encode Job history group" }, 400);
@@ -152,20 +166,11 @@ export async function createEncodeJobsRoute(
         encodingProfileValues.length > 1 ||
         (encodingProfileValue !== undefined && encodingProfileId === null)
       ) {
-        return response({ error: "Invalid Encoding Profile" }, 400);
+        throw new InvalidEncodeJobInputError("Invalid Encoding Profile.");
       }
-      const resolveSelectionValues = parameters.getAll(
-        "resolveDiscSelectionId",
-      );
-      const resolveSelectionIds = resolveSelectionValues.map((value) =>
-        boundedString(value)
-      );
-      if (
-        resolveSelectionValues.length > ENCODE_SELECTION_PAGE_SIZE ||
-        resolveSelectionIds.some((id) => id === null) ||
-        (resolveSelectionValues.length > 0 && encodingProfileId === undefined)
-      ) {
-        return response({ error: "Invalid Disc Selection resolution" }, 400);
+      const pairs = resolve ? parseEncodeBindingPairs(bindingIds, revisionIds) : [];
+      if (resolve && encodingProfileId === undefined) {
+        throw new InvalidEncodeJobInputError("Encoding Profile is required.");
       }
       let config: EncodeJobsRuntimeConfig;
       try {
@@ -173,33 +178,22 @@ export async function createEncodeJobsRoute(
       } catch {
         return response({ error: "Encoding options are unavailable" }, 503);
       }
-      if (resolveSelectionIds.length > 0) {
-        const resolvedDiscSelections = resolveQueueLogicalJobs(
-          getAccess(),
-          resolveSelectionIds as DiscSelectionId[],
-          encodingProfileId as EncodingProfileId,
-        );
+      const operations = createApplicationOperations(getAccess());
+      if (resolve) {
         return response({
-          resolvedDiscSelections,
-          conflictingDiscSelectionIds: resolvedDiscSelections.flatMap(
-            (resolution) =>
-              resolution.logicalJob === null
-                ? []
-                : [resolution.discSelectionId],
-          ),
+          schemaVersion: 1,
+          resolvedBindings: await operations.resolveEncodeQueue({
+            bindings: pairs,
+            encodingProfileId: encodingProfileId as EncodingProfileId,
+            mediaLibraryPath: config.mediaLibraryPath,
+            originalsLibraryPath: config.originalsLibraryPath,
+          }),
         });
       }
-      return response(
-        readQueueOptions(
-          getAccess(),
-          selectionOffset,
-          profileOffset,
-          config.mediaLibraryPath,
-          historyGroup,
-          query,
-          encodingProfileId as EncodingProfileId | undefined,
-        ),
-      );
+      return response(operations.encodeQueueOptions({
+        selectionOffset, profileOffset, mediaLibraryPath: config.mediaLibraryPath,
+        historyGroup, query, encodingProfileId: encodingProfileId as EncodingProfileId | undefined,
+      }));
     }
 
     let config: EncodeJobsRuntimeConfig;
@@ -225,12 +219,24 @@ export async function createEncodeJobsRoute(
         (action !== "cancel" && action !== "requeue" &&
           action !== "preview_requeue")
       ) {
-        return response({ error: "Invalid Encode Job command" }, 400);
+        throw new InvalidEncodeJobInputError();
+      }
+      const fields = ["action", "encodeJobId", ...(action === "requeue"
+        ? [...schedulingFields, "expectedRevision", "acknowledgeReplacement"]
+        : action === "cancel" ? ["mutationKey"] : bindingFields)];
+      if (Object.keys(body).some((field) => !fields.includes(field))) {
+        throw new InvalidEncodeJobInputError("Invalid Encode Job command");
       }
       const operations = createApplicationOperations(getAccess());
       if (action === "preview_requeue") {
         return response({
-          preview: await operations.previewEncodeRequeue({ encodeJobId, originalsLibraryPath: config.originalsLibraryPath }),
+          preview: await operations.previewEncodeRequeue({
+            encodeJobId,
+            bindingId: body.bindingId,
+            completedRevisionId: body.completedRevisionId,
+            mediaLibraryPath: config.mediaLibraryPath,
+            originalsLibraryPath: config.originalsLibraryPath,
+          }),
         });
       }
       const job = action === "cancel"
@@ -240,6 +246,8 @@ export async function createEncodeJobsRoute(
         })
         : await operations.requeueEncodeJob({
           encodeJobId,
+          bindingId: body.bindingId,
+          completedRevisionId: body.completedRevisionId,
           outputPath: body.outputPath,
           priority: body.priority,
           mutationKey: body.mutationKey,
@@ -251,9 +259,12 @@ export async function createEncodeJobsRoute(
         });
       return response({ job: serializeJob(job) });
     }
-    if (!body) return response({ error: "Invalid Encode Job" }, 400);
-    const input = parseEncodeEnqueueInput(config.mediaLibraryPath, {
-      discSelectionId: body.discSelectionId,
+    if (!body || Object.keys(body).some((field) => field !== "encodingProfileId" && !schedulingFields.includes(field))) {
+      throw new InvalidEncodeJobInputError();
+    }
+    const { catalogBinding, ...input } = parseEncodeEnqueueInput({
+      bindingId: body.bindingId,
+      completedRevisionId: body.completedRevisionId,
       encodingProfileId: body.encodingProfileId,
       outputPath: body.outputPath,
       priority: body.priority,
@@ -261,14 +272,19 @@ export async function createEncodeJobsRoute(
       expectedSourceDecision: body.expectedSourceDecision,
     });
     const job = await createApplicationOperations(getAccess()).enqueueEncodeJob({
-      ...input, mediaLibraryPath: config.mediaLibraryPath, originalsLibraryPath: config.originalsLibraryPath,
+      ...catalogBinding, ...input,
+      mediaLibraryPath: config.mediaLibraryPath,
+      originalsLibraryPath: config.originalsLibraryPath,
     });
     return response({ job: serializeJob(job) });
   } catch (error) {
-    if (error instanceof EncodeSourceDecisionRejectedError) return response({ error: {
-      code: error.code, message: error.message, current: error.current, blockingReasons: error.blockingReasons,
+    if (error instanceof EncodeBindingRejectedError) return response({ error: {
+      code: error.code, message: error.message, current: error.current,
+      affectedIds: error.affectedIds, blockingReasons: error.blockingReasons,
     } }, 409);
-    if (error instanceof InvalidEncodeSourceDecisionError) return response({ error: "Invalid expected source decision" }, 400);
+    if (error instanceof InvalidEncodeSourceDecisionError) {
+      return response({ error: { code: "INVALID_ARGUMENTS", message: "Invalid expected source decision." } }, 400);
+    }
     if (error instanceof EncodeWorkConflictError) {
       return response({ error: {
         code: error.code,
@@ -284,8 +300,11 @@ export async function createEncodeJobsRoute(
         blockingReasons: error.blockingReasons,
       } }, 409);
     }
-    if (error instanceof InvalidEncodeJobInputError || error instanceof InvalidMutationKeyError) {
-      return response({ error: "Invalid Encode Job" }, 400);
+    if (error instanceof InvalidEncodeJobInputError) {
+      return response({ error: { code: "INVALID_ARGUMENTS", message: error.message } }, 400);
+    }
+    if (error instanceof InvalidMutationKeyError) {
+      return response({ error: { code: "INVALID_MUTATION_KEY", message: error.message } }, 400);
     }
     if (error instanceof MutationKeyConflictError) {
       return response({ error: {
@@ -294,13 +313,17 @@ export async function createEncodeJobsRoute(
       } }, 409);
     }
     if (error instanceof RecordNotFoundError) {
-      return response({ error: error.message }, 404);
+      return response({ error: { code: "NOT_FOUND", message: error.message } }, 404);
+    }
+    if (error instanceof StaleEncodeRequeuePreviewError) {
+      return response({ error: { code: error.code, message: error.message,
+        current: error.current, affectedIds: error.affectedIds } }, 409);
     }
     if (
       error instanceof DomainInvariantError ||
       error instanceof InvalidStatusTransitionError
     ) {
-      return response({ error: error.message }, 409);
+      return response({ error: { code: "ENCODE_JOB_REJECTED", message: error.message } }, 409);
     }
     return response({ error: "Encode Jobs are unavailable" }, 503);
   }

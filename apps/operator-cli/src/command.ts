@@ -61,7 +61,8 @@ import {
   type EncodeOutputMediaProbe,
   InvalidEncodeJobInputError,
   InvalidLegacyCatalogMigrationInputError,
-  EncodeSourceDecisionRejectedError,
+  EncodeBindingRejectedError,
+  parseEncodeBindingPairs,
   InvalidEncodeSourceDecisionError,
   serializeJob,
   StaleCatalogTitleDamageCursorError,
@@ -83,6 +84,7 @@ import {
   ArtworkLanguageRevisionChangedError,
   OpticalDriveOrderSaveError,
   RecordNotFoundError,
+  StaleEncodeRequeuePreviewError,
   StaleDvdDiscVerificationError,
   StaleDvdDiscConfirmationError,
   StaleArchiveRecoveryAttemptError,
@@ -92,7 +94,6 @@ import {
   type OriginalDiscArchiveId,
   type FilesystemVerificationTarget,
   type DataAccess,
-  type DiscSelectionId,
   type EncodingProfileId,
 } from "@rip-dvd/data-access";
 import { runDiscSelection } from "./disc-selection.js";
@@ -184,6 +185,8 @@ const retiredCommandGuidance = {
 function isRetiredCommand(name: string): name is keyof typeof retiredCommandGuidance {
   return Object.hasOwn(retiredCommandGuidance, name);
 }
+
+const encodeBindingOptions = ["--binding-id", "--completed-revision-id"];
 
 const commandDefinitions = [
   {
@@ -409,31 +412,31 @@ const commandDefinitions = [
   },
   {
     name: "encode-resolve",
-    description: "Resolve selected Disc Selections against one Encoding Profile.",
-    usage: "rip-dvd encode-resolve --encoding-profile-id <id> --disc-selection-id <id> [--disc-selection-id <id> ...]",
-    inputs: { arguments: [], options: ["--encoding-profile-id", "--disc-selection-id (repeat up to 100)"] },
-    example: "rip-dvd encode-resolve --encoding-profile-id <id> --disc-selection-id <id>",
+    description: "Resolve playback binding and completed revision pairs against one Encoding Profile.",
+    usage: "rip-dvd encode-resolve --encoding-profile-id <id> --binding-id <id> --completed-revision-id <id> [--binding-id <id> --completed-revision-id <id> ...]",
+    inputs: { arguments: [], options: ["--encoding-profile-id", ...encodeBindingOptions] },
+    example: "rip-dvd encode-resolve --encoding-profile-id <id> --binding-id <id> --completed-revision-id <id>",
   },
   {
     name: "encode-enqueue",
     description: "Enqueue an Encode Job, deduplicating the initial logical job.",
-    usage: "rip-dvd encode-enqueue --key <key> --disc-selection-id <id> --encoding-profile-id <id> --output-path <absolute .mkv path> [--priority <integer>] [--source-decision <readiness JSON>]",
-    inputs: { arguments: [], options: ["--key", "--disc-selection-id", "--encoding-profile-id", "--output-path", "--priority", "--source-decision"] },
-    example: "rip-dvd encode-enqueue --key 00000000-0000-4000-8000-000000000001 --disc-selection-id <id> --encoding-profile-id <id> --output-path /media/movies/example.mkv",
+    usage: "rip-dvd encode-enqueue --key <key> --binding-id <id> --completed-revision-id <id> --encoding-profile-id <id> --output-path <absolute .mkv path> [--priority <integer>] [--source-decision <readiness JSON>]",
+    inputs: { arguments: [], options: ["--key", ...encodeBindingOptions, "--encoding-profile-id", "--output-path", "--priority", "--source-decision"] },
+    example: "rip-dvd encode-enqueue --key 00000000-0000-4000-8000-000000000001 --binding-id <id> --completed-revision-id <id> --encoding-profile-id <id> --output-path /media/movies/example.mkv",
   },
   {
     name: "encode-requeue-preview",
     description: "Preview the current consequences of requeueing an Encode Job.",
-    usage: "rip-dvd encode-requeue-preview --encode-job-id <id>",
-    inputs: { arguments: [], options: ["--encode-job-id"] },
+    usage: "rip-dvd encode-requeue-preview --encode-job-id <id> [--binding-id <id> --completed-revision-id <id>]",
+    inputs: { arguments: [], options: ["--encode-job-id", ...encodeBindingOptions] },
     example: "rip-dvd encode-requeue-preview --encode-job-id <id>",
   },
   {
     name: "encode-requeue",
     description: "Explicitly requeue a terminal Encode Job, optionally resolving a failed output conflict.",
-    usage: "rip-dvd encode-requeue --key <key> --encode-job-id <id> [--output-path <absolute .mkv path>] [--priority <integer>] [--revision <preview-revision> --acknowledge] [--source-decision <readiness JSON>]",
-    inputs: { arguments: [], options: ["--key", "--encode-job-id", "--output-path", "--priority", "--revision", "--acknowledge", "--source-decision"] },
-    example: "rip-dvd encode-requeue --key 00000000-0000-4000-8000-000000000001 --encode-job-id <id>",
+    usage: "rip-dvd encode-requeue --key <key> --encode-job-id <id> --binding-id <id> --completed-revision-id <id> [--output-path <absolute .mkv path>] [--priority <integer>] [--revision <preview-revision> --acknowledge] [--source-decision <readiness JSON>]",
+    inputs: { arguments: [], options: ["--key", "--encode-job-id", ...encodeBindingOptions, "--output-path", "--priority", "--revision", "--acknowledge", "--source-decision"] },
+    example: "rip-dvd encode-requeue --key 00000000-0000-4000-8000-000000000001 --encode-job-id <id> --binding-id <id> --completed-revision-id <id>",
   },
   {
     name: "encode-cancel",
@@ -2240,6 +2243,7 @@ async function inspectCommand(rest: readonly string[], io: CommandIO) {
         view: view === "summary" ? view : undefined,
         originalsLibraryPath:
           io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath,
+        mediaLibraryPath: kind === "encode-jobs" ? encodeMediaLibraryPath(io) : undefined,
       }));
     if ("item" in result && result.item === null) {
       throw new CommandFailure("NOT_FOUND", "Operational record was not found.", 2);
@@ -2521,13 +2525,13 @@ function runProfileCommand(name: string, args: readonly string[], openAccess: Co
 
 function encodeOptions(
   rest: readonly string[],
-  repeatable?: string,
+  repeatable: readonly string[] = [],
   booleanOptions: readonly string[] = [],
 ): Map<string, string[]> {
   const options = new Map<string, string[]>();
   for (let index = 0; index < rest.length;) {
     const name = rest[index]!;
-    if (!name.startsWith("--") || (options.has(name) && name !== repeatable)) {
+    if (!name.startsWith("--") || (options.has(name) && !repeatable.includes(name))) {
       throw new CommandFailure("INVALID_ARGUMENTS", "Invalid Encode options.", 2);
     }
     if (booleanOptions.includes(name)) {
@@ -2599,15 +2603,15 @@ function encodeMediaLibraryPath(io: CommandIO): string {
 async function runEncodeCommand(name: string, rest: readonly string[], io: CommandIO) {
   const options = encodeOptions(
     rest,
-    name === "encode-resolve" ? "--disc-selection-id" : undefined,
+    name === "encode-resolve" ? encodeBindingOptions : [],
     name === "encode-requeue" ? ["--acknowledge"] : [],
   );
   const permitted: Record<string, string[]> = {
     "encode-queue": ["--history-group", "--query", "--encoding-profile-id", "--selection-offset", "--profile-offset"],
-    "encode-resolve": ["--encoding-profile-id", "--disc-selection-id"],
-    "encode-enqueue": ["--key", "--disc-selection-id", "--encoding-profile-id", "--output-path", "--priority", "--source-decision"],
-    "encode-requeue-preview": ["--encode-job-id"],
-    "encode-requeue": ["--key", "--encode-job-id", "--output-path", "--priority", "--revision", "--acknowledge", "--source-decision"],
+    "encode-resolve": ["--encoding-profile-id", ...encodeBindingOptions],
+    "encode-enqueue": ["--key", ...encodeBindingOptions, "--encoding-profile-id", "--output-path", "--priority", "--source-decision"],
+    "encode-requeue-preview": ["--encode-job-id", ...encodeBindingOptions],
+    "encode-requeue": ["--key", "--encode-job-id", ...encodeBindingOptions, "--output-path", "--priority", "--revision", "--acknowledge", "--source-decision"],
     "encode-cancel": ["--key", "--encode-job-id"],
   };
   onlyEncodeOptions(options, permitted[name]!);
@@ -2615,8 +2619,7 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
   if (["encode-enqueue", "encode-requeue", "encode-cancel"].includes(name)) {
     mutationKey = encodeKey(options);
   }
-  const mediaLibraryPath = name === "encode-cancel" || name === "encode-resolve" ||
-    name === "encode-requeue-preview"
+  const mediaLibraryPath = name === "encode-cancel"
     ? undefined : encodeMediaLibraryPath(io);
   const priority = encodePriority(options);
   const rawQuery = options.get("--query")?.[0];
@@ -2628,12 +2631,6 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
   const historyGroup = options.get("--history-group")?.[0] ?? "not_encoded";
   if (historyGroup !== "not_encoded" && historyGroup !== "re_encode") {
     throw new CommandFailure("INVALID_ARGUMENTS", "Invalid Encode Job history group.", 2);
-  }
-  const selectionIds = options.get("--disc-selection-id");
-  if (name === "encode-resolve" &&
-    (!selectionIds?.length || selectionIds.length > 100 ||
-      selectionIds.some((id) => id.trim().length === 0 || id.length > 256))) {
-    throw new CommandFailure("INVALID_ARGUMENTS", "Expected 1 to 100 Disc Selection IDs.", 2);
   }
   try {
     return await withAccessAsync(io.openAccess, async (access) => {
@@ -2651,15 +2648,21 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
       }
       if (name === "encode-resolve") {
         return {
-          resolvedDiscSelections: operations.resolveEncodeQueue({
+          schemaVersion: 1,
+          resolvedBindings: await operations.resolveEncodeQueue({
             encodingProfileId: encodeId(options, "--encoding-profile-id") as EncodingProfileId,
-            discSelectionIds: selectionIds!.map((id) => id.trim()) as DiscSelectionId[],
+            bindings: parseEncodeBindingPairs(options.get("--binding-id") ?? [], options.get("--completed-revision-id") ?? []),
+            mediaLibraryPath: mediaLibraryPath!,
+            originalsLibraryPath: io.originalsLibraryPath?.(),
           }),
         };
       }
       if (name === "encode-requeue-preview") {
         return await operations.previewEncodeRequeue({
           encodeJobId: encodeId(options, "--encode-job-id"),
+          bindingId: options.get("--binding-id")?.[0],
+          completedRevisionId: options.get("--completed-revision-id")?.[0],
+          mediaLibraryPath: mediaLibraryPath!,
           originalsLibraryPath: io.originalsLibraryPath?.() ?? "",
         });
       }
@@ -2674,7 +2677,8 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
         ? await operations.enqueueEncodeJob({
           ...source,
           mutationKey,
-          discSelectionId: encodeId(options, "--disc-selection-id"),
+          bindingId: encodeId(options, "--binding-id"),
+          completedRevisionId: encodeId(options, "--completed-revision-id"),
           encodingProfileId: encodeId(options, "--encoding-profile-id"),
           outputPath: options.get("--output-path")?.[0], priority,
           mediaLibraryPath: mediaLibraryPath!,
@@ -2683,6 +2687,8 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
           ? await operations.requeueEncodeJob({
             ...source,
             mutationKey, encodeJobId: encodeId(options, "--encode-job-id"),
+            bindingId: encodeId(options, "--binding-id"),
+            completedRevisionId: encodeId(options, "--completed-revision-id"),
             outputPath: options.get("--output-path")?.[0], priority,
             expectedRevision: options.get("--revision")?.[0],
             acknowledgeReplacement: options.has("--acknowledge"),
@@ -2695,8 +2701,10 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
     });
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
-    if (error instanceof EncodeSourceDecisionRejectedError) {
-      throw new CommandFailure(error.code, error.message, 2, error.blockingReasons, { current: error.current });
+    if (error instanceof EncodeBindingRejectedError) {
+      throw new CommandFailure(error.code, error.message, 2, error.blockingReasons, {
+        current: error.current, affectedIds: error.affectedIds,
+      });
     }
     if (error instanceof InvalidEncodeSourceDecisionError) throw new CommandFailure("INVALID_ARGUMENTS", "Invalid expected source decision.", 2);
     if (error instanceof EncodeWorkConflictError) {
@@ -2722,11 +2730,13 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
     if (error instanceof InvalidEncodeJobInputError) {
       throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
     }
-    if (error instanceof DomainInvariantError && error.message.includes("preview is stale")) {
-      throw new CommandFailure("STALE_ENCODE_PREVIEW", error.message, 2);
-    }
     if (error instanceof RecordNotFoundError) {
       throw new CommandFailure("NOT_FOUND", error.message, 2);
+    }
+    if (error instanceof StaleEncodeRequeuePreviewError) {
+      throw new CommandFailure(error.code, error.message, 2, undefined, {
+        current: error.current, affectedIds: error.affectedIds,
+      });
     }
     if (error instanceof DomainInvariantError || error instanceof InvalidStatusTransitionError) {
       throw new CommandFailure("ENCODE_JOB_REJECTED", error.message, 2);
@@ -3042,7 +3052,8 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
       let access: DataAccess | undefined;
       try {
         access = io.openAccess();
-        const result = await waitForOperation(access, kind, id, timeoutMs, pollMs);
+        const result = await waitForOperation(access, kind, id, timeoutMs, pollMs,
+          kind === "encode-jobs" ? encodeMediaLibraryPath(io) : undefined);
         if (result.outcome === "not_found") {
           throw new CommandFailure("NOT_FOUND", "Operational record was not found.", 2);
         }

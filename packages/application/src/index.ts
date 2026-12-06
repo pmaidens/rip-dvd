@@ -67,7 +67,7 @@ import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
 import { inspectEncodeOutputRenditionAvailability, requestEncodeOutputRendition, inspectBrowserRendition } from "./encode-output-rendition.js";
-import { inspectEncodingReadiness, listEncodingReadinessArchives } from "./encoding-readiness.js";
+import { listEncodingReadinessArchives } from "./encoding-readiness.js";
 import { inspectEncodeOutputIntervals } from "./encode-output-correspondence.js";
 import { previewEncodeOutputKeep } from "./encode-output-keep-preflight.js";
 import { keepFailedEncodeOutput } from "./encode-output-keep.js";
@@ -151,6 +151,7 @@ import type { CatalogMetadataLookup, CatalogMetadataSelection } from "./catalog-
 import {
   cancelEncodeJob,
   enqueueEncodeJob,
+  inspectEncodingReadinessWithBindings,
   previewEncodeRequeue,
   readQueueOptions,
   requeueEncodeJob,
@@ -333,6 +334,7 @@ export { applyMappingProposal } from "./mapping-proposal-operations.js";
 export type { MappingProposalCommand } from "./mapping-proposal-operations.js";
 
 export {
+  createEncodeRequeueAvailabilityReader,
   describeDetectedDiscArchiveAction,
   encodeRequeueAvailability,
   inspectOperations,
@@ -562,7 +564,7 @@ export function createApplicationOperations(
       })) };
     },
     inspectEncodingReadiness: (archiveId: string, originalsLibraryPath: string) =>
-      inspectEncodingReadiness(access, archiveId, originalsLibraryPath, dependencies.archiveImageOwnership),
+      inspectEncodingReadinessWithBindings(access, archiveId, originalsLibraryPath, dependencies.archiveImageOwnership),
     listEncodingReadinessArchives: (offset?: number) => listEncodingReadinessArchives(access, offset),
     encodeQueueOptions: (input: {
       mediaLibraryPath: string;
@@ -577,9 +579,14 @@ export function createApplicationOperations(
       input.query, input.encodingProfileId,
     ),
     resolveEncodeQueue: (input: {
-      discSelectionIds: readonly DiscSelectionId[];
+      bindings: Parameters<typeof resolveQueueLogicalJobs>[1];
       encodingProfileId: EncodingProfileId;
-    }) => resolveQueueLogicalJobs(access, input.discSelectionIds, input.encodingProfileId),
+      mediaLibraryPath: string;
+      originalsLibraryPath?: string;
+    }) => resolveQueueLogicalJobs(
+      access, input.bindings, input.encodingProfileId,
+      input.mediaLibraryPath, input.originalsLibraryPath ?? "", dependencies.archiveImageOwnership,
+    ),
     enqueueEncodeJob: (input: Parameters<typeof enqueueEncodeJob>[2] & { mediaLibraryPath: string }) =>
       enqueueEncodeJob(access, input.mediaLibraryPath, input, dependencies.archiveImageOwnership),
     requeueEncodeJob: (input: Parameters<typeof requeueEncodeJob>[2] & { mediaLibraryPath: string }) =>
@@ -1284,12 +1291,15 @@ export {
 } from "./tmdb-catalog-adapter.js";
 export { suggestCatalogReview } from "./catalog-suggestion.js";
 export { executeDiscSelectionCommand, previewDiscSelection, previewDiscSelectionChange } from "./disc-selection-operations.js";
-export { InvalidEncodeJobInputError } from "./encode-jobs.js";
 export { mediaOutputPath, suggestedMediaOutputPath } from "./media-output-path.js";
 export {
   cancelEncodeJob,
   enqueueEncodeJob,
+  EncodeBindingRejectedError,
+  InvalidEncodeJobInputError,
+  parseEncodeBindingPairs,
   parseEncodeEnqueueInput,
+  type EncodeQueueBindingResolution,
   previewEncodeRequeue,
   readQueueOptions,
   requeueEncodeJob,

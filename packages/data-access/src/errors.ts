@@ -1,5 +1,6 @@
 import type { DvdRecoveryStorageReasonCode } from "./dvd-recovery-storage-preflight.js";
-import type { ArtworkLanguageSetting, OpticalDriveOrder } from "./types.js";
+import type { EncodeCatalogBinding } from "./archive-playback.js";
+import type { ArtworkLanguageSetting, EncodeJobId, EncodeJobStatus, OpticalDriveOrder } from "./types.js";
 
 export class RecordNotFoundError extends Error {
   constructor(recordType: string, id: string) {
@@ -27,6 +28,17 @@ export class StaleArchivingReviewError extends DomainInvariantError {
 
   constructor(message: string, readonly current: Record<string, unknown>) {
     super(message);
+  }
+}
+
+export class StaleEncodeRequeuePreviewError extends DomainInvariantError {
+  readonly code = "STALE_ENCODE_PREVIEW";
+
+  constructor(
+    readonly affectedIds: { encodeJobId: EncodeJobId } & Partial<EncodeCatalogBinding>,
+    readonly current: { revision: string; status: EncodeJobStatus },
+  ) {
+    super("Encode Job replacement preview is stale");
   }
 }
 

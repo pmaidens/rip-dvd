@@ -705,12 +705,13 @@ printf '%s\n%s\n' "$source_enqueue_help" "$source_requeue_help" | node --input-t
   for await (const chunk of process.stdin) chunks.push(chunk);
   for (const line of Buffer.concat(chunks).toString("utf8").trim().split("\n")) {
     const value = JSON.parse(line);
-    if (!value.command.inputs.options.includes("--source-decision")) process.exit(1);
+    const options = value.command.inputs.options;
+    if (["--binding-id", "--completed-revision-id", "--source-decision"].some(option => !options.includes(option))) process.exit(1);
   }
 '
 set +e
 invalid_source_decision="$(invoke encode-enqueue --key synthetic-source-decision \
-  --disc-selection-id synthetic-selection --encoding-profile-id synthetic-profile \
+  --binding-id synthetic-binding --completed-revision-id synthetic-revision --encoding-profile-id synthetic-profile \
   --output-path /media/movies/synthetic.mkv --source-decision '{')"
 invalid_source_status=$?
 set -e

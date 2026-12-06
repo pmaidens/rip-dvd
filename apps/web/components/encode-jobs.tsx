@@ -10,9 +10,10 @@ import {
   type EncodeJobStatus,
   type EncodeQueueHistoryGroup,
   type EncodeQueueLogicalJob as LogicalEncodeJob,
-  type EncodeQueueLogicalJobResolution,
+  type EncodeCatalogBinding,
   type EncodingProfileId,
 } from "@rip-dvd/data-access";
+import type { EncodeQueueBindingResolution } from "@rip-dvd/application";
 import {
   ENCODE_QUEUE_SEARCH_QUERY_MAX_LENGTH,
   validateEncodeQueueSearchQuery,
@@ -27,7 +28,7 @@ interface PriorCompletedEncodeJob {
   profile: EncodeProfileOption;
 }
 
-export interface EncodeSelectionOption {
+export interface EncodeSelectionOption extends EncodeCatalogBinding {
   id: DiscSelectionId;
   mediaItemId: string;
   mediaTitle: string;
@@ -37,6 +38,7 @@ export interface EncodeSelectionOption {
   priorCompletedJob: PriorCompletedEncodeJob | null;
   logicalJob: LogicalEncodeJob | null;
   suggestedOutputPath: string | null;
+  bindingBlockingReasons?: readonly { code: string; message: string }[];
   queueAction?: {
     eligible: boolean;
     reason: string | null;
@@ -80,8 +82,7 @@ export type EncodeJobsLoadState =
       profilePage: Omit<EncodeOptionsPage, "total">;
     };
 
-export interface QueueEncodeJobInput {
-  discSelectionId: DiscSelectionId;
+export interface QueueEncodeJobInput extends EncodeCatalogBinding {
   encodingProfileId: EncodingProfileId;
   outputPath: string;
 }
@@ -118,8 +119,8 @@ interface EncodeJobsViewProps {
   requestError: string | null;
   onToggleSelection(selection: EncodeSelectionOption, checked: boolean): void;
   onAddSelected(): void;
-  onWorklistPath(selectionId: DiscSelectionId, outputPath: string): void;
-  onRemoveWorklistRow(selectionId: DiscSelectionId): void;
+  onWorklistPath(bindingId: string, outputPath: string): void;
+  onRemoveWorklistRow(bindingId: string): void;
   onClearWorklist(): void;
   onQueueWorklist(): void;
   onRetry(): void;
@@ -204,14 +205,17 @@ type EncodeWorklistAction =
         | "Running"
         | "Cancellation requested"
         | "Cleanup in progress"
-        | "Recovery in progress";
+        | "Recovery in progress"
+        | "Output unavailable"
+        | "Source unavailable";
       reason: string;
     };
 
 function worklistAction(
-  selection: Pick<EncodeSelectionOption, "logicalJob" | "queueAction">,
+  selection: Pick<EncodeSelectionOption, "logicalJob" | "queueAction" | "bindingBlockingReasons">,
 ): EncodeWorklistAction {
-  const recoveryConflict = selection.queueAction?.blockingReasons.find(
+  const blockingReasons = selection.bindingBlockingReasons ?? selection.queueAction?.blockingReasons;
+  const recoveryConflict = blockingReasons?.find(
     ({ code }) => code === "ENCODE_WORK_CONFLICT",
   );
   if (recoveryConflict !== undefined) {
@@ -219,6 +223,18 @@ function worklistAction(
       kind: "unavailable",
       label: "Recovery in progress",
       reason: recoveryConflict.message,
+    };
+  }
+  const outputBlocker = blockingReasons?.find(({ code }) =>
+    code === "ENCODE_OUTPUT_PATH_UNAVAILABLE" || code === "ENCODE_OUTPUT_PATH_RESERVED");
+  if (outputBlocker) {
+    return { kind: "unavailable", label: "Output unavailable", reason: outputBlocker.message };
+  }
+  if (selection.bindingBlockingReasons?.length) {
+    return {
+      kind: "unavailable",
+      label: "Source unavailable",
+      reason: selection.bindingBlockingReasons.map(({ message }) => message).join(" "),
     };
   }
   const job = selection.logicalJob;
@@ -379,7 +395,7 @@ function EncodeSelectionSearch({
 }
 
 function EncodeSelectionPicker({
-  checkedSelectionIds,
+  checkedBindingIds,
   checkedSelectionCount,
   isSaving,
   onAddSelected,
@@ -388,7 +404,7 @@ function EncodeSelectionPicker({
   visibleSelectedProfileId,
   worklistSelectionIds,
 }: {
-  checkedSelectionIds: ReadonlySet<DiscSelectionId>;
+  checkedBindingIds: ReadonlySet<string>;
   checkedSelectionCount: number;
   isSaving: boolean;
   onAddSelected(): void;
@@ -405,12 +421,12 @@ function EncodeSelectionPicker({
           const existingJob = selection.logicalJob;
           const action = worklistAction(selection);
           return (
-            <li key={selection.id}>
+            <li key={selection.bindingId}>
               <label>
                 <input
                   type="checkbox"
                   aria-label={`Select ${mediaDescription(selection)}`}
-                  checked={checkedSelectionIds.has(selection.id)}
+                  checked={checkedBindingIds.has(selection.bindingId)}
                   disabled={
                     isSaving ||
                     isInWorklist ||
@@ -472,8 +488,8 @@ function EncodeWorklistPanel({
 }: {
   isSaving: boolean;
   onClear(): void;
-  onPath(selectionId: DiscSelectionId, outputPath: string): void;
-  onRemove(selectionId: DiscSelectionId): void;
+  onPath(bindingId: string, outputPath: string): void;
+  onRemove(bindingId: string): void;
   rows: readonly EncodeWorklistRow[];
 }) {
   return (
@@ -517,7 +533,7 @@ function EncodeWorklistPanel({
               const logicalJob = row.selection.logicalJob;
               const action = worklistAction(row.selection);
               return (
-                <tr key={row.selection.id}>
+                <tr key={row.selection.bindingId}>
                   <td data-label="Media Item">
                     <strong>{title}</strong>
                     {row.selection.mediaYear === null
@@ -557,7 +573,7 @@ function EncodeWorklistPanel({
                           logicalJob !== null
                         }
                         onChange={(event) =>
-                          onPath(row.selection.id, event.currentTarget.value)}
+                          onPath(row.selection.bindingId, event.currentTarget.value)}
                       />
                     </label>
                     {logicalJob === null
@@ -595,7 +611,7 @@ function EncodeWorklistPanel({
                       type="button"
                       disabled={isSaving}
                       aria-label={`Remove ${title} from worklist`}
-                      onClick={() => onRemove(row.selection.id)}
+                      onClick={() => onRemove(row.selection.bindingId)}
                     >
                       Remove
                     </button>
@@ -658,8 +674,8 @@ export function EncodeJobsView({
     }
   }, [loadedQuery]);
 
-  const checkedSelectionIds = new Set(
-    checkedSelections.map((selection) => selection.id),
+  const checkedBindingIds = new Set(
+    checkedSelections.map((selection) => selection.bindingId),
   );
   const worklistSelectionIds = new Set(
     worklistRows.map((row) => row.selection.id),
@@ -835,7 +851,7 @@ export function EncodeJobsView({
 
               <EncodeSelectionPicker
                 checkedSelectionCount={checkedSelections.length}
-                checkedSelectionIds={checkedSelectionIds}
+                checkedBindingIds={checkedBindingIds}
                 isSaving={isSaving}
                 onAddSelected={onAddSelected}
                 onToggleSelection={onToggleSelection}
@@ -969,13 +985,14 @@ export async function requestEncodeJobOptions(
 }
 
 export async function requestQueueLogicalJobResolutions(
-  discSelectionIds: readonly DiscSelectionId[],
+  bindings: readonly EncodeCatalogBinding[],
   encodingProfileId: EncodingProfileId,
   fetcher: EncodeJobsFetch = fetch,
-): Promise<EncodeQueueLogicalJobResolution[]> {
+): Promise<EncodeQueueBindingResolution[]> {
   const parameters = new URLSearchParams({ encodingProfileId });
-  for (const discSelectionId of discSelectionIds) {
-    parameters.append("resolveDiscSelectionId", discSelectionId);
+  for (const { bindingId, completedRevisionId } of bindings) {
+    parameters.append("resolveBindingId", bindingId);
+    parameters.append("resolveCompletedRevisionId", completedRevisionId);
   }
   const response = await fetcher(`/api/encode-jobs?${parameters}`, {
     cache: "no-store",
@@ -987,13 +1004,13 @@ export async function requestQueueLogicalJobResolutions(
     );
   }
   const body = await response.json() as {
-    resolvedDiscSelections: EncodeQueueLogicalJobResolution[];
+    resolvedBindings: EncodeQueueBindingResolution[];
   };
-  return body.resolvedDiscSelections;
+  return body.resolvedBindings;
 }
 
 const pendingEncodeEnqueueKeys = new Map<string, string>();
-const pendingEncodeRequeueBodies = new Map<EncodeJobId, {
+const pendingEncodeRequeueBodies = new Map<EncodeJobId, EncodeCatalogBinding & {
   action: "requeue";
   encodeJobId: EncodeJobId;
   mutationKey: string;
@@ -1043,8 +1060,14 @@ export async function queueEncodeJob(
 async function requestEncodeJobRequeue(
   encodeJobId: EncodeJobId,
   fetcher: EncodeJobsFetch = fetch,
+  binding?: EncodeCatalogBinding,
 ): Promise<Response> {
   let mutationBody = pendingEncodeRequeueBodies.get(encodeJobId);
+  const bindingChanged = (current: EncodeCatalogBinding) => binding &&
+    (binding.bindingId !== current.bindingId || binding.completedRevisionId !== current.completedRevisionId);
+  if (mutationBody && bindingChanged(mutationBody)) {
+    throw new Error("Resolve the earlier Encode Job retry before queueing this binding.");
+  }
   if (mutationBody === undefined) {
     const previewResponse = await fetcher("/api/encode-jobs", {
       method: "PATCH",
@@ -1052,7 +1075,10 @@ async function requestEncodeJobRequeue(
         Accept: "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ action: "preview_requeue", encodeJobId }),
+      body: JSON.stringify({
+        action: "preview_requeue", encodeJobId,
+        bindingId: binding?.bindingId, completedRevisionId: binding?.completedRevisionId,
+      }),
     });
     if (!previewResponse.ok) {
       throw new Error(await errorMessage(
@@ -1065,6 +1091,8 @@ async function requestEncodeJobRequeue(
         revision: string;
         acknowledgementRequired: boolean;
         outputPath: string | null;
+        bindingId: string | null;
+        completedRevisionId: string | null;
         expectedSourceDecision?: unknown;
         available?: boolean;
         blockingReasons?: { message: string }[];
@@ -1072,6 +1100,12 @@ async function requestEncodeJobRequeue(
     };
     if (preview.available === false) {
       throw new Error(preview.blockingReasons?.map((reason) => reason.message).join(" ") || "Encode source is unavailable");
+    }
+    if (preview.bindingId == null || preview.completedRevisionId == null) {
+      throw new Error("The Encode Job has no current playback binding.");
+    }
+    if (bindingChanged({ bindingId: preview.bindingId, completedRevisionId: preview.completedRevisionId })) {
+      throw new Error("The playback binding changed. Choose the current selection again.");
     }
     if (preview.acknowledgementRequired && !window.confirm(
       `Re-encode and replace the existing output at ${preview.outputPath}?`,
@@ -1083,8 +1117,10 @@ async function requestEncodeJobRequeue(
       encodeJobId,
       mutationKey: createMutationKey(),
       expectedRevision: preview.revision,
+      bindingId: preview.bindingId,
+      completedRevisionId: preview.completedRevisionId,
       acknowledgeReplacement: preview.acknowledgementRequired,
-      ...(preview.expectedSourceDecision === undefined ? {} : { expectedSourceDecision: preview.expectedSourceDecision }),
+      ...(preview.expectedSourceDecision == null ? {} : { expectedSourceDecision: preview.expectedSourceDecision }),
     };
     pendingEncodeRequeueBodies.set(encodeJobId, mutationBody);
   }
@@ -1107,9 +1143,9 @@ async function requestEncodeJobRequeue(
 
 async function requeueEncodeJob(
   encodeJobId: EncodeJobId,
-  fetcher: EncodeJobsFetch = fetch,
+  binding: EncodeCatalogBinding,
 ): Promise<LogicalEncodeJob> {
-  const response = await requestEncodeJobRequeue(encodeJobId, fetcher);
+  const response = await requestEncodeJobRequeue(encodeJobId, fetch, binding);
   const body = await response.json() as {
     job: Omit<LogicalEncodeJob, "queueAvailable">;
   };
@@ -1175,21 +1211,21 @@ function useEncodeWorklist({
   const [summary, setSummary] = useState<EncodeQueueSummary | null>(null);
 
   function updateRow(
-    selectionId: DiscSelectionId,
+    bindingId: string,
     update: Partial<Omit<EncodeWorklistRow, "selection">>,
   ) {
     setRows((current) => current.map((row) =>
-      row.selection.id === selectionId ? { ...row, ...update } : row
+      row.selection.bindingId === bindingId ? { ...row, ...update } : row
     ));
   }
 
   function markRowQueued(
-    selectionId: DiscSelectionId,
+    bindingId: string,
     logicalJob: LogicalEncodeJob,
     profile: EncodeProfileOption,
   ) {
     setRows((current) => current.map((row) =>
-      row.selection.id === selectionId
+      row.selection.bindingId === bindingId
         ? {
             ...row,
             selection: { ...row.selection, logicalJob },
@@ -1203,29 +1239,23 @@ function useEncodeWorklist({
   }
 
   function applyResolutions(
-    resolutions: readonly EncodeQueueLogicalJobResolution[],
+    resolutions: readonly EncodeQueueBindingResolution[],
   ) {
-    const jobsBySelectionId = new Map(
-      resolutions.map((resolution) => [
-        resolution.discSelectionId,
-        resolution.logicalJob,
-      ]),
-    );
-    setCheckedSelections((current) => current.map((selection) => ({
-      ...selection,
-      logicalJob: jobsBySelectionId.get(selection.id) ?? null,
-    })));
+    const results = new Map(resolutions.map((result) => [result.bindingId, result]));
+    const apply = (selection: EncodeSelectionOption) => {
+      const result = results.get(selection.bindingId);
+      if (!result || result.completedRevisionId !== selection.completedRevisionId) return selection;
+      return { ...selection, logicalJob: result.logicalJob, bindingBlockingReasons: result.blockingReasons };
+    };
+    setCheckedSelections((current) => current.map(apply));
     setRows((current) => current.map((row) => {
-      if (!rowIsUnresolved(row) || !jobsBySelectionId.has(row.selection.id)) {
-        return row;
-      }
-      const previousJob = row.selection.logicalJob;
-      const logicalJob = jobsBySelectionId.get(row.selection.id) ?? null;
+      if (!rowIsUnresolved(row)) return row;
+      const selection = apply(row.selection);
       return {
         ...row,
-        selection: { ...row.selection, logicalJob },
-        outputPath: logicalJob?.outputPath ??
-          (previousJob === null
+        selection,
+        outputPath: selection.logicalJob?.outputPath ??
+          (row.selection.logicalJob === null
             ? row.outputPath
             : row.selection.suggestedOutputPath ?? ""),
       };
@@ -1265,7 +1295,7 @@ function useEncodeWorklist({
     ).length;
     try {
       for (const row of actionableRows) {
-        updateRow(row.selection.id, {
+        updateRow(row.selection.bindingId, {
           status: "queueing",
           error: null,
           attemptedProfile: profile,
@@ -1275,7 +1305,8 @@ function useEncodeWorklist({
           let queuedJob: LogicalEncodeJob;
           if (action.kind === "enqueue") {
             queuedJob = await queueEncodeJob({
-              discSelectionId: row.selection.id,
+              bindingId: row.selection.bindingId,
+              completedRevisionId: row.selection.completedRevisionId,
               encodingProfileId: profile.id,
               outputPath: row.outputPath.trim(),
             });
@@ -1290,7 +1321,7 @@ function useEncodeWorklist({
             if (logicalJob === null) {
               throw new Error("Encode Job resolution changed before queueing");
             }
-            queuedJob = await requeueEncodeJob(logicalJob.id);
+            queuedJob = await requeueEncodeJob(logicalJob.id, row.selection);
             if (queuedJob.status !== "queued") {
               throw new Error(
                 `The Encode Job has ${displayTerm(queuedJob.status).toLowerCase()} status after requeueing. Refresh the worklist before trying again.`,
@@ -1300,10 +1331,10 @@ function useEncodeWorklist({
           } else {
             throw new Error("Encode Job is no longer actionable");
           }
-          markRowQueued(row.selection.id, queuedJob, profile);
+          markRowQueued(row.selection.bindingId, queuedJob, profile);
         } catch (error) {
           failed += 1;
-          updateRow(row.selection.id, {
+          updateRow(row.selection.bindingId, {
             status: "failed",
             error: error instanceof Error
               ? error.message.slice(0, 512)
@@ -1352,14 +1383,14 @@ function useEncodeWorklist({
       setSummary(null);
     },
     queue: () => void queueRows(),
-    remove(selectionId: DiscSelectionId) {
+    remove(bindingId: string) {
       setRows((current) =>
-        current.filter((row) => row.selection.id !== selectionId)
+        current.filter((row) => row.selection.bindingId !== bindingId)
       );
     },
-    setPath(selectionId: DiscSelectionId, outputPath: string) {
+    setPath(bindingId: string, outputPath: string) {
       setRows((current) => current.map((row) =>
-        row.selection.id === selectionId &&
+        row.selection.bindingId === bindingId &&
           row.selection.logicalJob === null &&
           rowIsUnresolved(row)
           ? { ...row, outputPath }
@@ -1368,10 +1399,8 @@ function useEncodeWorklist({
     },
     toggle(selection: EncodeSelectionOption, checked: boolean) {
       setCheckedSelections((current) => checked
-        ? current.some((candidate) => candidate.id === selection.id)
-          ? current
-          : [...current, selection]
-        : current.filter((candidate) => candidate.id !== selection.id));
+        ? [...current.filter((candidate) => candidate.id !== selection.id), selection]
+        : current.filter((candidate) => candidate.bindingId !== selection.bindingId));
     },
   };
 }
@@ -1504,13 +1533,11 @@ export function EncodeJobsManager({
     setIsSaving(true);
     setRequestError(null);
     try {
-      const selectionIds = [
-        ...new Set(preservedSelections.map((selection) => selection.id)),
-      ];
-      const resolutions: EncodeQueueLogicalJobResolution[] = [];
-      for (let offset = 0; offset < selectionIds.length; offset += 100) {
+      const bindings = [...new Map(preservedSelections.map((selection) => [selection.bindingId, selection])).values()];
+      const resolutions: EncodeQueueBindingResolution[] = [];
+      for (let offset = 0; offset < bindings.length; offset += 100) {
         resolutions.push(...await requestQueueLogicalJobResolutions(
-          selectionIds.slice(offset, offset + 100),
+          bindings.slice(offset, offset + 100),
           profileId,
         ));
       }

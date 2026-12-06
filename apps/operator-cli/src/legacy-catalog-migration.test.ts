@@ -8,7 +8,7 @@ import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidec
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 import { expect, it } from "vitest";
 
-import { seedArchivePlayback, seedCheckpointPlayback } from "./archive-playback.test-support.js";
+import { encodePairArgs, seedArchivePlayback, seedCheckpointPlayback } from "./archive-playback.test-support.js";
 import { withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { completeSyntheticLegacyReview, createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -339,17 +339,39 @@ it("replans a changed pending unit while retaining the receipt for an unrelated 
   }
 });
 
-it("forecasts the eligible proved binding and preserves the original selection on enqueue", async () => {
+it.each([
+  { path: "whole title", legacyKind: "dvd_title", catalogUsesChapters: false },
+  { path: "legacy full chapter range", legacyKind: "dvd_chapters", catalogUsesChapters: false },
+  { path: "completed full chapter range", legacyKind: "dvd_title", catalogUsesChapters: true },
+] as const)("forecasts $path and preserves the original selection on enqueue", async ({ legacyKind, catalogUsesChapters }) => {
   const cli = createOperatorWorkflowFixture();
   const { access, movie, saveArchive } = seedArchivePlayback(cli);
   try {
     const archive = await saveArchive();
-    movie.complete("complete", "synthetic-migration-completed-catalog");
-    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
-      sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
+    const catalog = access.discCatalog.read(movie.id);
+    const [feature, extra] = catalog.layout!.titles;
+    const bonus = catalogUsesChapters ? access.catalog.createMediaItem({
+      kind: "bonus_feature", parentId: movie.movie.id, title: "Synthetic bonus",
+    }) : null;
+    const title = bonus ? extra! : feature!;
+    const chapterRange = { chapterStart: 1, chapterEnd: title.chapters };
+    const completionKey = "synthetic-migration-completed-catalog";
+    const completed = (bonus ? access.discCatalog.save({
+      discRecordId: movie.id, mutationKey: completionKey, kind: "movie", intent: "complete", expected: catalog.expected,
+      subject: { mediaItemId: movie.movie.id }, edits: [
+        { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+          target: { identifiedMovie: true } },
+        { action: "map", role: "bonus_feature", source: { kind: "chapter_range", layoutTitleId: title.layoutTitleId, ...chapterRange },
+          target: { mediaItemId: bonus.id } },
+      ],
+    }) : movie.complete("complete", completionKey)).completed!;
+    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: bonus?.id ?? movie.movie.id,
+      sourceIdentity: legacyKind === "dvd_chapters" ? { kind: legacyKind, titleNumber: title.number, ...chapterRange }
+        : { kind: legacyKind, titleNumber: title.number } });
     const [updated] = access.catalog.listOriginalDiscArchives({ ids: [archive.id] });
     access.catalog.completeCatalogReview(archive.id, updated!.updatedAt, "reviewed_with_selections");
     const [reviewed] = await planFrom(cli);
+    expect(reviewed?.completedRevisionId).toBe(completed.id);
     const forecast = reviewed!.eligibility[0]!;
     expect(forecast).toMatchObject({ replacement: "ready", selectionResults: [{ selectionId: selection.id,
       legacyEligible: true, replacement: "ready", bindingId: expect.any(String), reasons: [] }] });
@@ -358,12 +380,19 @@ it("forecasts the eligible proved binding and preserves the original selection o
     expect(await cli.run(["disc-catalog", "history", movie.id, "--legacy-selection-id", selection.id]))
       .toMatchObject({ exitCode: 0, result: { count: 1,
         items: [{ migrationProvenance: [expect.objectContaining({ selectionId: selection.id })] }] } });
+    const pair = { bindingId: forecast.selectionResults[0]!.bindingId!, completedRevisionId: completed.id };
     expect(await cli.run(["archive-review", "show", archive.id])).toMatchObject({ exitCode: 0, result: {
-      encodingReadiness: forecast.readiness, binding: { items: [{ id: forecast.selectionResults[0]!.bindingId }] },
+      encodingReadiness: forecast.readiness, binding: { items: expect.arrayContaining([expect.objectContaining({ id: pair.bindingId })]) },
     } });
     const profile = access.encodingProfiles.create({ key: "synthetic-forecast", displayName: "Synthetic",
       mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
-    expect(await cli.run(["encode-enqueue", "--key", "synthetic-forecast-encode", "--disc-selection-id", selection.id,
+    expect(await cli.run(["encode-queue", "--encoding-profile-id", profile.id])).toMatchObject({ exitCode: 0, result: {
+      selections: [expect.objectContaining({ ...pair, id: selection.id })],
+    } });
+    expect(await cli.run(["encode-resolve", "--encoding-profile-id", profile.id, ...encodePairArgs(pair)])).toMatchObject({
+      exitCode: 0, result: { resolvedBindings: [{ ...pair, blockingReasons: [] }] },
+    });
+    expect(await cli.run(["encode-enqueue", "--key", "synthetic-forecast-encode", ...encodePairArgs(pair),
       "--encoding-profile-id", profile.id, "--output-path", join(cli.mediaLibraryPath, "synthetic-forecast.mkv")]))
       .toMatchObject({ exitCode: 0, result: { job: { discSelectionId: selection.id, status: "queued" } } });
   } finally {
