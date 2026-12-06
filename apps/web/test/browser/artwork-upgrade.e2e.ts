@@ -90,12 +90,17 @@ test("shares a pinned artwork version across upgrade, restart and a database-onl
     }).toContainEqual(expect.objectContaining({ id: driveId }));
   }
   async function stopWeb() {
-    if (web && web.exitCode === null && web.signalCode === null) {
-      const exited = once(web, "exit");
-      web.kill("SIGTERM");
-      await exited;
-    }
+    const server = web;
     web = undefined;
+    if (!server || server.exitCode !== null || server.signalCode !== null) return;
+    const exited = once(server, "exit");
+    const killIfStuck = setTimeout(() => server.kill("SIGKILL"), 5_000);
+    try {
+      server.kill("SIGTERM");
+      await exited;
+    } finally {
+      clearTimeout(killIfStuck);
+    }
   }
 
   try {
@@ -248,7 +253,7 @@ test("shares a pinned artwork version across upgrade, restart and a database-onl
     await page.goto("about:blank");
 
     writeFileSync(providerStatePath, "changed");
-    const changed = await webOptions();
+    const changed: ArtworkOptions = await cliOptions();
     expect(changed).toMatchObject({ ...missing, discovery: { state: "checked" }, restoration: { state: "different_bytes" } });
     expect(changed.options).toHaveLength(1);
     expect(changed.options[0]!.media.versionId).not.toBe(media.versionId);
@@ -256,7 +261,16 @@ test("shares a pinned artwork version across upgrade, restart and a database-onl
     expect(existsSync(versionFile())).toBe(false);
 
     writeFileSync(providerStatePath, "original");
-    expect(await cliOptions()).toMatchObject({ choice: pinned, artworkRevision: 1,
+    env.TMDB_ARTWORK_PERMISSION = "false";
+    const showArtwork = () => cli("artwork", "show", recordId);
+    expect(await showArtwork()).toMatchObject({
+      choice: pinned, artworkRevision: 1, fallbackReason: "permission_unavailable",
+    });
+    expect(existsSync(versionFile())).toBe(false);
+    expect((await mediaRequest()).status()).toBe(404);
+
+    env.TMDB_ARTWORK_PERMISSION = "true";
+    expect(await showArtwork()).toMatchObject({ choice: pinned, artworkRevision: 1,
       restoration: { state: "restored" }, poster: { state: "available", media }, fallbackReason: null });
     writeFileSync(providerStatePath, "offline");
     await expectOriginalBytes();
