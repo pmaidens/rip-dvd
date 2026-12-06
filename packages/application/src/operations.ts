@@ -14,6 +14,7 @@ import {
   DomainInvariantError,
   DVD_ARCHIVE_EVIDENCE_HEADER_BATCH_LIMIT,
   ENCODE_WORK_CONFLICT,
+  encodingProfileQueueBlockingReasons,
   DVD_RECOVERY_EVIDENCE_ADMISSION,
   DVD_RECOVERY_EVIDENCE_ENCODING,
   dvdRecoveryEvidenceFormatForArchive,
@@ -604,10 +605,10 @@ export function encodeRequeueAvailability(
   const replacesOutput = job.status === "completed" || job.replaceExistingOutput;
   const requiredInputs = replacesOutput
     ? [
-      "mutationKey", "encodeJobId", "expectedRevision",
+      "mutationKey", "encodeJobId", "bindingId", "completedRevisionId", "expectedRevision",
       "acknowledgeReplacement",
     ]
-    : ["mutationKey", "encodeJobId"];
+    : ["mutationKey", "encodeJobId", "bindingId", "completedRevisionId"];
   const blocked = (reason: string, code = "INVALID_TRANSITION") => ({
     eligible: false,
     requiredInputs,
@@ -629,7 +630,7 @@ export function encodeRequeueAvailability(
     job.partialCleanupClaimToken !== null || job.partialCleanupLeaseToken !== null) {
     return blocked("Encode Job has pending output cleanup.");
   }
-  if (job.publicationPending) {
+  if (job.publicationPending || job.publicationCompletionPending) {
     return blocked("Encode Job has pending output publication.");
   }
   if (access.encodeJobs.hasReservedOutputPathConflict(job)) {
@@ -644,7 +645,7 @@ export function encodeRequeueAvailability(
         ? {
           name: "requeue-with-output-path",
           eligible: true,
-          requiredInputs: ["mutationKey", "encodeJobId", "outputPath"],
+          requiredInputs: [...requiredInputs, "outputPath"],
           reason: "Choose an unreserved output path inside the media library.",
           blockingReasons: [],
         }
@@ -660,7 +661,7 @@ export function encodeRequeueAvailability(
       preview: {
         name: "preview-requeue",
         requiredInputs: ["encodeJobId"],
-        provides: ["expectedRevision"],
+        provides: ["bindingId", "completedRevisionId", "expectedRevision"],
       },
     }
     : { eligible: true, requiredInputs, reason: null, blockingReasons: [] };
@@ -1208,16 +1209,17 @@ function readDetail(
     case "encode-jobs": {
       const job = access.encodeJobs.find(id as EncodeJobId);
       if (!job) return null;
-      const selection = access.catalog.listDiscSelections({ ids: [job.discSelectionId] })[0];
+      const selection = access.catalog.listDiscSelections({ ids: [job.discSelectionId], includeHistorical: true })[0];
       const archives = selection === undefined
         ? []
         : access.catalog.listOriginalDiscArchives({
             ids: [selection.originalDiscArchiveId],
           });
       const evidenceHeaders = evidenceHeadersForArchives(access, archives);
-      const requeueSelectionEligible = access.catalog.listDiscSelections({
-        ids: [job.discSelectionId], encodeEligibleOnly: true,
-      }).length > 0;
+      const source = selection && access.archivePlayback.readEncodingSource(selection.originalDiscArchiveId);
+      const binding = source && source.playback.items.find(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId);
+      const [profile] = access.encodingProfiles.list({ ids: [job.encodingProfileId] });
+      const blockingReason = binding?.readinessReasons[0] ?? source?.playback.readinessReasons[0];
       const evidenceBlocked = selection !== undefined &&
         dvdRecoveryEvidenceFormatForArchive(
           evidenceHeaders.get(selection.originalDiscArchiveId),
@@ -1242,12 +1244,15 @@ function readDetail(
       const requeue = encodeRequeueAvailability(
         access,
         job,
-        requeueSelectionEligible && recoveryConflict === null,
+        binding !== undefined && blockingReason === undefined && !evidenceBlocked &&
+          profile !== undefined && encodingProfileQueueBlockingReasons(profile).length === 0 && recoveryConflict === null,
         recoveryConflict !== null
           ? recoveryConflict
           : evidenceBlocked
           ? DVD_RECOVERY_EVIDENCE_ENCODING
-          : undefined,
+          : blockingReason ?? (profile === undefined || encodingProfileQueueBlockingReasons(profile).length > 0
+            ? { code: "ENCODING_PROFILE_UNAVAILABLE", message: "The original Encoding Profile is unavailable." }
+            : { code: "ENCODE_JOB_BINDING_UNAVAILABLE", message: "No current binding matches this Encode Job's original playback and Media Item." }),
       );
       const history = access.encodeJobs.listForDiscSelection(
         job.discSelectionId,

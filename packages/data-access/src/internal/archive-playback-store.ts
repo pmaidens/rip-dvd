@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { ArchivePlaybackError } from "../archive-playback.js";
@@ -16,14 +16,14 @@ import { DVD_RECOVERY_EVIDENCE_ENCODING, DVD_RECOVERY_EVIDENCE_FORMAT } from "..
 import type {
   DiscRecordId, DvdArchiveEvidenceHeader, DvdTitleIdentityObservation, DvdTitleDamageDecision, DvdTitleDamageDecisionInspection, OriginalDiscArchiveId,
 } from "../types.js";
-import { findArchiveDiscRecordIds } from "./disc-catalog-archive-links.js";
+import { findArchiveDiscRecordIds, readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { catalogLayout } from "./disc-catalog-layout.js";
 import { legacyArchiveLayout } from "./disc-catalog-legacy-evidence.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
 import { runKeyedWrite } from "./keyed-write.js";
 import { requireRow } from "./persistence.js";
 import {
-  archiveJobs, archivePlaybackHistory, dvdArchiveEvidenceManifests, discSelections, mediaItems, originalDiscArchives,
+  archiveJobs, archivePlaybackHistory, discCatalogRevisions, discCatalogs, dvdArchiveEvidenceManifests, discSelections, mediaItems, originalDiscArchives,
 } from "./schema.js";
 
 type Database = ReturnType<typeof drizzle>;
@@ -47,6 +47,24 @@ const bindingOperation = "archive_review.bind_playback";
 const reason = (code: string, message: string): ArchivePlaybackReason => ({ code, message });
 const catalogIncomplete = reason("PLAYBACK_BINDING_UNRESOLVED", "Playback binding requires a completed Disc Catalog.");
 const bindingUnproved = reason("PLAYBACK_BINDING_UNRESOLVED", "Review this selection against the exact saved playback evidence.");
+
+function matchesLegacySelection(
+  selection: typeof discSelections.$inferSelect,
+  mapping: CatalogMapping,
+  playback: ArchivePlaybackCandidate["playback"],
+) {
+  const { titleNumber, effectiveAngle, chapterStart, chapterEnd } = playback;
+  return effectiveAngle === 1 && selection.mediaItemId === mapping.mediaItemId &&
+    selection.titleNumber === titleNumber &&
+    (chapterStart === null ? selection.kind === "dvd_title" : selection.kind === "dvd_chapters" &&
+      selection.chapterStart === chapterStart && selection.chapterEnd === chapterEnd);
+}
+
+function readLegacySelections(reader: Reader, archiveId: OriginalDiscArchiveId) {
+  return reader.select().from(discSelections).where(and(
+    eq(discSelections.originalDiscArchiveId, archiveId), eq(discSelections.isCatalogActive, true),
+  )).all();
+}
 
 function readOrigin(reader: Reader, archive: Archive, header: DvdArchiveEvidenceHeader,
   observations: readonly DvdTitleIdentityObservation[], evidence: InitialPlaybackEvidence) {
@@ -316,7 +334,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const targetTitles = new Map(targets.map(({ id, title }) => [id, title]));
     const inspectedTitles = new Map(catalog.layout?.titles.map(({ layoutTitleId, number }) => [layoutTitleId, number]) ?? []);
     const legacySelections = !checkpointRequired && archive.catalogReviewOutcome === "reviewed_with_selections"
-      ? reader.select().from(discSelections).where(and(eq(discSelections.originalDiscArchiveId, id), eq(discSelections.isCatalogActive, true))).all()
+      ? readLegacySelections(reader, id)
       : [];
     const paths = mappings.map((mapping): ArchivePlaybackBinding => {
       const blocked = reviewRequired
@@ -332,12 +350,10 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const selected = preferred?.mappingId === mapping.mappingId ? preferred.candidate : undefined;
       const path = selected ?? (retained ? previous : result.automatic);
       const bindingId = catalogDigest(["archive-playback-v1", id, expected.sourceRevision, completed.id, mapping.mappingId, path?.playback, path?.proof]);
-      const legacyProof = path?.playback && legacySelections.some((selection) => {
-        const { titleNumber, chapterStart, chapterEnd } = path.playback!;
-        return selection.mediaItemId === mapping.mediaItemId && selection.titleNumber === titleNumber &&
-          (chapterStart === null ? selection.kind === "dvd_title" : selection.kind === "dvd_chapters" &&
-            selection.chapterStart === chapterStart && selection.chapterEnd === chapterEnd);
-      });
+      const playback = path?.playback;
+      const legacyProof = playback && legacySelections.filter((selection) =>
+        matchesLegacySelection(selection, mapping, playback),
+      ).length === 1;
       const reviewReasons = !checkpointRequired && path && archive.catalogReviewOutcome === "reviewed_with_selections" && !legacyProof
         ? [reason("PLAYBACK_REVIEW_REQUIRED", "Review this exact playback path and Media Item for this saved source.")] : [];
       return {
@@ -415,9 +431,59 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       .orderBy(desc(archivePlaybackHistory.sequence)).limit(limit).offset(offset).all().map(({ value }) => value);
     return { count: total, items };
   };
-  const snapshot: ArchivePlaybackReadAccess = { read: (id) => read(id, database), history };
+  const readEncodingSource: ArchivePlaybackReadAccess["readEncodingSource"] = (archiveId) => {
+    const playback = read(archiveId, database);
+    const selections = readLegacySelections(database, archiveId);
+    const selectionIdsByBinding = new Map(playback.items.flatMap((binding) => {
+      const path = binding.playback;
+      if (!path) return [];
+      const matching = selections.filter((item) => matchesLegacySelection(item, binding.mapping, path));
+      return matching.length === 1 ? [[binding.id, matching[0]!.id] as const] : [];
+    }));
+    return { archiveId, playback, selectionIdsByBinding };
+  };
+  const snapshot: ArchivePlaybackReadAccess = {
+    read: (id) => read(id, database),
+    history,
+    readEncodingSource,
+    listEncodingCandidates() {
+      const completed = database.select({ id: discCatalogs.discRecordId }).from(discCatalogs)
+        .where(isNotNull(discCatalogs.completedRevisionId)).all();
+      const linkedArchives = new Set(readDiscCatalogArchiveLinks(database, completed.map(({ id }) => id)).map(({ id }) => id));
+      if (linkedArchives.size === 0) return [];
+      const archives = database.selectDistinct({ id: originalDiscArchives.id }).from(originalDiscArchives)
+        .innerJoin(discSelections, eq(discSelections.originalDiscArchiveId, originalDiscArchives.id))
+        .where(and(eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"),
+          eq(originalDiscArchives.legacyCutoverPending, false), eq(discSelections.isCatalogActive, true))).all();
+      return archives.flatMap(({ id }) => {
+        if (!linkedArchives.has(id)) return [];
+        const { playback, selectionIdsByBinding } = readEncodingSource(id);
+        const completedRevisionId = playback.expected.completedRevisionId;
+        if (completedRevisionId === null || playback.admissionReasons.length > 0) return [];
+        return playback.items.flatMap((binding) => {
+          const discSelectionId = selectionIdsByBinding.get(binding.id);
+          return discSelectionId === undefined || binding.readinessReasons.length > 0
+            ? [] : [{ bindingId: binding.id, completedRevisionId, discSelectionId }];
+        });
+      });
+    },
+    encodingArchivesForRevision(revisionId) {
+      const revision = database.select({ discRecordId: discCatalogRevisions.discRecordId })
+        .from(discCatalogRevisions).where(eq(discCatalogRevisions.id, revisionId)).get();
+      return revision ? readDiscCatalogArchiveLinks(database, [revision.discRecordId]).map(({ id }) => id) : [];
+    },
+    findBindingHistory(bindingId) {
+      return database.select({ archiveId: archivePlaybackHistory.archiveId, mappingId: archivePlaybackHistory.mappingId })
+        .from(archivePlaybackHistory)
+        .where(sql`json_extract(${archivePlaybackHistory.value}, '$.binding.id') = ${bindingId}`)
+        .orderBy(desc(archivePlaybackHistory.sequence)).limit(1).get() ?? null;
+    },
+  };
   const access: ArchivePlaybackAccess = {
+    ...snapshot,
     read: (id) => database.transaction((transaction) => read(id, transaction)),
+    readEncodingSource: (id) => database.transaction(() => readEncodingSource(id)),
+    listEncodingCandidates: () => database.transaction(snapshot.listEncodingCandidates),
     history: (...args) => database.transaction(() => history(...args)),
     preview: (id, request) => database.transaction((transaction) => preview(transaction, id, request).result),
     commit(id, request, mutationKey, previewToken) {

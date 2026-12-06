@@ -86,8 +86,7 @@ it("retains earlier immutable claims through retry, profile versions and accepta
     expect(() => db.prepare("DELETE FROM encode_claim_snapshots WHERE id = ?").run(first.claimToken)).toThrow("immutable");
     db.close();
     seeded.access.encodeJobs.fail(first, "Synthetic retry");
-    await createApplicationOperations(seeded.access).requeueEncodeJob({ encodeJobId: first.id, mutationKey: "synthetic-claim-retry",
-      expectedSourceDecision: seeded.expectedSourceDecision, originalsLibraryPath: fixture.originalsLibraryPath, mediaLibraryPath: fixture.mediaLibraryPath });
+    seeded.access.encodeJobs.requeue(first.id, { expectedSourceDecision: seeded.expectedSourceDecision });
     const second = (await claimNextEncodeJob(seeded.access, "synthetic-second-worker", fixture.originalsLibraryPath))!;
     expect(second.claimToken).not.toBe(first.claimToken);
     expect(seeded.access.encodeJobs.listClaimSnapshots(first.id)).toHaveLength(2);
@@ -120,11 +119,10 @@ it("blocks a superseded queued selection and snapshots exact chapter bounds with
     const active = seeded.access.catalog.listDiscSelections({ originalDiscArchiveId: archive.id })[0]!;
     const readiness = (await fixture.run(["encode-readiness", archive.id])).result as EncodingReadiness;
     expect(readiness.blockingReasons).toEqual([]);
-    const job = await createApplicationOperations(seeded.access).enqueueEncodeJob({
+    const job = seeded.access.encodeJobs.enqueue({
       discSelectionId: active.id, encodingProfileId: seeded.profile.id,
       outputPath: join(fixture.mediaLibraryPath, "synthetic-chapters.mkv"), mutationKey: "synthetic-chapter-claim",
       expectedSourceDecision: readiness.selections[0]!.expectedSourceDecision,
-      originalsLibraryPath: fixture.originalsLibraryPath, mediaLibraryPath: fixture.mediaLibraryPath,
     });
     const claim = (await claimNextEncodeJob(seeded.access, "synthetic-chapter-worker", fixture.originalsLibraryPath))!;
     expect(claim.id).toBe(job.id);

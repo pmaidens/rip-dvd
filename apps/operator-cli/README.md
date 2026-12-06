@@ -666,17 +666,25 @@ codes and exit status 2.
 
 # Encode Job commands
 
-Use `encode-queue` to read eligible Disc Selections, active DVD video Encoding
-Profiles, suggested output paths, and paged `not_encoded` or `re_encode`
-history. Supply `--encoding-profile-id` to see each row's `queueAction`, with an
-eligibility reason when blocked. `--query`, `--selection-offset`, and
-`--profile-offset` narrow or page the result. `encode-resolve` accepts up to 100
-repeated `--disc-selection-id` flags and reports the logical job for each one
-under the chosen profile. `inspect encode-jobs [id]` gives status, failure
-reports, actions, and history; `wait encode-jobs <id> --timeout-ms <n>` waits
-without cancelling work. When a suggested path is reserved, `queueAction`
-names that conflict and exposes an eligible `enqueue-with-output-path`
-alternate requiring `outputPath`.
+Use `encode-queue` to read current playback bindings, their completed Disc
+Catalog revisions, active DVD video Encoding Profiles, suggested output paths,
+and paged `not_encoded` or `re_encode` history. Supply `--encoding-profile-id`
+to read each row's `queueAction`, including its reason when blocked. Use
+`--query`, `--selection-offset`, and `--profile-offset` to narrow or page the
+result.
+
+`encode-resolve` accepts up to 100 pairs. The nth `--binding-id` goes with the
+nth `--completed-revision-id`. Each result in `resolvedBindings` reports the
+input pair, its current readiness and the logical job for the chosen profile.
+Repeated pairs retain their submitted positions. Copy the current pair into a
+fresh enqueue request. Use `encode-requeue-preview` for the applicable pair,
+source decision and replacement acknowledgement on an existing job. When
+`expectedSourceDecision` contains a decision, pass it as JSON using `--source-decision`.
+
+`inspect encode-jobs [id]` gives status, failure reports, actions, and history.
+`wait encode-jobs <id> --timeout-ms <n>` waits without cancelling work. When a
+suggested path is reserved, `queueAction` names the conflict and offers an
+`enqueue-with-output-path` action.
 
 Every Encode Job mutation requires a key created before submission. Generate
 one with `rip-dvd generate-key` and keep it for retries. The same key
@@ -686,12 +694,13 @@ Each successful mutation returns `job.id` and `work: { kind: "encode-jobs", id }
 
 ```sh
 rip-dvd encode-queue --encoding-profile-id <profile-id>
-rip-dvd encode-resolve --encoding-profile-id <profile-id> --disc-selection-id <selection-id>
-rip-dvd encode-enqueue --key <key> --disc-selection-id <selection-id> --encoding-profile-id <profile-id> --output-path /media/movies/example.mkv
+rip-dvd encode-resolve --encoding-profile-id <profile-id> --binding-id <binding-id> --completed-revision-id <revision-id>
+rip-dvd encode-enqueue --key <key> --binding-id <binding-id> --completed-revision-id <revision-id> --encoding-profile-id <profile-id> --output-path /media/movies/example.mkv
 rip-dvd encode-cancel --key <key> --encode-job-id <job-id>
-rip-dvd encode-requeue --key <new-key> --encode-job-id <job-id>
+rip-dvd encode-requeue-preview --encode-job-id <job-id>
+rip-dvd encode-requeue --key <new-key> --encode-job-id <job-id> --binding-id <binding-id> --completed-revision-id <revision-id>
 rip-dvd encode-requeue-preview --encode-job-id <completed-job-id>
-rip-dvd encode-requeue --key <new-key> --encode-job-id <completed-job-id> --revision <preview-revision> --acknowledge
+rip-dvd encode-requeue --key <new-key> --encode-job-id <completed-job-id> --binding-id <binding-id> --completed-revision-id <revision-id> --revision <preview-revision> --acknowledge
 rip-dvd encode-output inspect encode-output-v1.published.<encode-job-id>
 rip-dvd encode-output intervals encode-output-v1.published.<encode-job-id> --json '{"assessmentIdentity":"<recorded-assessment-id>","titleIdentityObservationId":"<recorded-observation-id>","intervalIndexes":[0]}'
 rip-dvd encode-output acknowledge-inspection encode-output-v1.published.<encode-job-id> --key <key> --json '{"acknowledged":true,"reviewToken":"<operatorInspection.reviewToken>"}'

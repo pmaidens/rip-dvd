@@ -78,11 +78,10 @@ export async function seedCorrespondenceSource(
     const readiness = (await createApplicationOperations(access, { archiveImageOwnership: ownership })
       .inspectEncodingReadiness(seeded.archive.id, fixture.originalsLibraryPath)) as EncodingReadiness;
     const selection = access.catalog.listDiscSelections({ originalDiscArchiveId: seeded.archive.id })[0]!;
-    const job = await createApplicationOperations(access).enqueueEncodeJob({
+    const job = access.encodeJobs.enqueue({
       discSelectionId: selection.id, encodingProfileId: seeded.profile.id,
       outputPath: join(fixture.mediaLibraryPath, "synthetic-correspondence.mkv"),
-      mediaLibraryPath: fixture.mediaLibraryPath, originalsLibraryPath: fixture.originalsLibraryPath,
-      expectedSourceDecision: readiness.selections[0]!.expectedSourceDecision, mutationKey: "synthetic-correspondence-enqueue",
+        expectedSourceDecision: readiness.selections[0]!.expectedSourceDecision, mutationKey: "synthetic-correspondence-enqueue",
     });
     return { access, job, assessment, selection, archive: seeded.archive,
       omitted: review.items.find((item) => item.observation.displayTitleNumber === 2)!.observation };

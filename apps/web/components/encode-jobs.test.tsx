@@ -27,6 +27,10 @@ import type {
 } from "./encode-jobs";
 import type { DashboardEncodeJob } from "../lib/dashboard";
 
+function pair(bindingId: string) {
+  return { bindingId, completedRevisionId: "synthetic-completed-revision" };
+}
+
 describe("EncodeJobsView", () => {
   it("keeps Disc Selection, Encoding Profile, and Encode Job identifiers distinct", () => {
     expectTypeOf<EncodeSelectionOption["id"]>()
@@ -41,7 +45,7 @@ describe("EncodeJobsView", () => {
       const jobId = undefined as unknown as EncodeJobId;
 
       const input: QueueEncodeJobInput = {
-        discSelectionId: selectionId,
+        ...pair("selection-1"),
         encodingProfileId: profileId,
         outputPath: "/media/movies/Queue Me (2001).mkv",
       };
@@ -49,8 +53,6 @@ describe("EncodeJobsView", () => {
       void cancelEncodeJob(jobId);
       void retryEncodeJob(jobId);
 
-      // @ts-expect-error Encoding Profile IDs cannot identify Disc Selections.
-      input.discSelectionId = profileId;
       // @ts-expect-error Disc Selection IDs cannot identify Encoding Profiles.
       input.encodingProfileId = selectionId;
       // @ts-expect-error Disc Selection IDs cannot identify Encode Jobs.
@@ -62,6 +64,7 @@ describe("EncodeJobsView", () => {
 
   it("renders a checked first-encode picker beside an empty worklist", () => {
     const selection: EncodeSelectionOption = {
+      ...pair("selection-1"),
       id: "selection-1" as DiscSelectionId,
       mediaItemId: "movie-1",
       mediaTitle: "Queue Me",
@@ -138,6 +141,7 @@ describe("EncodeJobsView", () => {
   it("allows active profile jobs to join the worklist as unavailable rows", () => {
     const profileId = "profile-v2" as EncodingProfileId;
     const selection: EncodeSelectionOption = {
+      ...pair("selection-active"),
       id: "selection-active" as DiscSelectionId,
       mediaItemId: "movie-active",
       mediaTitle: "Already queued",
@@ -216,6 +220,7 @@ describe("EncodeJobsView", () => {
     const conflictMessage =
       "Archive Recovery and queued or running Encode Jobs cannot use the same Original Disc Archive.";
     const selection: EncodeSelectionOption = {
+      ...pair("selection-recovery-owned"),
       id: "selection-recovery-owned" as DiscSelectionId,
       mediaItemId: "movie-recovery-owned",
       mediaTitle: "Recovery owned",
@@ -303,6 +308,7 @@ describe("EncodeJobsView", () => {
   it("offers a failed-only retry while untouched rows remain ready", () => {
     const profileId = "profile-v2" as EncodingProfileId;
     const selection = (id: string, title: string): EncodeSelectionOption => ({
+      ...pair(id),
       id: id as DiscSelectionId,
       mediaItemId: `movie-${id}`,
       mediaTitle: title,
@@ -400,6 +406,7 @@ describe("EncodeJobsView", () => {
       logicalJob: EncodeSelectionOption["logicalJob"],
       hasCompletedEncode = false,
     ): EncodeSelectionOption => ({
+      ...pair(id),
       id: id as DiscSelectionId,
       mediaItemId: `movie-${id}`,
       mediaTitle: title,
@@ -519,6 +526,7 @@ describe("EncodeJobsView", () => {
     const onQueueWorklist = vi.fn();
     const profileId = "profile-v2" as EncodingProfileId;
     const selection: EncodeSelectionOption = {
+      ...pair("selection-1"),
       id: "selection-1" as DiscSelectionId,
       mediaItemId: "movie-1",
       mediaTitle: "Queue Me",
@@ -639,6 +647,7 @@ describe("EncodeJobsView", () => {
       if (body?.action === "preview_requeue") {
         return Response.json({
           preview: {
+            ...pair("preview-binding"),
             revision: "2026-09-22T12:00:00.000Z",
             acknowledgementRequired: false,
             outputPath: null,
@@ -663,7 +672,7 @@ describe("EncodeJobsView", () => {
       encodingProfileId: profileId,
     }, fetcher);
     const queuedJob = await queueEncodeJob({
-      discSelectionId: selectionId,
+      ...pair(selectionId),
       encodingProfileId: profileId,
       outputPath: "/media/movies/Queue Me (2001).mkv",
     }, fetcher);
@@ -716,10 +725,10 @@ describe("EncodeJobsView", () => {
       body: expect.any(String),
     });
     for (const [index, expected] of [
-      { discSelectionId: "selection-1", encodingProfileId: "profile-v2", outputPath: "/media/movies/Queue Me (2001).mkv" },
+      { ...pair("selection-1"), encodingProfileId: "profile-v2", outputPath: "/media/movies/Queue Me (2001).mkv" },
       { action: "cancel", encodeJobId: "job-1" },
       { action: "preview_requeue", encodeJobId: "job-1" },
-      { action: "requeue", encodeJobId: "job-1", expectedRevision: "2026-09-22T12:00:00.000Z" },
+      { ...pair("preview-binding"), action: "requeue", encodeJobId: "job-1", expectedRevision: "2026-09-22T12:00:00.000Z" },
     ].entries()) {
       const request = (fetcher.mock.calls[index + 1] as unknown as [string, RequestInit])[1];
       const body = JSON.parse(request.body as string);
@@ -735,7 +744,7 @@ describe("EncodeJobsView", () => {
     const profileId = "lost-response-profile" as EncodingProfileId;
     const jobId = "lost-response-job" as EncodeJobId;
     const input = {
-      discSelectionId: selectionId,
+      ...pair(selectionId),
       encodingProfileId: profileId,
       outputPath: "/media/movies/Lost response.mkv",
     };
@@ -795,6 +804,7 @@ describe("EncodeJobsView", () => {
       if (parsed.action === "preview_requeue") {
         return Response.json({
           preview: {
+            ...pair("preview-binding"),
             revision: "2026-09-22T12:00:00.000Z",
             acknowledgementRequired: false,
             outputPath: null,
@@ -823,6 +833,7 @@ describe("EncodeJobsView", () => {
       if (body.action === "preview_requeue") {
         return Response.json({
           preview: {
+            ...pair("preview-binding"),
             revision: "2026-09-22T12:00:00.000Z",
             acknowledgementRequired: true,
             outputPath: "/media/movies/Example.mkv",
@@ -866,24 +877,24 @@ describe("EncodeJobsView", () => {
       queueAvailable: true,
     };
     const fetcher = vi.fn(async () => Response.json({
-      resolvedDiscSelections: [
-        { discSelectionId: firstId, logicalJob: null },
-        { discSelectionId: secondId, logicalJob },
+      resolvedBindings: [
+        { ...pair(firstId), logicalJob: null, current: null, blockingReasons: [] },
+        { ...pair(secondId), logicalJob, current: null, blockingReasons: [] },
       ],
     }));
 
     await expect(
       requestQueueLogicalJobResolutions(
-        [firstId, secondId],
+        [pair(firstId), pair(secondId)],
         profileId,
         fetcher,
       ),
     ).resolves.toEqual([
-      { discSelectionId: firstId, logicalJob: null },
-      { discSelectionId: secondId, logicalJob },
+      { ...pair(firstId), logicalJob: null, current: null, blockingReasons: [] },
+      { ...pair(secondId), logicalJob, current: null, blockingReasons: [] },
     ]);
     expect(fetcher).toHaveBeenCalledWith(
-      "/api/encode-jobs?encodingProfileId=profile-v2&resolveDiscSelectionId=selection-1&resolveDiscSelectionId=selection-2",
+      "/api/encode-jobs?encodingProfileId=profile-v2&resolveBindingId=selection-1&resolveCompletedRevisionId=synthetic-completed-revision&resolveBindingId=selection-2&resolveCompletedRevisionId=synthetic-completed-revision",
       { cache: "no-store", headers: { Accept: "application/json" } },
     );
   });
@@ -899,7 +910,7 @@ describe("EncodeJobsView", () => {
     }, { status: 409 }));
 
     await expect(requestQueueLogicalJobResolutions(
-      ["selection-recovery-owned" as DiscSelectionId],
+      [pair("selection-recovery-owned")],
       "profile-v2" as EncodingProfileId,
       fetcher,
     )).rejects.toThrow(conflictMessage);
@@ -989,6 +1000,7 @@ describe("EncodeJobsView", () => {
     const retiredProfileId = "profile-retired" as EncodingProfileId;
     const replacementProfileId = "profile-replacement" as EncodingProfileId;
     const selection: EncodeSelectionOption = {
+      ...pair("selection-preserved"),
       id: "selection-preserved" as DiscSelectionId,
       mediaItemId: "movie-preserved",
       mediaTitle: "Preserved worklist row",
@@ -1028,10 +1040,12 @@ describe("EncodeJobsView", () => {
     });
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost:3000");
-      if (url.searchParams.has("resolveDiscSelectionId")) {
+      if (url.searchParams.has("resolveBindingId")) {
         return Response.json({
-          resolvedDiscSelections: [{
-            discSelectionId: selection.id,
+          resolvedBindings: [{
+            ...pair(selection.bindingId),
+            current: null,
+            blockingReasons: [],
             logicalJob: {
               id: "replacement-job" as EncodeJobId,
               encodingProfileId: replacementProfileId,
@@ -1127,7 +1141,7 @@ describe("EncodeJobsView", () => {
       expect(outputPath?.readOnly).toBe(true);
       expect(fetcher.mock.calls.some(([input]) =>
         String(input).includes(
-          `encodingProfileId=${replacementProfileId}&resolveDiscSelectionId=${selection.id}`,
+          `encodingProfileId=${replacementProfileId}&resolveBindingId=${selection.bindingId}`,
         )
       )).toBe(true);
     } finally {
@@ -1388,6 +1402,7 @@ describe("EncodeJobsView", () => {
       const offset = Number(url.searchParams.get("selectionOffset") ?? 0);
       const selections = offset < total
         ? [{
+          ...pair("selection-survivor"),
           id: "selection-survivor" as DiscSelectionId,
           mediaItemId: "movie-survivor",
           mediaTitle: "Still available",

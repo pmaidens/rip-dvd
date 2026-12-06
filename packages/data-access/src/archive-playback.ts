@@ -1,5 +1,5 @@
 import type { TitleDisposition } from "./disc-catalog.js";
-import type { CatalogReviewOutcome, DvdTitleDamageDecisionInspection, DvdTitleIdentityId, OriginalDiscArchiveId } from "./types.js";
+import type { CatalogReviewOutcome, DiscSelectionId, DvdTitleDamageDecisionInspection, DvdTitleIdentityId, OriginalDiscArchiveId } from "./types.js";
 
 export type CatalogMapping = Extract<TitleDisposition, { action: "map" }>;
 
@@ -103,8 +103,23 @@ export interface ArchivePlaybackHistoryItem {
   reviewEvidence: ArchivePlaybackReviewEvidence;
 }
 
+export interface EncodeCatalogBinding {
+  bindingId: string;
+  completedRevisionId: string;
+}
+
+export interface ArchiveEncodingSource {
+  archiveId: OriginalDiscArchiveId;
+  playback: ArchivePlaybackSnapshot;
+  selectionIdsByBinding: ReadonlyMap<string, DiscSelectionId>;
+}
+
 export interface ArchivePlaybackReadAccess {
   read(id: OriginalDiscArchiveId): ArchivePlaybackSnapshot;
+  readEncodingSource(id: OriginalDiscArchiveId): ArchiveEncodingSource;
+  listEncodingCandidates(): (EncodeCatalogBinding & { discSelectionId: DiscSelectionId })[];
+  encodingArchivesForRevision(revisionId: string): OriginalDiscArchiveId[];
+  findBindingHistory(bindingId: string): { archiveId: OriginalDiscArchiveId; mappingId: string } | null;
   history(id: OriginalDiscArchiveId, filter: { historyId?: string; revision?: number }, offset: number, limit: number):
     { count: number; items: ArchivePlaybackHistoryItem[] };
 }

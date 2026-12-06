@@ -1,0 +1,2 @@
+ALTER TABLE `encode_jobs` ADD `catalog_binding` text;--> statement-breakpoint
+CREATE INDEX `archive_playback_history_binding_idx` ON `archive_playback_history` (json_extract("value", '$.binding.id'),`sequence`);

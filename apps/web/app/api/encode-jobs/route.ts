@@ -2,12 +2,11 @@ import { loadConfig } from "@rip-dvd/config";
 import {
   createApplicationOperations,
   InvalidEncodeJobInputError,
-  EncodeSourceDecisionRejectedError,
+  EncodeBindingRejectedError,
+  parseEncodeBindingPairs,
+  parseEncodeEnqueueInput,
   InvalidEncodeSourceDecisionError,
   InvalidMutationKeyError,
-  parseEncodeEnqueueInput,
-  readQueueOptions,
-  resolveQueueLogicalJobs,
   serializeJob,
 } from "@rip-dvd/application";
 import {
@@ -19,7 +18,6 @@ import {
   RecordNotFoundError,
   validateEncodeQueueSearchQuery,
   type DataAccess,
-  type DiscSelectionId,
   type EncodeQueueHistoryGroup,
   type EncodingProfileId,
 } from "@rip-dvd/data-access";
@@ -31,8 +29,6 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-
-const ENCODE_SELECTION_PAGE_SIZE = 100;
 
 interface EncodeJobsRuntimeConfig {
   mediaLibraryPath: string;
@@ -154,18 +150,15 @@ export async function createEncodeJobsRoute(
       ) {
         return response({ error: "Invalid Encoding Profile" }, 400);
       }
-      const resolveSelectionValues = parameters.getAll(
-        "resolveDiscSelectionId",
-      );
-      const resolveSelectionIds = resolveSelectionValues.map((value) =>
-        boundedString(value)
-      );
-      if (
-        resolveSelectionValues.length > ENCODE_SELECTION_PAGE_SIZE ||
-        resolveSelectionIds.some((id) => id === null) ||
-        (resolveSelectionValues.length > 0 && encodingProfileId === undefined)
-      ) {
-        return response({ error: "Invalid Disc Selection resolution" }, 400);
+      const bindingIds = parameters.getAll("resolveBindingId");
+      const revisionIds = parameters.getAll("resolveCompletedRevisionId");
+      if (parameters.has("resolveDiscSelectionId")) {
+        return response({ error: "Playback binding and completed revision are required" }, 400);
+      }
+      const resolve = bindingIds.length > 0 || revisionIds.length > 0;
+      const pairs = resolve ? parseEncodeBindingPairs(bindingIds, revisionIds) : [];
+      if (resolve && encodingProfileId === undefined) {
+        return response({ error: "Encoding Profile is required" }, 400);
       }
       let config: EncodeJobsRuntimeConfig;
       try {
@@ -173,33 +166,20 @@ export async function createEncodeJobsRoute(
       } catch {
         return response({ error: "Encoding options are unavailable" }, 503);
       }
-      if (resolveSelectionIds.length > 0) {
-        const resolvedDiscSelections = resolveQueueLogicalJobs(
-          getAccess(),
-          resolveSelectionIds as DiscSelectionId[],
-          encodingProfileId as EncodingProfileId,
-        );
+      const operations = createApplicationOperations(getAccess());
+      if (resolve) {
         return response({
-          resolvedDiscSelections,
-          conflictingDiscSelectionIds: resolvedDiscSelections.flatMap(
-            (resolution) =>
-              resolution.logicalJob === null
-                ? []
-                : [resolution.discSelectionId],
-          ),
+          resolvedBindings: operations.resolveEncodeQueue({
+            bindings: pairs,
+            encodingProfileId: encodingProfileId as EncodingProfileId,
+            originalsLibraryPath: config.originalsLibraryPath,
+          }),
         });
       }
-      return response(
-        readQueueOptions(
-          getAccess(),
-          selectionOffset,
-          profileOffset,
-          config.mediaLibraryPath,
-          historyGroup,
-          query,
-          encodingProfileId as EncodingProfileId | undefined,
-        ),
-      );
+      return response(operations.encodeQueueOptions({
+        selectionOffset, profileOffset, mediaLibraryPath: config.mediaLibraryPath,
+        historyGroup, query, encodingProfileId: encodingProfileId as EncodingProfileId | undefined,
+      }));
     }
 
     let config: EncodeJobsRuntimeConfig;
@@ -238,8 +218,10 @@ export async function createEncodeJobsRoute(
           encodeJobId,
           mutationKey: body.mutationKey,
         })
-        : await operations.requeueEncodeJob({
+        : operations.requeueEncodeJob({
           encodeJobId,
+          bindingId: body.bindingId,
+          completedRevisionId: body.completedRevisionId,
           outputPath: body.outputPath,
           priority: body.priority,
           mutationKey: body.mutationKey,
@@ -253,19 +235,22 @@ export async function createEncodeJobsRoute(
     }
     if (!body) return response({ error: "Invalid Encode Job" }, 400);
     const input = parseEncodeEnqueueInput(config.mediaLibraryPath, {
-      discSelectionId: body.discSelectionId,
+      bindingId: body.bindingId,
+      completedRevisionId: body.completedRevisionId,
       encodingProfileId: body.encodingProfileId,
       outputPath: body.outputPath,
       priority: body.priority,
       mutationKey: body.mutationKey,
       expectedSourceDecision: body.expectedSourceDecision,
     });
-    const job = await createApplicationOperations(getAccess()).enqueueEncodeJob({
-      ...input, mediaLibraryPath: config.mediaLibraryPath, originalsLibraryPath: config.originalsLibraryPath,
+    const { catalogBinding, ...parsed } = input;
+    const job = createApplicationOperations(getAccess()).enqueueEncodeJob({
+      ...catalogBinding, ...parsed, mediaLibraryPath: config.mediaLibraryPath,
+      originalsLibraryPath: config.originalsLibraryPath,
     });
     return response({ job: serializeJob(job) });
   } catch (error) {
-    if (error instanceof EncodeSourceDecisionRejectedError) return response({ error: {
+    if (error instanceof EncodeBindingRejectedError) return response({ error: {
       code: error.code, message: error.message, current: error.current, blockingReasons: error.blockingReasons,
     } }, 409);
     if (error instanceof InvalidEncodeSourceDecisionError) return response({ error: "Invalid expected source decision" }, 400);

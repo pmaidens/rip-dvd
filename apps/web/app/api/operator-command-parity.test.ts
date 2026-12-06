@@ -1,3 +1,4 @@
+import { seedReviewedMovieEncoding } from "../../../operator-cli/src/archive-playback.test-support";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,7 +17,6 @@ import {
 } from "@rip-dvd/data-access";
 import {
   beginSettledDiscInspectionForTest,
-  createDvdRecoveryEvidenceEncodingTestAccess,
   createNormalDvdArchiveBoundaryEvidenceForTest,
 } from "@rip-dvd/data-access/test-support";
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
@@ -3152,131 +3152,42 @@ it("reports Archive Recovery conflicts for replacement previews through web and 
   }
 });
 
-it("reports recovery-owned Encode availability consistently through web and CLI", async () => {
+it("returns per-binding Recovery blockers through both adapters", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const seeded = seedCatalogReviewForReadFixture(fixture);
-  const openGateAccess = () => createDvdRecoveryEvidenceEncodingTestAccess({
-    databasePath: fixture.databasePath,
-    mediaLibraryPath: fixture.mediaLibraryPath,
-    originalsLibraryPath: fixture.originalsLibraryPath,
-  });
-  let access: ReturnType<typeof openGateAccess> | null = null;
-  const getAccess = () => {
-    if (access === null) throw new Error("Expected gate-open data access");
-    return access;
-  };
+  const { access, archive, pair, pairArgs, profile } = await seedReviewedMovieEncoding(fixture);
+  const recoveryId = "synthetic-encode-resolution-recovery";
   try {
-    const setup = fixture.openAccess();
-    setup.catalog.completeCatalogReview(
-      seeded.archive.id,
-      setup.catalog.listOriginalDiscArchives({
-        ids: [seeded.archive.id],
-      })[0]!.updatedAt,
-      "reviewed_with_selections",
-    );
-    setup.close();
-    const recoveryId = "encode-resolution-parity-recovery";
-    markArchiveWithDvdRecoveryEvidence(
-      fixture.databasePath,
-      seeded.archive.id,
-      "encode-resolution-parity",
-      {
-        archiveRecovery: {
-          id: recoveryId,
-          workStatus: "claimed",
-        },
-      },
-    );
-    access = openGateAccess();
-    const queueUrl = new URL(`${trustedOrigin}/api/encode-jobs`);
-    queueUrl.searchParams.set(
-      "encodingProfileId",
-      seeded.predecessor.encodingProfileId,
-    );
-    const webQueue = await createEncodeJobsRoute(
-      new Request(queueUrl),
-      getAccess,
-      () => ({
-        mediaLibraryPath: fixture.mediaLibraryPath,
-        webTrustedOrigin: trustedOrigin,
-      }),
-    );
-    const cliQueue = await fixture.run([
-      "encode-queue",
-      "--encoding-profile-id",
-      seeded.predecessor.encodingProfileId,
-    ], undefined, undefined, { openAccess: openGateAccess });
-    expect(webQueue.status).toBe(200);
-    expect(cliQueue.exitCode).toBe(0);
-    expect(cliQueue.result).toEqual(await webQueue.json());
-    expect(cliQueue.result).toMatchObject({
-      selections: expect.arrayContaining([expect.objectContaining({
-        id: seeded.correctedSelection.id,
-        currentWork: expect.objectContaining({
-          archiveRecovery: expect.objectContaining({
-            id: recoveryId,
-            originalDiscArchiveId: seeded.archive.id,
-            work: expect.objectContaining({ status: "claimed" }),
-          }),
-          encodeJobs: [],
-        }),
-        queueAction: expect.objectContaining({
-          eligible: false,
-          blockingReasons: [expect.objectContaining({
-            code: "ENCODE_WORK_CONFLICT",
-          })],
-        }),
-      })]),
+    markArchiveWithDvdRecoveryEvidence(fixture.databasePath, archive.id, "synthetic-encode-resolution", {
+      archiveRecovery: { id: recoveryId, workStatus: "claimed" },
     });
-    expect(JSON.stringify(cliQueue.result)).not.toContain("claimToken");
-    expect(JSON.stringify(cliQueue.result)).not.toContain("claimedBy");
-
+    const config = () => ({ ...fixture, webTrustedOrigin: trustedOrigin });
+    const queue = await createEncodeJobsRoute(new Request(`${trustedOrigin}/api/encode-jobs`), () => access, config);
+    expect(await queue.json()).toEqual((await fixture.run(["encode-queue"])).result);
     const url = new URL(`${trustedOrigin}/api/encode-jobs`);
-    url.searchParams.set(
-      "encodingProfileId",
-      seeded.predecessor.encodingProfileId,
-    );
-    url.searchParams.set(
-      "resolveDiscSelectionId",
-      seeded.correctedSelection.id,
-    );
-    const web = await createEncodeJobsRoute(
-      new Request(url),
-      getAccess,
-      () => ({
-        mediaLibraryPath: fixture.mediaLibraryPath,
-        webTrustedOrigin: trustedOrigin,
-      }),
-    );
-    const cli = await fixture.run([
-      "encode-resolve",
-      "--encoding-profile-id",
-      seeded.predecessor.encodingProfileId,
-      "--disc-selection-id",
-      seeded.correctedSelection.id,
-    ], undefined, undefined, { openAccess: openGateAccess });
-
-    expect(web.status).toBe(409);
-    expect(cli.exitCode).toBe(2);
-    expect(cli.result).toEqual(await web.json());
-    expect(cli.result).toMatchObject({
-      error: {
-        code: "ENCODE_WORK_CONFLICT",
-        blockingReasons: [{ code: "ENCODE_WORK_CONFLICT" }],
-        current: {
-          archiveRecovery: {
-            id: recoveryId,
-            originalDiscArchiveId: seeded.archive.id,
-            work: { status: "claimed" },
-          },
-          encodeJobs: [],
-        },
-      },
-    });
+    url.searchParams.set("encodingProfileId", profile.id);
+    for (let index = 0; index < 2; index += 1) {
+      url.searchParams.append("resolveBindingId", pair.bindingId);
+      url.searchParams.append("resolveCompletedRevisionId", pair.completedRevisionId);
+    }
+    const response = await createEncodeJobsRoute(new Request(url), () => access, config);
+    const cli = await fixture.run(["encode-resolve", "--encoding-profile-id", profile.id, ...pairArgs, ...pairArgs]);
+    expect(response.status).toBe(200);
+    expect(cli.exitCode).toBe(0);
+    expect(await response.json()).toEqual(cli.result);
+    const blocked = {
+      ...pair, logicalJob: null,
+      current: { archiveRecovery: { id: recoveryId, work: { status: "claimed" } } },
+      blockingReasons: expect.arrayContaining([
+        expect.objectContaining({ code: "STALE_ENCODE_BINDING" }),
+        expect.objectContaining({ code: "ENCODE_WORK_CONFLICT" }),
+        expect.objectContaining({ code: DVD_RECOVERY_EVIDENCE_ENCODING.code }),
+      ]),
+    };
+    expect(cli.result).toMatchObject({ resolvedBindings: [blocked, blocked] });
     expect(JSON.stringify(cli.result)).not.toContain("claimToken");
     expect(JSON.stringify(cli.result)).not.toContain("claimedBy");
   } finally {
-    access?.close();
+    access.close();
     fixture.dispose();
   }
 });
@@ -3755,15 +3666,8 @@ it("validates Re-archive mapping sources against current evidence through web an
 
 it("shares Encode Job validation and keyed outcomes across web and CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { archive, correctedSelection } = seedCatalogReviewForReadFixture(fixture);
-  const access = fixture.openAccess();
+  const { access, profile, pair, pairArgs } = await seedReviewedMovieEncoding(fixture);
   try {
-    access.catalog.completeCatalogReview(
-      archive.id,
-      access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
-      "reviewed_with_selections",
-    );
-    const profile = access.encodingProfiles.list({ mediaDomain: "dvd_video", activeOnly: true })[0]!;
     const outputPath = join(fixture.mediaLibraryPath, "synthetic-parity.mkv");
     const key = "synthetic-encode-parity-key";
     const config = () => ({
@@ -3777,7 +3681,7 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
     });
     const web = await createEncodeJobsRoute(request({
       mutationKey: key,
-      discSelectionId: correctedSelection.id,
+      ...pair,
       encodingProfileId: profile.id,
       outputPath,
     }), () => access, config);
@@ -3785,7 +3689,7 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
     const webResult = await web.json();
     const cli = await fixture.run([
       "encode-enqueue", "--key", key,
-      "--disc-selection-id", correctedSelection.id,
+      ...pairArgs,
       "--encoding-profile-id", profile.id,
       "--output-path", outputPath,
     ]);
@@ -3793,7 +3697,7 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
     expect(cli.result).toMatchObject({ job: webResult.job });
     const conflict = await fixture.run([
       "encode-enqueue", "--key", key,
-      "--disc-selection-id", correctedSelection.id,
+      ...pairArgs,
       "--encoding-profile-id", profile.id,
       "--output-path", join(fixture.mediaLibraryPath, "different.mkv"),
     ]);
@@ -3811,17 +3715,17 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
     expect(webCancelled.status).toBe(200);
     expect(await webCancelled.json()).toMatchObject({ job: (cancelled.result as { job: object }).job });
     const webRequeued = await createEncodeJobsRoute(request({
-      action: "requeue", encodeJobId: jobId,
+      action: "requeue", encodeJobId: jobId, ...pair,
       mutationKey: "synthetic-encode-parity-requeue",
     }, "PATCH"), () => access, config);
     expect(webRequeued.status).toBe(200);
     const requeued = await fixture.run([
       "encode-requeue", "--key", "synthetic-encode-parity-requeue",
-      "--encode-job-id", jobId,
+      "--encode-job-id", jobId, ...pairArgs,
     ]);
     expect(requeued.exitCode).toBe(0);
     expect(requeued.result).toMatchObject({ job: (await webRequeued.json()).job });
-    expect(access.encodeJobs.list()).toHaveLength(2);
+    expect(access.encodeJobs.list()).toHaveLength(1);
   } finally {
     access.close();
     fixture.dispose();
@@ -3831,20 +3735,12 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
 it("reports Archive Recovery conflicts identically through Encode web and CLI operations", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const fixture = createOperatorWorkflowFixture();
-  const { archive, correctedSelection, predecessor } =
-    seedCatalogReviewForReadFixture(fixture);
-  const access = fixture.openAccess();
+  const { access, archive, selection, profile, pair, pairArgs } = await seedReviewedMovieEncoding(fixture);
   try {
-    access.catalog.completeCatalogReview(
-      archive.id,
-      access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!
-        .updatedAt,
-      "reviewed_with_selections",
-    );
-    const profile = access.encodingProfiles.list({
-      mediaDomain: "dvd_video",
-      activeOnly: true,
-    })[0]!;
+    const predecessor = access.encodeJobs.enqueue({
+      discSelectionId: selection.id, encodingProfileId: profile.id, outputPath: join(fixture.mediaLibraryPath, "synthetic-prior.mkv"),
+    });
+    access.encodeJobs.requestCancellation(predecessor.id);
     const recoveryId = "synthetic-encode-conflict-recovery";
     markArchiveWithDvdRecoveryEvidence(
       fixture.databasePath,
@@ -3891,7 +3787,7 @@ it("reports Archive Recovery conflicts identically through Encode web and CLI op
     expect(cliPreview.exitCode).toBe(0);
     expect(await webPreview.json()).toEqual({ preview: cliPreview.result });
     expect(cliPreview.result).toMatchObject({ available: false,
-      sourceReadiness: { current: { recovery: { id: recoveryId } } },
+      current: { archiveRecovery: { id: recoveryId } },
     });
 
     const web = await createEncodeJobsRoute(new Request(
@@ -3905,7 +3801,7 @@ it("reports Archive Recovery conflicts identically through Encode web and CLI op
         },
         body: JSON.stringify({
           mutationKey,
-          discSelectionId: correctedSelection.id,
+          ...pair,
           encodingProfileId: profile.id,
           outputPath,
         }),
@@ -3915,8 +3811,7 @@ it("reports Archive Recovery conflicts identically through Encode web and CLI op
       "encode-enqueue",
       "--key",
       mutationKey,
-      "--disc-selection-id",
-      correctedSelection.id,
+      ...pairArgs,
       "--encoding-profile-id",
       profile.id,
       "--output-path",
@@ -4021,19 +3916,8 @@ it("reports Archive Recovery conflicts identically through Encode web and CLI op
 
 it("replays persisted Encode enqueue outcomes before DVD evidence blocking", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { archive, correctedSelection } = seedCatalogReviewForReadFixture(fixture);
-  const access = fixture.openAccess();
+  const { access, archive, profile, pair, pairArgs } = await seedReviewedMovieEncoding(fixture);
   try {
-    access.catalog.completeCatalogReview(
-      archive.id,
-      access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!
-        .updatedAt,
-      "reviewed_with_selections",
-    );
-    const profile = access.encodingProfiles.list({
-      mediaDomain: "dvd_video",
-      activeOnly: true,
-    })[0]!;
     const outputPath = join(
       fixture.mediaLibraryPath,
       "evidence-enqueue-replay.mkv",
@@ -4056,7 +3940,7 @@ it("replays persisted Encode enqueue outcomes before DVD evidence blocking", asy
         },
         body: JSON.stringify({
           mutationKey: key,
-          discSelectionId: correctedSelection.id,
+          ...pair,
           encodingProfileId: profile.id,
           outputPath: path,
         }),
@@ -4064,7 +3948,7 @@ it("replays persisted Encode enqueue outcomes before DVD evidence blocking", asy
     );
     const command = (key: string, path = outputPath) => [
       "encode-enqueue", "--key", key,
-      "--disc-selection-id", correctedSelection.id,
+      ...pairArgs,
       "--encoding-profile-id", profile.id,
       "--output-path", path,
     ];
@@ -4120,8 +4004,8 @@ it("replays persisted Encode enqueue outcomes before DVD evidence blocking", asy
     expect(cliBlocked.exitCode).toBe(2);
     expect(cliBlocked.result).toEqual(await webBlocked.json());
     expect(cliBlocked.result).toMatchObject({ error: {
-      code: "STALE_ENCODE_SOURCE_DECISION", blockingReasons: expect.arrayContaining([
-        expect.objectContaining({ code: "SOURCE_DECISION_STALE" }),
+      code: "STALE_ENCODE_BINDING", blockingReasons: expect.arrayContaining([
+        expect.objectContaining({ code: "STALE_ENCODE_BINDING" }),
         expect.objectContaining({ code: DVD_RECOVERY_EVIDENCE_ENCODING.code }),
       ]),
     } });
@@ -4141,21 +4025,10 @@ it("replays persisted Encode enqueue outcomes before DVD evidence blocking", asy
 
 it("replays persisted Encode requeue outcomes before DVD evidence blocking", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { archive, correctedSelection } = seedCatalogReviewForReadFixture(fixture);
-  const access = fixture.openAccess();
+  const { access, archive, profile, pair, pairArgs, selection } = await seedReviewedMovieEncoding(fixture);
   try {
-    access.catalog.completeCatalogReview(
-      archive.id,
-      access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!
-        .updatedAt,
-      "reviewed_with_selections",
-    );
-    const profile = access.encodingProfiles.list({
-      mediaDomain: "dvd_video",
-      activeOnly: true,
-    })[0]!;
     const original = access.encodeJobs.enqueue({
-      discSelectionId: correctedSelection.id,
+      discSelectionId: selection.id,
       encodingProfileId: profile.id,
       outputPath: join(
         fixture.mediaLibraryPath,
@@ -4183,13 +4056,14 @@ it("replays persisted Encode requeue outcomes before DVD evidence blocking", asy
           action: "requeue",
           mutationKey: key,
           encodeJobId: original.id,
+          ...pair,
           priority,
         }),
       },
     );
     const command = (key: string, priority?: number) => [
       "encode-requeue", "--key", key,
-      "--encode-job-id", original.id,
+      "--encode-job-id", original.id, ...pairArgs,
       ...(priority === undefined ? [] : ["--priority", String(priority)]),
     ];
 
@@ -4241,8 +4115,8 @@ it("replays persisted Encode requeue outcomes before DVD evidence blocking", asy
     expect(cliBlocked.exitCode).toBe(2);
     expect(cliBlocked.result).toEqual(await webBlocked.json());
     expect(cliBlocked.result).toMatchObject({ error: {
-      code: "STALE_ENCODE_SOURCE_DECISION", blockingReasons: expect.arrayContaining([
-        expect.objectContaining({ code: "SOURCE_DECISION_STALE" }),
+      code: "STALE_ENCODE_BINDING", blockingReasons: expect.arrayContaining([
+        expect.objectContaining({ code: "STALE_ENCODE_BINDING" }),
         expect.objectContaining({ code: DVD_RECOVERY_EVIDENCE_ENCODING.code }),
       ]),
     } });
@@ -5163,12 +5037,9 @@ it("returns the same operational records and evidence through web and CLI", asyn
           expect.objectContaining({ code: DVD_RECOVERY_EVIDENCE_ENCODING.code }),
         ]) });
       } else {
-        expect(web.status).toBe(409);
+        expect(web.status).toBe(400);
         expect(cli.exitCode).toBe(2);
-        expect(cli.result).toEqual(await web.json());
-        expect(cli.result).toMatchObject({ error: { code: "STALE_ENCODE_SOURCE_DECISION", blockingReasons: expect.arrayContaining([
-          expect.objectContaining({ code: DVD_RECOVERY_EVIDENCE_ENCODING.code }),
-        ]) } });
+        expect(cli.result).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
       }
     }
     const encodeReplayFixture = new DatabaseSync(fixture.databasePath);

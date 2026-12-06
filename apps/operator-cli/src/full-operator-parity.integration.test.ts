@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { EncodingProfileId } from "@rip-dvd/data-access";
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 
 import {
@@ -103,20 +104,13 @@ it("diagnoses and recovers a failed fresh preservation before reviewed adoption 
   expect(createdProfile.exitCode).toBe(0);
   const profileId = (createdProfile.result as { profile: { id: string } })
     .profile.id;
-  const queuedSource = await current.run([
-    "encode-enqueue",
-    "--key",
-    "synthetic-parity-encode-key",
-    "--disc-selection-id",
-    sourceSelection.id,
-    "--encoding-profile-id",
-    profileId,
-    "--output-path",
-    outputPath,
-  ]);
-  expect(queuedSource.exitCode).toBe(0);
-  const sourceEncodeJobId = (queuedSource.result as { job: { id: string } })
-    .job.id;
+  // Start from a historical Encode Job on the legacy archive. That synthetic
+  // source predates the inspected playback binding required for fresh work.
+  const encoder = current.openAccess();
+  const sourceEncodeJobId = encoder.encodeJobs.enqueue({
+    discSelectionId: sourceSelection.id, encodingProfileId: profileId as EncodingProfileId, outputPath,
+  }).id;
+  encoder.close();
 
   const requestArgs = [
     "request-rearchive",

@@ -135,3 +135,84 @@ export async function seedArchiveDamageReview(cli: ReturnType<typeof createOpera
     throw error;
   }
 }
+
+export async function seedReviewedMovieEncoding(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
+  const { access, movie, saveArchive } = seedArchivePlayback(cli);
+  try {
+    const archive = await saveArchive();
+    const selection = access.catalog.createDiscSelection({
+      originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 },
+    });
+    access.catalog.completeCatalogReview(
+      archive.id, access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
+      "reviewed_with_selections",
+    );
+    const completed = movie.complete("complete", "synthetic-reviewed-encoding-catalog").completed!;
+    const binding = access.archivePlayback.read(archive.id).items[0]!;
+    const profile = access.encodingProfiles.create({
+      key: "synthetic-reviewed-dvd", displayName: "Synthetic DVD", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" },
+    });
+    const pair = { bindingId: binding.id, completedRevisionId: completed.id };
+    return { access, archive, movie, selection, completed, profile, pair, pairArgs: encodePairArgs(pair) };
+  } catch (error) {
+    access.close();
+    throw error;
+  }
+}
+
+export function encodePairArgs(pair: { bindingId: string; completedRevisionId: string }) {
+  return ["--binding-id", pair.bindingId, "--completed-revision-id", pair.completedRevisionId];
+}
+
+export async function seedBoundCheckpointEncoding(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
+  const seeded = await seedCheckpointPlayback(cli);
+  try {
+    const { access, archive, completed, observation, recordObservations, recordStructure, recordDamage } = seeded;
+    const original = recordObservations([observation(1)]).items[0]!.observation;
+    await recordStructure();
+    await recordDamage(original);
+    const binding = access.archivePlayback.read(archive.id).items[0]!;
+    const profile = access.encodingProfiles.create({
+      key: "synthetic-checkpoint-encoding", displayName: "Synthetic checkpoint", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" },
+    });
+    const pair = { bindingId: binding.id, completedRevisionId: completed.id };
+    return { ...seeded, original, profile, pair, pairArgs: encodePairArgs(pair) };
+  } catch (error) {
+    seeded.access.close();
+    throw error;
+  }
+}
+
+export async function correctMoviePlayback(
+  cli: ReturnType<typeof createOperatorWorkflowFixture>,
+  seeded: Awaited<ReturnType<typeof seedReviewedMovieEncoding>>,
+) {
+  const { access, movie, archive, completed, pair } = seeded;
+  const catalog = access.discCatalog.read(movie.id);
+  const draft = catalog.draft ? catalog : access.discCatalog.reopen({
+    discRecordId: movie.id, mutationKey: "synthetic-encoding-correction-draft",
+    completedRevisionId: pair.completedRevisionId, expected: catalog.expected,
+  });
+  const [first, second] = draft.layout!.titles;
+  const correction = {
+    kind: "movie", intent: "complete", expected: draft.expected,
+    subject: { mediaItemId: completed.subjectId },
+    edits: [
+      { action: "remove_disposition", layoutTitleId: first!.layoutTitleId },
+      { action: "dismiss", layoutTitleId: first!.layoutTitleId, reason: "Synthetic alternate cut" },
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: second!.layoutTitleId },
+        target: { identifiedMovie: true } },
+    ],
+  };
+  const preview = await cli.run(["disc-catalog", "preview", movie.id, "--json", JSON.stringify(correction)]);
+  if (preview.exitCode !== 0) throw new Error(JSON.stringify(preview.result));
+  const { previewToken } = preview.result as { previewToken: string };
+  const result = await cli.run(["disc-catalog", "save-movie", movie.id, "--key", "synthetic-encoding-correction",
+    "--json", JSON.stringify({ ...correction, acknowledge: true, previewToken })]);
+  if (result.exitCode !== 0) throw new Error(JSON.stringify(result.result));
+  const source = access.archivePlayback.read(archive.id);
+  return { bindingId: source.items[0]!.id, completedRevisionId: source.expected.completedRevisionId! };
+}

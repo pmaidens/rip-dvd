@@ -1,6 +1,6 @@
 import { withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
 import { join } from "node:path";
-import { createApplicationOperations, type EncodingReadiness } from "@rip-dvd/application";
+import { type EncodingReadiness } from "@rip-dvd/application";
 import { openEncodeSourceTestAccess } from "./encode-source-decision.test-support.js";
 import { acceptReadinessContent, seedEncodingReadiness } from "./encoding-readiness.test-support.js";
 import type { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -17,10 +17,9 @@ export async function seedEncodeClaim(
     options.mainFeature ? [{ discSelectionId: seeded.selection.id, titleIdentityId: seeded.observation.titleIdentityId }] : []);
   const readiness = (await fixture.run(["encode-readiness", seeded.archive.id])).result as EncodingReadiness;
   const expectedSourceDecision = readiness.selections[0]!.expectedSourceDecision;
-  const job = await createApplicationOperations(access).enqueueEncodeJob({
+  const job = access.encodeJobs.enqueue({
     discSelectionId: seeded.selection.id, encodingProfileId: seeded.profile.id,
     outputPath: join(fixture.mediaLibraryPath, "synthetic-claim.mkv"),
-    mediaLibraryPath: fixture.mediaLibraryPath, originalsLibraryPath: fixture.originalsLibraryPath,
     expectedSourceDecision, mutationKey: "synthetic-claim-enqueue",
   });
   return { ...seeded, access, job, expectedSourceDecision };

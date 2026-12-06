@@ -1790,9 +1790,11 @@ export function createDataAccessInternal(
       );
   }
 
-  function encodeEnqueueSemanticInput(input: import("../types.js").EncodeJobEnqueueInput) {
+  function encodeEnqueueSemanticInput(input: import("../types.js").EncodeJobEnqueueReplayInput) {
     return JSON.stringify({
-      discSelectionId: input.discSelectionId,
+      ...(input.catalogBinding === undefined
+        ? { discSelectionId: input.discSelectionId }
+        : { catalogBinding: input.catalogBinding }),
       encodingProfileId: input.encodingProfileId,
       outputPath: requireNonEmpty(input.outputPath, "outputPath"),
       priority: input.priority ?? 0,
@@ -1812,6 +1814,7 @@ export function createDataAccessInternal(
       priority: options?.priority ?? null,
       expectedRevision: options?.expectedRevision ?? null,
       acknowledgeReplacement: options?.acknowledgeReplacement ?? false,
+      ...(options?.catalogBinding === undefined ? {} : { catalogBinding: options.catalogBinding }),
       ...(options?.expectedSourceDecision === undefined ? {} : {
         expectedSourceDecision: JSON.parse(canonicalPublicationJson(options.expectedSourceDecision)),
       }),
@@ -2673,7 +2676,8 @@ export function createDataAccessInternal(
     with requested_selection as (
       select
         ? as has_completed_encode,
-        ? as search_pattern
+        ? as search_pattern,
+        ? as eligible_ids
     ),
     completed_selection_history as (
       select distinct history_job.disc_selection_id
@@ -2712,6 +2716,10 @@ export function createDataAccessInternal(
         and reviewed_archive.catalog_review_outcome =
           'reviewed_with_selections'
         and reviewed_archive.legacy_cutover_pending = 0
+        and (
+          (select eligible_ids from requested_selection) is null or
+          disc_selection.id in (select value from json_each((select eligible_ids from requested_selection)))
+        )
         ${dvdRecoveryEvidenceEncodeExclusion.rawSql}
     ),
     queue_counts as (
@@ -6269,6 +6277,7 @@ export function createDataAccessInternal(
               isNull(encodeJobs.partialCleanupClaimToken),
               isNull(encodeJobs.partialCleanupLeaseToken),
               eq(encodeJobs.publicationPending, false),
+              eq(encodeJobs.publicationCompletionPending, false),
               exists(
                 transaction
                   .select({ id: discSelections.id })
@@ -24995,6 +25004,7 @@ export function createDataAccessInternal(
         const pageRows = encodeQueueDiscSelectionPageStatement.all(
           options.historyGroup === "re_encode" ? 1 : 0,
           searchPattern,
+          options.discSelectionIds === undefined ? null : JSON.stringify(options.discSelectionIds),
           limit,
           offset,
         ) as unknown as Array<{
@@ -25353,6 +25363,7 @@ export function createDataAccessInternal(
                 id: newId<EncodeJobId>(),
                 discSelectionId: input.discSelectionId,
                 encodingProfileId: input.encodingProfileId,
+                catalogBinding: input.catalogBinding,
                 expectedSourceDecision: input.expectedSourceDecision ?? null,
                 outputPath,
                 priority: input.priority ?? 0,
@@ -27360,6 +27371,7 @@ export function createDataAccessInternal(
           throw new DomainInvariantError("priority must be a safe integer");
         }
         const semanticInput = encodeRequeueSemanticInput(id, {
+          catalogBinding: options?.catalogBinding,
           outputPath,
           priority: options?.priority,
           expectedRevision: options?.expectedRevision,
@@ -27388,6 +27400,7 @@ export function createDataAccessInternal(
         }
         try {
           return encodeJobQueue.requeue(id, {
+            catalogBinding: options?.catalogBinding,
             outputPath,
             priority: options?.priority,
             mutationKey: options?.mutationKey,

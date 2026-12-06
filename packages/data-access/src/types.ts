@@ -1596,6 +1596,7 @@ export interface ArchiveReadFailureEvidence {
 }
 
 export interface EncodeJob {
+  catalogBinding?: import("./archive-playback.js").EncodeCatalogBinding | null;
   expectedSourceDecision?: EncodeSourceDecision | null;
   id: EncodeJobId;
   predecessorEncodeJobId: EncodeJobId | null;
@@ -2140,6 +2141,7 @@ export interface EncodeSourceDecision {
 
 export interface EncodeJobEnqueueInput {
   discSelectionId: DiscSelectionId;
+  catalogBinding?: import("./archive-playback.js").EncodeCatalogBinding;
   encodingProfileId: EncodingProfileId;
   outputPath: string;
   priority?: number;
@@ -2147,7 +2149,13 @@ export interface EncodeJobEnqueueInput {
   expectedSourceDecision?: EncodeSourceDecision;
 }
 
+export type EncodeJobEnqueueReplayInput = Omit<EncodeJobEnqueueInput, "discSelectionId"> & (
+  Pick<EncodeJobEnqueueInput, "discSelectionId"> |
+  { discSelectionId?: never; catalogBinding: import("./archive-playback.js").EncodeCatalogBinding }
+);
+
 export interface EncodeJobRequeueOptions {
+  catalogBinding?: import("./archive-playback.js").EncodeCatalogBinding;
   expectedSourceDecision?: EncodeSourceDecision;
   assertSourceDecision?: () => void;
   outputPath?: string;
@@ -2981,6 +2989,7 @@ export interface EncodeJobAccess {
     encodingProfileId: EncodingProfileId;
   }): EncodeQueueLogicalJobResolution[];
   listQueueDiscSelections(options: {
+    discSelectionIds?: readonly DiscSelectionId[];
     historyGroup: EncodeQueueHistoryGroup;
     encodingProfileId?: EncodingProfileId;
     query?: string;
@@ -2988,7 +2997,7 @@ export interface EncodeJobAccess {
     offset?: number;
   }): EncodeQueueDiscSelectionPage;
   /** Replay before preparing external source evidence. Mutations recheck replay atomically. */
-  replayEnqueue(input: EncodeJobEnqueueInput): EncodeJob | null;
+  replayEnqueue(input: EncodeJobEnqueueReplayInput): EncodeJob | null;
   replayRequeue(id: EncodeJobId, options: EncodeJobRequeueOptions): EncodeJob | null;
   enqueue(input: EncodeJobEnqueueInput, assertSourceDecision?: () => void): EncodeJob;
   requestCancellation(id: EncodeJobId, mutationKey?: string): EncodeJob;

@@ -577,9 +577,13 @@ export function createApplicationOperations(
       input.query, input.encodingProfileId,
     ),
     resolveEncodeQueue: (input: {
-      discSelectionIds: readonly DiscSelectionId[];
+      bindings: Parameters<typeof resolveQueueLogicalJobs>[1];
       encodingProfileId: EncodingProfileId;
-    }) => resolveQueueLogicalJobs(access, input.discSelectionIds, input.encodingProfileId),
+      originalsLibraryPath?: string;
+    }) => resolveQueueLogicalJobs(
+      access, input.bindings, input.encodingProfileId,
+      input.originalsLibraryPath ?? "", dependencies.archiveImageOwnership,
+    ),
     enqueueEncodeJob: (input: Parameters<typeof enqueueEncodeJob>[2] & { mediaLibraryPath: string }) =>
       enqueueEncodeJob(access, input.mediaLibraryPath, input, dependencies.archiveImageOwnership),
     requeueEncodeJob: (input: Parameters<typeof requeueEncodeJob>[2] & { mediaLibraryPath: string }) =>
@@ -1284,12 +1288,15 @@ export {
 } from "./tmdb-catalog-adapter.js";
 export { suggestCatalogReview } from "./catalog-suggestion.js";
 export { executeDiscSelectionCommand, previewDiscSelection, previewDiscSelectionChange } from "./disc-selection-operations.js";
-export { InvalidEncodeJobInputError } from "./encode-jobs.js";
 export { mediaOutputPath, suggestedMediaOutputPath } from "./media-output-path.js";
 export {
   cancelEncodeJob,
   enqueueEncodeJob,
+  EncodeBindingRejectedError,
+  InvalidEncodeJobInputError,
+  parseEncodeBindingPairs,
   parseEncodeEnqueueInput,
+  type EncodeQueueBindingResolution,
   previewEncodeRequeue,
   readQueueOptions,
   requeueEncodeJob,

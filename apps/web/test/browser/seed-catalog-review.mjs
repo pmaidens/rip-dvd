@@ -2,9 +2,13 @@ import { mkdirSync, rmSync, writeFileSync, lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
+import { mock } from "node:test";
+import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
 
 import {
   canonicalPublicationJson,
+  createCleanReadArchiveIntegrityEvidence,
+  createNormalDvdArchiveBoundaryEvidence,
   createDvdInitialPublicationDigest,
   archiveBoundaryEvidenceFromRecord,
   createDvdArchiveBoundaryEvidenceDigest,
@@ -779,28 +783,66 @@ function seedComplexLayout(variant, fingerprintFill) {
   }
 }
 
-function createEncodeQueueSelection({ key, label, fingerprintFill, title }) {
-  const archive = createArchive({
-    key,
-    label,
-    fingerprintFill,
-    titles: [detailedTitle(1, 5_400, 14)],
-  });
-  const item = access.catalog.createMediaItem({
-    kind: "movie",
-    title,
-    year: 2026,
-  });
-  const selection = access.catalog.createDiscSelection({
-    originalDiscArchiveId: archive.id,
-    mediaItemId: item.id,
-    sourceIdentity: { kind: "main_feature" },
-  });
-  completeReview(archive.id);
-  return selection;
+function createEncodeQueueSelection({ key, label, title, titleNumber = 1 }) {
+  const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/browser-${key}`, isPresent: true, isEnabled: true });
+  const mediaCapacityBytes = 4096;
+  const titles = Array.from({ length: titleNumber }, (_, index) => detailedTitle(index + 1, 5400, 14));
+  const fingerprint = createDvdMetadataFingerprint({ sizeBytes: mediaCapacityBytes, volumeLabel: label, titles });
+  const observation = { opticalDriveId: drive.id, mediaGeneration: key, mediaCapacityBytes };
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    let { claim } = access.discInspections.beginOrResume(observation);
+    for (let index = 0; index < 2; index += 1) {
+      mock.timers.tick(2500);
+      ({ claim } = access.discInspections.recordSettlingObservation(claim, observation));
+    }
+    access.discInspections.record(claim, {
+      type: "metadata", volumeLabel: label, titleCount: titles.length, chapterCount: 14 * titles.length,
+      audioStreamCount: 8, subtitleStreamCount: 12, totalBytes: mediaCapacityBytes,
+    });
+    const disc = access.catalog.registerDetectedDisc({
+      opticalDriveId: drive.id, discKind: "dvd", fingerprint, volumeLabel: label, sizeBytes: mediaCapacityBytes,
+      scanData: { schemaVersion: 2, contentId: fingerprint, titles },
+    });
+    const inspection = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id, publishScanned: true });
+    access.archiveRequests.create({ detectedDiscId: disc.id });
+    const archiveClaim = access.archiveJobs.startForInspection(inspection.id, `${key}-copy`);
+    const job = access.archiveJobs.publish(archiveClaim, {
+      archivePath: join(originalsLibraryPath, `${key}.iso`), sizeBytes: mediaCapacityBytes,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidence({
+        reportedSizeBytes: mediaCapacityBytes,
+        endpointProof: {
+          proofVersion: "dvd-normal-endpoint-proof-v1", confirmationCount: 2, firstExcludedLba: 2,
+          outOfRangeEvidence: { classifierVersion: "scsi-read-classifier-v2", scsiStatus: 2,
+            hostStatus: 0, driverStatus: 8, senseResponseCode: 0x72, senseKey: 5, asc: 0x21, ascq: 0 },
+        },
+      }),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-queue-copy"),
+    });
+    const item = access.catalog.createMediaItem({ kind: "movie", title, year: 2026 });
+    const selection = access.catalog.createDiscSelection({
+      originalDiscArchiveId: job.originalDiscArchiveId, mediaItemId: item.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber },
+    });
+    completeReview(job.originalDiscArchiveId);
+    const discRecordId = inspection.discRecordId;
+    access.discIdentification.save({ discRecordId, expectedDecisionRevision: 0, mutationKey: `identify-${key}`,
+      identity: { kind: "movie", title, seasonNumber: null } });
+    const catalog = access.discCatalog.read(discRecordId);
+    access.discCatalog.save({
+      discRecordId, kind: "movie", intent: "complete", expected: catalog.expected,
+      mutationKey: `catalog-${key}`, subject: { mediaItemId: item.id },
+      edits: catalog.layout.titles.map(({ number, layoutTitleId }) => number === titleNumber
+        ? { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId }, target: { identifiedMovie: true } }
+        : { action: "dismiss", layoutTitleId, reason: "Synthetic menu" }),
+    });
+    return selection;
+  } finally {
+    mock.timers.reset();
+  }
 }
 
-function seedEncodeQueue(variant, fingerprintFills) {
+function seedEncodeQueue(variant) {
   const profile = access.encodingProfiles.create({
     key: `queue-${variant}`,
     displayName: `Queue browser profile ${variant}`,
@@ -816,7 +858,6 @@ function seedEncodeQueue(variant, fingerprintFills) {
   const newSelection = createEncodeQueueSelection({
     key: `queue-new-${variant}`,
     label: `ENCODE_QUEUE_NEW_${variant.toUpperCase()}`,
-    fingerprintFill: fingerprintFills.newSelection,
     title: `Queue new ${variant}`,
   });
   const alternateRetryJob = access.encodeJobs.enqueue({
@@ -838,7 +879,6 @@ function seedEncodeQueue(variant, fingerprintFills) {
   const completedSelection = createEncodeQueueSelection({
     key: `queue-completed-${variant}`,
     label: `ENCODE_QUEUE_COMPLETED_${variant.toUpperCase()}`,
-    fingerprintFill: fingerprintFills.completedSelection,
     title: `Queue completed ${variant}`,
   });
   const completedJob = access.encodeJobs.enqueue({
@@ -859,7 +899,6 @@ function seedEncodeQueue(variant, fingerprintFills) {
   const activeSelection = createEncodeQueueSelection({
     key: `queue-active-${variant}`,
     label: `ENCODE_QUEUE_ACTIVE_${variant.toUpperCase()}`,
-    fingerprintFill: fingerprintFills.activeSelection,
     title: `Queue active ${variant}`,
   });
   access.encodeJobs.enqueue({
@@ -871,7 +910,6 @@ function seedEncodeQueue(variant, fingerprintFills) {
   const failedSelection = createEncodeQueueSelection({
     key: `queue-failed-${variant}`,
     label: `ENCODE_QUEUE_FAILED_${variant.toUpperCase()}`,
-    fingerprintFill: fingerprintFills.failedSelection,
     title: `Queue failed ${variant}`,
   });
   const failedJob = access.encodeJobs.enqueue({
@@ -886,63 +924,24 @@ function seedEncodeQueue(variant, fingerprintFills) {
   }
   access.encodeJobs.fail(failedClaim, "Browser fixture failure");
 
-  const batchArchive = createArchive({
-    key: `queue-batch-${variant}`,
-    label: `ENCODE_QUEUE_BATCH_${variant.toUpperCase()}`,
-    fingerprintFill: fingerprintFills.batchSelections,
-    titles: [
-      detailedTitle(1, 5_400, 14),
-      detailedTitle(2, 5_400, 14),
-    ],
+  const secondSelection = createEncodeQueueSelection({
+    key: `queue-second-${variant}`, label: `ENCODE_QUEUE_SECOND_${variant}`, title: `Queue second ${variant}`,
   });
-  let secondSelection;
-  for (const [titleNumber, title] of [
-    [1, `Queue second ${variant}`],
-    [2, `Queue conflict ${variant}`],
-  ]) {
-    const item = access.catalog.createMediaItem({
-      kind: "movie",
-      title,
-      year: 2026,
-    });
-    const selection = access.catalog.createDiscSelection({
-      originalDiscArchiveId: batchArchive.id,
-      mediaItemId: item.id,
-      sourceIdentity: { kind: "dvd_title", titleNumber },
-    });
-    if (titleNumber === 1) secondSelection = selection;
-  }
-  completeReview(batchArchive.id);
-  if (!secondSelection) {
-    throw new Error(`Missing second queue fixture for ${variant}`);
-  }
+  createEncodeQueueSelection({
+    key: `queue-conflict-${variant}`, label: `ENCODE_QUEUE_CONFLICT_${variant}`, title: `Queue conflict ${variant}`, titleNumber: 2,
+  });
   access.encodeJobs.enqueue({
     discSelectionId: secondSelection.id,
     encodingProfileId: alternateProfile.id,
     outputPath: join(mediaLibraryPath, `Queue second ${variant} active.mkv`),
   });
 
-  const overflowArchive = createArchive({
-    key: `queue-overflow-${variant}`,
-    label: `ENCODE_QUEUE_OVERFLOW_${variant.toUpperCase()}`,
-    fingerprintFill: fingerprintFills.overflowSelection,
-    titles: Array.from({ length: 101 }, (_, index) =>
-      detailedTitle(index + 1, 5_400, 14)
-    ),
-  });
-  for (let index = 0; index < 101; index += 1) {
-    const item = access.catalog.createMediaItem({
-      kind: "movie",
-      title: `Queue filler ${variant} ${String(index).padStart(3, "0")}`,
-      year: 2026,
-    });
-    access.catalog.createDiscSelection({
-      originalDiscArchiveId: overflowArchive.id,
-      mediaItemId: item.id,
-      sourceIdentity: { kind: "dvd_title", titleNumber: index + 1 },
+  for (const suffix of ["000", "001"]) {
+    createEncodeQueueSelection({
+      key: `queue-filler-${variant}-${suffix}`, label: `ENCODE_QUEUE_FILLER_${variant}_${suffix}`,
+      title: `Queue filler ${variant} ${suffix}`,
     });
   }
-  completeReview(overflowArchive.id);
 
   const sqlite = new DatabaseSync(databasePath);
   sqlite.prepare(`
@@ -996,22 +995,8 @@ try {
   seedComplexLayout("desktop", "2");
   seedKeyboardJourney("mobile", "3");
   seedComplexLayout("mobile", "4");
-  seedEncodeQueue("desktop", {
-    newSelection: "5",
-    completedSelection: "6",
-    activeSelection: "7",
-    failedSelection: "f",
-    overflowSelection: "b",
-    batchSelections: "d",
-  });
-  seedEncodeQueue("mobile", {
-    newSelection: "8",
-    completedSelection: "9",
-    activeSelection: "a",
-    failedSelection: "0",
-    overflowSelection: "c",
-    batchSelections: "e",
-  });
+  seedEncodeQueue("desktop");
+  seedEncodeQueue("mobile");
   await Promise.all([seedArchiveReviewDamage("desktop"), seedArchiveReviewDamage("mobile")]);
   for (const publish of previewPublications) await publish();
 } finally {
