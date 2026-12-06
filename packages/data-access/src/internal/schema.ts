@@ -1160,13 +1160,15 @@ export const archivePlaybackHistory = sqliteTable("archive_playback_history", {
   id: text("id").notNull().unique(),
   archiveId: text("archive_id").$type<OriginalDiscArchiveId>().notNull()
     .references(() => originalDiscArchives.id, { onDelete: "restrict" }),
+  mappingId: text("mapping_id").notNull(),
   sourceRevision: text("source_revision").notNull(),
   checkpointRevision: integer("checkpoint_revision"),
+  // Only explicit writes are selectable when restoring a reviewed path.
   reviewed: integer("reviewed", { mode: "boolean" }).notNull(),
   value: text("value", { mode: "json" }).$type<ArchivePlaybackHistoryItem>().notNull(),
 }, (table) => [
   index("archive_playback_history_archive_idx").on(table.archiveId, table.sequence),
-  index("archive_playback_history_reviewed_idx").on(table.archiveId, table.sourceRevision, table.reviewed, table.sequence),
+  index("archive_playback_history_reviewed_idx").on(table.archiveId, table.sourceRevision, table.mappingId, table.reviewed, table.sequence),
 ]);
 
 export const legacyCatalogLayouts = sqliteTable("legacy_catalog_layouts", {

@@ -6604,6 +6604,7 @@ export function createDataAccessInternal(
   function currentDvdTitleDamageDecisionIdentities(
     reader: MutationTransaction | typeof database,
     originalDiscArchiveId: OriginalDiscArchiveId,
+    projectedDamage?: DvdCatalogReviewWorkflowEvidence["titleDamage"],
   ): DvdTitleDamageDecisionInspection["currentIdentities"] {
     const archive = reader.select({ updatedAt: originalDiscArchives.updatedAt })
       .from(originalDiscArchives)
@@ -6625,9 +6626,7 @@ export function createDataAccessInternal(
     // Title Identity review set, mapping projection, continuity, and timing
     // evidence. During an immediate transaction these reads share the same
     // SQLite connection and therefore the same atomic write fence.
-    const damageInspection = inspectDvdTitleDamageAssessment(
-      originalDiscArchiveId,
-    );
+    const damageInspection = projectedDamage ?? inspectDvdTitleDamageAssessment(originalDiscArchiveId);
     const currentAssessment = damageInspection.state === "current" &&
         damageInspection.currentAssessmentIdentity !== null
       ? reader.select().from(dvdTitleDamageAssessments).where(eq(
@@ -6655,6 +6654,7 @@ export function createDataAccessInternal(
   function inspectDvdTitleDamageDecision(
     originalDiscArchiveId: OriginalDiscArchiveId,
     reader: MutationTransaction | typeof database = database,
+    projectedDamage?: DvdCatalogReviewWorkflowEvidence["titleDamage"],
   ): DvdTitleDamageDecisionInspection {
     const latestRow = reader.select().from(dvdTitleDamageDecisions).where(eq(
       dvdTitleDamageDecisions.originalDiscArchiveId,
@@ -6669,6 +6669,7 @@ export function createDataAccessInternal(
     const currentIdentities = currentDvdTitleDamageDecisionIdentities(
       reader,
       originalDiscArchiveId,
+      projectedDamage,
     );
     const current = latest !== null &&
         latest.catalogRevision.toISOString() ===
@@ -12466,7 +12467,10 @@ export function createDataAccessInternal(
       let damageDecision: DvdTitleDamageDecisionInspection | null = null;
       if (header && hasMappings) {
         try {
-          damageDecision = inspectDvdTitleDamageDecision(id);
+          // The workflow projection validates current assessment identities
+          // without replaying the Title Identity history in a writer.
+          const workflow = readDvdCatalogReviewWorkflowEvidence([{ originalDiscArchiveId: id, evidenceHeader: header }]).get(id);
+          if (workflow) damageDecision = inspectDvdTitleDamageDecision(id, database, workflow.titleDamage);
         } catch (error) {
           if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
         }

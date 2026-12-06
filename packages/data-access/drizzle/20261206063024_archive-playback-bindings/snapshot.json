@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "8b1d65bf-e17c-4b37-a8b3-1c68ac7132fe",
+  "id": "a305cb4b-63c6-485c-926e-15b1a5f6a2d6",
   "prevIds": [
     "6f97cfab-ec60-45c7-abf2-5fd8d73b9328"
   ],
@@ -937,6 +937,16 @@
       "default": null,
       "generated": null,
       "name": "archive_id",
+      "entityType": "columns",
+      "table": "archive_playback_history"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "mapping_id",
       "entityType": "columns",
       "table": "archive_playback_history"
     },
@@ -10758,6 +10768,10 @@
         },
         {
           "value": "source_revision",
+          "isExpression": false
+        },
+        {
+          "value": "mapping_id",
           "isExpression": false
         },
         {

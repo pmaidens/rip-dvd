@@ -87,12 +87,39 @@ it.each(["unique", "ambiguous", "changed"])("rechecks %s paths when Recovery adv
       blockingReasons: expect.arrayContaining([expect.objectContaining({ code: "PLAYBACK_PROPOSAL_UNPROVED" })]),
     } });
     if (path === "ambiguous") {
-      const choice = review(expected, current!.candidates[1]!.playback);
-      const candidate = await preview(choice);
-      const token = (candidate.result as { previewToken: string }).previewToken;
-      expect(await commit({ ...choice, previewToken: token, acknowledge: true }, "synthetic-choose-proved-path")).toMatchObject({
-        exitCode: 0, result: { decision: { binding: { playback: { titleNumber: 5 }, state: "compatible", reviewed: true } } },
+      async function choose(index: number, key: string) {
+        const choice = review(expected, current!.candidates[index]!.playback);
+        const candidate = await preview(choice);
+        expect(candidate).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+        const token = (candidate.result as { previewToken: string }).previewToken;
+        const result = await commit({ ...choice, previewToken: token, acknowledge: true }, key);
+        expect(result).toMatchObject({ exitCode: 0, result: { decision: {
+          binding: { playback: { titleNumber: index + 4 }, state: "compatible", reviewed: true },
+        } } });
+        return (result.result as { decision: { id: string } }).decision.id;
+      }
+      const firstChoice = await choose(1, "synthetic-choose-first-path");
+      await choose(0, "synthetic-choose-other-path");
+      const chosenAgain = await choose(1, "synthetic-choose-first-path-again");
+      expect(chosenAgain).not.toBe(firstChoice);
+      expect(await run("show")).toMatchObject({ result: {
+        binding: { items: [{ playback: { titleNumber: 5 }, reviewReceiptId: chosenAgain }] },
+      } });
+      expect(await run("history", "--collection", "bindings", "--revision", "2")).toMatchObject({
+        result: { items: [{ id: chosenAgain, current: true }, { current: false }, { id: firstChoice, current: false }] },
       });
+
+      for (const action of ["archive_only", "reopen"]) {
+        const source = await run("show");
+        const input = { action, expected: (source.result as ArchiveReview).expected };
+        const choice = await preview(input);
+        expect(choice).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+        expect(await commit({ ...input, previewToken: (choice.result as { previewToken: string }).previewToken,
+          acknowledge: true }, `synthetic-${action}`)).toMatchObject({ exitCode: 0 });
+        expect(await run("show")).toMatchObject({ result: {
+          binding: { items: [{ playback: { titleNumber: 5 }, reviewReceiptId: chosenAgain }] },
+        } });
+      }
     }
     expect(await commit(confirmed, "synthetic-prior-playback")).toEqual(recorded);
     expect(await commit(confirmed, "synthetic-stale-playback")).toMatchObject({

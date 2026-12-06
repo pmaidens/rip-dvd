@@ -48,6 +48,7 @@ export interface ArchivePlaybackBinding {
   playback: ArchivePlaybackPath | null;
   proof: ArchivePlaybackCandidate["proof"] | null;
   reviewed: boolean;
+  reviewReceiptId: string | null;
   readinessReasons: readonly ArchivePlaybackReason[];
 }
 
