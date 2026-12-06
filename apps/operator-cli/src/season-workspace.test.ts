@@ -329,6 +329,19 @@ it("pages a large Season in Episode number order and keeps the exact count", asy
     expect(await run("--season-id", season.id, "--season-number", "1")).toMatchObject({
       exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } },
     });
+    seedRetainedMediaHierarchy(fixture.databasePath, (legacy) => {
+      legacy.prepare("UPDATE media_items SET season_number = NULL WHERE id = ?").run(season.id);
+    });
+    expect(await run("--season-id", season.id, "--limit", "1")).toMatchObject({ exitCode: 0, result: {
+      season: { id: season.id, number: null, name: "Season 1", state: "conflicting", conflictingSeasonIds: [season.id] },
+      availability: { mapping: "unavailable" },
+      roster: { episodeCount: 103 },
+      page: { count: 103, items: [{
+        episodeNumber: 1, code: null, coverage: {
+          status: "conflicting", conflicts: [{ code: "EPISODE_SEASON_CONFLICT", affectedIds: [expect.any(String), season.id] }],
+        },
+      }] },
+    } });
   } finally {
     access.close();
     fixture.dispose();

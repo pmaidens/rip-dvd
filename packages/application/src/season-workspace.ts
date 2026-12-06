@@ -55,7 +55,7 @@ function readProposedContext(
     seasonId: query.seasonId, seasonNumber,
   });
   if (!context) return null;
-  const roster = context.seasonId ? access.discCatalog.readRoster(context.seasonId) : null;
+  const roster = context.seasonId ? access.seasonWorkspace.readRoster(context.seasonId) : null;
   return { ...context, roster };
 }
 
@@ -79,8 +79,9 @@ function selectSeason(
   if (peers.length > 1 || (first && first.seasonNumber === null)) {
     return {
       state: "conflicting" as const,
-      id: query.seasonId && first?.seasonNumber != null ? first.id : null,
-      number: first?.seasonNumber ?? number,
+      id: query.seasonId && first ? first.id : null,
+      name: query.seasonId ? first?.title ?? null : null,
+      number: first ? first.seasonNumber : number,
       conflictingSeasonIds: peers.map(({ id }) => id),
     };
   }
@@ -221,7 +222,9 @@ function pageCollection<T>(
   }
 }
 
-function indexEpisodeMetadataConflicts(roster: SeasonRoster | null, conflictingSubjectId: MediaItemId | null): ReadEpisodeMetadataConflicts {
+function indexEpisodeMetadataConflicts(
+  roster: SeasonRoster | null, conflictingSubjectId: MediaItemId | null, conflictingSeasonIds: readonly MediaItemId[],
+): ReadEpisodeMetadataConflicts {
   if (!roster) return () => [];
   const numbered = new Map<number, MediaItemId[]>();
   for (const { id, episodeNumber } of roster.episodes) {
@@ -238,6 +241,7 @@ function indexEpisodeMetadataConflicts(roster: SeasonRoster | null, conflictingS
       ...(seasonNumber !== null && seasonNumber !== roster.season.seasonNumber
         ? [{ code: "EPISODE_SEASON_NUMBER_CONFLICT", affectedIds: [id, roster.season.id] }] : []),
       ...(conflictingSubjectId ? [{ code: "EPISODE_SUBJECT_CONFLICT", affectedIds: [id, conflictingSubjectId] }] : []),
+      ...(conflictingSeasonIds.length ? [{ code: "EPISODE_SEASON_CONFLICT", affectedIds: [id, ...conflictingSeasonIds] }] : []),
     ];
   };
 }
@@ -379,8 +383,10 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
     throw error;
   }
   const seasonId = season?.id ?? null;
-  const roster = seasonId ? context?.roster?.season.id === seasonId ? context.roster : access.discCatalog.readRoster(seasonId) : null;
-  const readMetadataConflicts = indexEpisodeMetadataConflicts(roster, subject.conflict?.mediaItemId ?? null);
+  const roster = seasonId ? context?.roster?.season.id === seasonId ? context.roster : access.seasonWorkspace.readRoster(seasonId) : null;
+  const readMetadataConflicts = indexEpisodeMetadataConflicts(
+    roster, subject.conflict?.mediaItemId ?? null, season?.conflictingSeasonIds ?? [],
+  );
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
   const proposal = season?.state === "conflicting" ? null
     : readWorkspaceProposal(access, catalog, seasonNumber, roster, identifiedSubjectId ?? proposedSubjectId, readMetadataConflicts);

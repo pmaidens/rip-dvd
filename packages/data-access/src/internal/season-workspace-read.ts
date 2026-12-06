@@ -10,6 +10,7 @@ import { DiscCatalogError } from "../errors.js";
 import type { DiscRecordId, MediaItemId, OriginalDiscArchiveId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { checkProposedTvSources, evaluateAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
+import { readSeasonRoster } from "./disc-catalog-roster.js";
 import { episodeCoverage, reviewContext } from "./disc-catalog-store.js";
 import {
   discCatalogDispositions, discCatalogProposals, discCatalogs, discSelections, episodeRosterMetadata,
@@ -52,6 +53,7 @@ export function createSeasonWorkspaceReads(
 ) {
   return {
     readCatalog,
+    readRoster: (id: MediaItemId) => readSeasonRoster(reader, id, { allowUnnumbered: true }),
     checkTvProposal(input: Omit<Parameters<typeof checkProposedTvSources>[0], "previous"> & {
       catalog: ReturnType<typeof readCatalog>;
       subjectId: MediaItemId | null;
