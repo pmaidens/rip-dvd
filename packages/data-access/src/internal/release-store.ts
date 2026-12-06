@@ -3,7 +3,7 @@ import { and, asc, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { canonicalJson } from "../canonical-json.js";
-import { ReleaseError, type ReleaseAccess, type ReleaseMembership, type ReleaseSummary } from "../release.js";
+import { ReleaseError, type DiscReleaseMembership, type ReleaseAccess, type ReleaseMembership, type ReleaseSummary } from "../release.js";
 import type { DiscRecordId, ReleaseId } from "../types.js";
 import { runKeyedWrite } from "./keyed-write.js";
 import { newId, requireRow } from "./persistence.js";
@@ -61,6 +61,19 @@ function findMembership(reader: Reader, id: ReleaseId, discRecordId: DiscRecordI
     .where(and(eq(releaseMemberships.releaseId, id), eq(releaseMemberships.discRecordId, discRecordId))).get() ?? null;
 }
 
+export function listDiscReleaseMemberships(reader: Reader, discRecordId: DiscRecordId): DiscReleaseMembership[] {
+  return reader.select({ ...membershipFields, releaseId: releases.id, label: releases.label, details: releases.details })
+    .from(releaseMemberships).innerJoin(releases, eq(releases.id, releaseMemberships.releaseId))
+    .where(eq(releaseMemberships.discRecordId, discRecordId)).orderBy(asc(releases.normalizedLabel), asc(releases.id)).all();
+}
+
+export function requireReleaseMembership(reader: Reader, id: ReleaseId, discRecordId: DiscRecordId) {
+  if (!findMembership(reader, id, discRecordId)) {
+    throw new ReleaseError("RELEASE_MEMBERSHIP_CHANGED", "This Disc Record is no longer linked to that Release. Review its current memberships.",
+      { current: null });
+  }
+}
+
 function readRelease(reader: Reader, id: ReleaseId): ReleaseSummary & { membershipRevision: number; normalizedLabel: string } {
   return requireRow(reader.select({ ...releaseFields, membershipCount,
     membershipRevision: releases.membershipRevision, normalizedLabel: releases.normalizedLabel })
@@ -78,6 +91,11 @@ function advanceLabelReview(transaction: Transaction, normalizedLabel: string) {
   transaction.insert(releaseLabelReviews).values({ normalizedLabel, revision: 1 }).onConflictDoUpdate({
     target: releaseLabelReviews.normalizedLabel, set: { revision: sql`revision + 1` },
   }).run();
+}
+
+function advanceMembershipReview(transaction: Transaction, id: ReleaseId, revision: number, normalizedLabel: string) {
+  transaction.update(releases).set({ membershipRevision: revision }).where(eq(releases.id, id)).run();
+  advanceLabelReview(transaction, normalizedLabel);
 }
 
 export function createReleaseAccess(database: Database): ReleaseAccess {
@@ -155,17 +173,49 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
     putMembership(id, { mutationKey, ...input }) {
       return runKeyedWrite(database, mutationKey, "release.put-membership", { id, ...input }, (transaction) => {
         const { membershipRevision, normalizedLabel, ...release } = readRelease(transaction, id);
-        const { discRecordId, discNumber, role } = input;
+        const { discRecordId, discNumber, role, expectedMembershipRevision } = input;
         requireDiscRecord(transaction, discRecordId);
         const current = findMembership(transaction, id, discRecordId);
-        if (current) {
-          throw new ReleaseError("RELEASE_MEMBERSHIP_CHANGED", "This Disc Record is already linked to the Release. Review its current membership.", { current });
+        if ((current?.revision ?? null) !== expectedMembershipRevision) {
+          throw new ReleaseError("RELEASE_MEMBERSHIP_CHANGED", "The membership changed. Review the current membership.", { current });
         }
-        const membership = { discRecordId, discNumber, role, revision: 1 };
-        transaction.insert(releaseMemberships).values({ releaseId: id, ...membership }).run();
-        transaction.update(releases).set({ membershipRevision: membershipRevision + 1 }).where(eq(releases.id, id)).run();
-        advanceLabelReview(transaction, normalizedLabel);
-        return { schemaVersion: 1, release: { ...release, membershipCount: release.membershipCount + 1 }, membership };
+        // Use the Release's counter so linking again cannot reuse a removed membership's revision.
+        const revision = membershipRevision + 1;
+        const membership = { discRecordId, discNumber, role, revision };
+        transaction.insert(releaseMemberships).values({ releaseId: id, ...membership }).onConflictDoUpdate({
+          target: [releaseMemberships.releaseId, releaseMemberships.discRecordId], set: { discNumber, role, revision },
+        }).run();
+        advanceMembershipReview(transaction, id, revision, normalizedLabel);
+        return { schemaVersion: 1, release: { ...release, membershipCount: release.membershipCount + Number(!current) }, membership };
+      });
+    },
+    removeMembership(id, { mutationKey, ...input }) {
+      return runKeyedWrite(database, mutationKey, "release.remove-membership", { id, ...input }, (transaction) => {
+        const { membershipRevision, normalizedLabel, ...release } = readRelease(transaction, id);
+        const { discRecordId, expectedMembershipRevision, expectedLastMember, emptyRelease } = input;
+        requireDiscRecord(transaction, discRecordId);
+        const current = findMembership(transaction, id, discRecordId);
+        const isLastMember = current !== null && release.membershipCount === 1;
+        if (current?.revision !== expectedMembershipRevision || isLastMember !== expectedLastMember) {
+          throw new ReleaseError("RELEASE_MEMBERSHIP_CHANGED", "The membership or last-member state changed. Review the Release again.",
+            { current, isLastMember });
+        }
+        transaction.delete(releaseMemberships).where(and(
+          eq(releaseMemberships.releaseId, id), eq(releaseMemberships.discRecordId, discRecordId),
+        )).run();
+        transaction.update(discRecords).set({
+          identificationReleaseId: null,
+          identificationDecisionRevision: sql`${discRecords.identificationDecisionRevision} + 1`,
+        }).where(and(eq(discRecords.id, discRecordId), eq(discRecords.identificationReleaseId, id))).run();
+        const deleteRelease = emptyRelease === "delete";
+        if (deleteRelease) {
+          transaction.delete(releases).where(eq(releases.id, id)).run();
+          advanceLabelReview(transaction, normalizedLabel);
+        } else {
+          advanceMembershipReview(transaction, id, membershipRevision + 1, normalizedLabel);
+        }
+        return { schemaVersion: 1, releaseId: id, discRecordId, membership: null,
+          release: deleteRelease ? null : { ...release, membershipCount: release.membershipCount - 1 } };
       });
     },
   };

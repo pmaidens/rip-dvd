@@ -10115,10 +10115,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 39",
+          "select name from __drizzle_migrations order by id desc limit 40",
         )
         .all(),
       ).toEqual([
+        { name: "20261206141951_identification-release-context" },
         { name: "20261206134526_catalog-releases" },
         { name: "20261206121549_archive-review-rearchive" },
         { name: "20261206081826_encode-catalog-binding" },

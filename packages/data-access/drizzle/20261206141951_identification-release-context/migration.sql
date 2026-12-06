@@ -1,0 +1,1 @@
+ALTER TABLE `disc_records` ADD `identification_release_id` text REFERENCES releases(id) ON DELETE RESTRICT;

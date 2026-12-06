@@ -19,6 +19,12 @@ export type KnownReleaseMembership = ReleaseMembership & {
   observedLabel: string | null;
 };
 
+export type DiscReleaseMembership = ReleaseMembership & {
+  releaseId: ReleaseId;
+  label: string;
+  details: string | null;
+};
+
 export type ReleaseSearch = {
   schemaVersion: 1;
   items: ReleaseSummary[];
@@ -40,6 +46,14 @@ export type ReleaseSave = {
   membership: ReleaseMembership;
 };
 
+export type ReleaseRemoval = {
+  schemaVersion: 1;
+  releaseId: ReleaseId;
+  discRecordId: DiscRecordId;
+  release: ReleaseSummary | null;
+  membership: null;
+};
+
 type Page = { limit: number; cursor?: string };
 type MembershipInput = Pick<ReleaseMembership, "discRecordId" | "discNumber" | "role"> & { mutationKey: string };
 
@@ -47,12 +61,17 @@ export interface ReleaseAccess {
   search(input: Page & { query: string; exact: boolean; discRecordId?: DiscRecordId }): ReleaseSearch;
   show(id: ReleaseId, input: Page & { discRecordId?: DiscRecordId }): ReleaseDetails;
   create(input: MembershipInput & { label: string; details: string | null; expectedDuplicateToken: string }): ReleaseSave;
-  putMembership(id: ReleaseId, input: MembershipInput & { expectedMembershipRevision: null }): ReleaseSave;
+  putMembership(id: ReleaseId, input: MembershipInput & { expectedMembershipRevision: number | null }): ReleaseSave;
+  removeMembership(id: ReleaseId, input: Pick<MembershipInput, "discRecordId" | "mutationKey"> & {
+    expectedMembershipRevision: number;
+  } & ({ expectedLastMember: true; emptyRelease: "keep" | "delete" } |
+    { expectedLastMember: false; emptyRelease?: never })): ReleaseRemoval;
 }
 
 export class ReleaseError extends Error {
   constructor(readonly code: "RELEASE_DUPLICATES_CHANGED" | "RELEASE_DETAILS_REQUIRED" | "RELEASE_MEMBERSHIP_CHANGED" | "STALE_CURSOR",
-    message: string, readonly details?: { current: ReleaseMembership | { label: string; firstMatch: ReleaseSummary | null } }) {
+    message: string, readonly details?: { current: ReleaseMembership | null; isLastMember?: boolean } |
+      { current: { label: string; firstMatch: ReleaseSummary | null } }) {
     super(message);
   }
 }

@@ -273,24 +273,28 @@ const commandDefinitions = [
       arguments: ["show|search|preview|save|mark-unidentified", "disc-record-id"],
       options: ["--inspection (show)", "--query (search)", "--source (search, defaults to both)",
         "--query-id (from search)", "--handle (the result row's previewHandle)", "--key", "--json", "--stdin", "--file"],
-      saveBody: { expectedDecisionRevision: "non-negative integer", kind: "movie|tv_show", title: "required", seasonNumber: "optional non-negative integer for TV" },
+      saveBody: { expectedDecisionRevision: "non-negative integer", kind: "movie|tv_show", title: "required", seasonNumber: "optional non-negative integer for TV",
+        releaseId: "optional linked Release ID; null clears the selection" },
       candidateSaveBody: { expectedDecisionRevision: "non-negative integer", candidate: "selection object from a search result",
-        seasonNumber: "optional non-negative integer for TV" },
+        seasonNumber: "optional non-negative integer for TV", releaseId: "optional linked Release ID; null clears the selection" },
+      releaseContextSaveBody: { expectedDecisionRevision: "non-negative integer", releaseId: "linked Release ID or null" },
       markUnidentifiedBody: ["expectedDecisionRevision"],
     },
     example: `rip-dvd disc-identification save synthetic-record --key synthetic-decision --json '{"expectedDecisionRevision":0,"kind":"movie","title":"The Tern Signal"}'`,
   },
   {
     name: "release",
-    description: "Find and inspect Releases, create with a first member, or link a Disc Record explicitly.",
-    usage: "rip-dvd release search [--query <label>] [--exact true] [--disc-record-id <id>] [--limit <1-100>] [--cursor <cursor>] | show <release-id> [--disc-record-id <id>] [--limit <1-100>] [--cursor <cursor>] | create <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>) | put-membership <release-id> --key <key> (--json <input>|--stdin|--file <path>)",
+    description: "Find and inspect Releases, create with a first member, and add, edit or remove a Disc Record's membership.",
+    usage: "rip-dvd release search [--query <label>] [--exact true] [--disc-record-id <id>] [--limit <1-100>] [--cursor <cursor>] | show <release-id> [--disc-record-id <id>] [--limit <1-100>] [--cursor <cursor>] | create <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>) | put-membership|remove-membership <release-id> --key <key> (--json <input>|--stdin|--file <path>)",
     inputs: {
-      arguments: ["search|show|create|put-membership", "release-id (show, put-membership)", "disc-record-id (create)"],
+      arguments: ["search|show|create|put-membership|remove-membership", "release-id (show and membership writes)", "disc-record-id (create)"],
       options: ["--query", "--exact", "--disc-record-id", "--limit", "--cursor", "--key", "--json", "--stdin", "--file"],
       createBody: { label: "package label", details: "optional distinguishing packaging details", expectedDuplicateToken: "duplicateReview from an exact search for the label",
         discNumber: "optional printed text", role: "optional text" },
-      membershipBody: { discRecordId: "Disc Record to link", expectedMembershipRevision: "null for a new membership",
+      membershipBody: { discRecordId: "Disc Record ID", expectedMembershipRevision: "reviewed membership revision or null for a new membership",
         discNumber: "optional printed text", role: "optional text" },
+      removeMembershipBody: { discRecordId: "Disc Record ID", expectedMembershipRevision: "reviewed membership revision",
+        expectedLastMember: "boolean from the reviewed member count", emptyRelease: "keep or delete when last, otherwise omit" },
     },
     example: "rip-dvd release search --query 'Lantern Harbour' --exact true",
   },
@@ -2142,6 +2146,11 @@ async function runDiscIdentification(args: readonly string[], io: CommandIO) {
       throw new CommandFailure("DISC_IDENTIFICATION_REVISION_CHANGED", error.message, 2);
     }
     if (error instanceof MutationKeyConflictError) throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
+    const releaseFailure = describeReleaseError(error);
+    if (releaseFailure?.code === "RELEASE_MEMBERSHIP_CHANGED") {
+      const { code, message, ...details } = releaseFailure;
+      throw new CommandFailure(code, message, 2, undefined, details);
+    }
     throw new CommandFailure("DISC_IDENTIFICATION_UNAVAILABLE", "Disc Identification is unavailable.", 1);
   }
 }
@@ -2165,8 +2174,8 @@ function runRelease(args: readonly string[], io: CommandIO) {
         return action === "search" ? operations.searchReleases(parameters) : operations.showRelease(id, parameters);
       });
     }
-    if (action !== "create" && action !== "put-membership") {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Expected release search, show, create or put-membership.", 2);
+    if (action !== "create" && action !== "put-membership" && action !== "remove-membership") {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected release search, show, create, put-membership or remove-membership.", 2);
     }
     const options = parseNamedOptions(targetFlags, ["--key", "--json", "--stdin", "--file"], invalidOptions);
     const mutationKey = mutationKeyFromOptions(options);
@@ -2177,7 +2186,8 @@ function runRelease(args: readonly string[], io: CommandIO) {
     return withAccess(io.openAccess, (access) => {
       const operations = createApplicationOperations(access);
       const write = { ...input, mutationKey };
-      return action === "create" ? operations.createRelease({ ...write, discRecordId: id }) : operations.putReleaseMembership(id, write);
+      if (action === "create") return operations.createRelease({ ...write, discRecordId: id });
+      return action === "put-membership" ? operations.putReleaseMembership(id, write) : operations.removeReleaseMembership(id, write);
     });
   } catch (error) {
     if (error instanceof CommandFailure) throw error;

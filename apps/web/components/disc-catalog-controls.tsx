@@ -24,7 +24,7 @@ export function IdentifyCatalogDisc({ id, label, editing, afterSaveHref }: {
         setHistoryId(null);
         button.current?.focus();
         if (saved) {
-          if (afterSaveHref) router.replace(afterSaveHref);
+          if (afterSaveHref && saved.kind === "identification") router.replace(afterSaveHref);
           else router.refresh();
         }
       }} />}

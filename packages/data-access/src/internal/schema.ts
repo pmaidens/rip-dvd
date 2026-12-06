@@ -233,6 +233,8 @@ export const discRecords = sqliteTable("disc_records", {
   id: text("id").$type<DiscRecordId>().notNull().primaryKey(),
   dvdMetadataFingerprint: text("dvd_metadata_fingerprint").notNull().unique(),
   identificationIdentity: text("identification_identity", { mode: "json" }).$type<DiscIdentificationIdentity>(),
+  identificationReleaseId: text("identification_release_id").$type<ReleaseId>()
+    .references(() => releases.id, { onDelete: "restrict" }),
   identificationSubjectRevision: integer("identification_subject_revision").notNull().default(0),
   identificationDecisionRevision: integer("identification_decision_revision").notNull().default(0),
   identificationAutomaticEvidence: text("identification_automatic_evidence", { mode: "json" }).$type<DiscIdentificationMatchEvidence>(),

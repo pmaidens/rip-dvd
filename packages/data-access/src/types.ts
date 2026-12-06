@@ -1,4 +1,4 @@
-import type { ReleaseAccess } from "./release.js";
+import type { DiscReleaseMembership, ReleaseAccess } from "./release.js";
 import type { DiscCatalogAccess, DiscCatalogReadAccess, LegacyCatalogMigrationAccess } from "./disc-catalog.js";
 import type { DiscIdentificationLookup, DiscIdentificationLookupAccess, DiscIdentificationMatchEvidence } from "./disc-identification-lookup.js";
 import type { EncodeClaimSnapshot, EncodeJobClaimOptions } from "./encode-claim-snapshot.js";
@@ -2925,6 +2925,8 @@ export interface DiscArtworkAccess {
 export interface DiscIdentificationDecision {
   discRecordId: DiscRecordId;
   identity: DiscIdentificationIdentity | null;
+  /** A read can omit empty context, and older receipts predate Release context. */
+  releaseId?: ReleaseId | null;
   subjectRevision: number;
   decisionRevision: number;
   provenance:
@@ -2935,6 +2937,7 @@ export interface DiscIdentificationDecision {
 
 export interface DiscIdentificationAccess {
   find(id: DiscRecordId): DiscIdentificationDecision | null;
+  listReleaseMemberships(id: DiscRecordId): DiscReleaseMembership[];
   findLookup(id: DiscRecordId): DiscIdentificationLookup | null;
   findCatalogSeason(showId: MediaItemId, seasonNumber: number): MediaItemId | null;
   findObservation(id: DiscRecordId, inspectionId?: DiscInspectionId): {
@@ -2948,7 +2951,8 @@ export interface DiscIdentificationAccess {
     discRecordId: DiscRecordId;
     mutationKey: string;
     expectedDecisionRevision: number;
-    identity: DiscIdentificationIdentity | null;
+    identity: DiscIdentificationIdentity | null | undefined;
+    releaseId?: ReleaseId | null;
     candidateReview?: { queryId: string; token: string };
   }): DiscIdentificationDecision;
 }
@@ -3380,7 +3384,8 @@ export interface ConsistentReadAccess {
   readonly seasonWorkspace: import("./internal/season-workspace-read.js").SeasonWorkspaceReadAccess;
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
   readonly discCatalog: DiscCatalogReadAccess;
-  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findLookup" | "findCatalogSeason" | "findObservation" | "findArchiveAttempt">;
+  readonly discIdentification: Pick<DiscIdentificationAccess,
+    "find" | "listReleaseMemberships" | "findLookup" | "findCatalogSeason" | "findObservation" | "findArchiveAttempt">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
   readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list" | "history">;
   readonly dvdTitleDamageAssessments: Pick<
