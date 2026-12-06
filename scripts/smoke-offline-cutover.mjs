@@ -89,7 +89,7 @@ function interruptCli(images, data, libraries, args) {
       writeSync(2, "Synthetic fault before CLI stdout\\n");
       process.kill(process.pid, "SIGKILL");
     };`;
-  const { stdout, stderr } = docker(["run", "--rm", ...containerArgs("operator-cli", data, libraries),
+  const { stdout, stderr } = docker(["run", "--rm", "--init", ...containerArgs("operator-cli", data, libraries),
     "--env", `NODE_OPTIONS=--import=data:text/javascript,${encodeURIComponent(preload)}`,
     images["operator-cli"], ...args], { expectedStatus: 137 });
   assert.equal(stdout, "", "The interrupted client received a response.");
