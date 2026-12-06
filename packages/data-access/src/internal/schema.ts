@@ -239,15 +239,23 @@ export const discRecords = sqliteTable("disc_records", {
   createdAt: createdAt(),
 }, (table) => [check("disc_records_id_not_null", sql`${table.id} is not null`)]);
 
+export const releaseLabelReviews = sqliteTable("release_label_reviews", {
+  normalizedLabel: text("normalized_label").notNull().primaryKey(),
+  revision: integer("revision").notNull(),
+}, (table) => [check("release_label_reviews_label_not_null", sql`${table.normalizedLabel} is not null`)]);
+
 export const releases = sqliteTable("releases", {
   id: text("id").notNull().primaryKey(),
   label: text("label").notNull(),
-  normalizedLabel: text("normalized_label").notNull(),
+  normalizedLabel: text("normalized_label").notNull()
+    .references(() => releaseLabelReviews.normalizedLabel, { onDelete: "restrict" }),
   details: text("details"),
+  normalizedDetails: text("normalized_details"),
   membershipRevision: integer("membership_revision").notNull(),
 }, (table) => [
   check("releases_id_not_null", sql`${table.id} is not null`),
   index("releases_label_idx").on(table.normalizedLabel, table.id),
+  index("releases_packaging_details_idx").on(table.normalizedLabel, table.normalizedDetails),
 ]);
 
 export const releaseMemberships = sqliteTable("release_memberships", {

@@ -91,6 +91,21 @@ it("finds, creates and explicitly links Releases on durable Disc Records", async
     const more = (firstMatch.result as { nextCursor: string }).nextCursor;
     expect(typeof more).toBe("string");
     expect((await search("--cursor", more)).result).toMatchObject({ items: [expect.objectContaining({ label: expect.any(String) })] });
+    // This valid label expands under NFKC. Its page cursor must still fit the public input limit.
+    const longLabel = "ﷺ".repeat(200);
+    const longSearch = (...flags: string[]) => run("search", "--exact", "true", "--query", longLabel, ...flags);
+    for (const details of ["Box", "Sleeve"]) {
+      const current = (await longSearch()).result as { duplicateReview: string };
+      expect(await create(`synthetic-long-label-${details}`, {
+        label: longLabel, details, expectedDuplicateToken: current.duplicateReview,
+      })).toMatchObject({ exitCode: 0 });
+    }
+    const longPage = (await longSearch("--limit", "1")).result as { nextCursor: string };
+    expect(typeof longPage.nextCursor).toBe("string");
+    expect(await longSearch("--cursor", longPage.nextCursor)).toMatchObject({
+      exitCode: 0, result: { items: [expect.objectContaining({ label: longLabel })] },
+    });
+
     const newLabel = await run("search", "--exact", "true", "--query", "Synthetic orphan package");
     expectCode(await write("create", "unknown-disc", "synthetic-unknown-disc", {
       label: "Synthetic orphan package",

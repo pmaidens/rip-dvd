@@ -186,6 +186,7 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   async function save(request: Pending) {
     if (inFlight.current || finishing.current) return;
     inFlight.current = true;
+    heading.current?.focus();
     setPending(request);
     setSending(true);
     setSaveError("");
@@ -258,7 +259,7 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
           <button type="submit">Search</button>
         </form>
         <h3>{query ? "Search results" : "Linked Releases"}</h3>
-        <ReadStatus read={picker} retry={() => { if (picker.stale) setPickerCursor(undefined); picker.retry(); }} />
+        <ReadStatus read={picker} retry={() => page(() => { if (picker.stale) setPickerCursor(undefined); picker.retry(); })} />
         {picker.value && <ReleaseResults result={picker.value} empty={query ? "No matching Releases." : "No Release linked."}
           select={(release) => inspect(release, "picker")} more={(cursor) => page(() => setPickerCursor(cursor))} />}
         <div className={styles.actions}>
@@ -268,12 +269,17 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
       {view.kind === "create" && <form className={styles.form} onSubmit={(event) => { event.preventDefault(); saveNew(); }}>
         <label>Package label<input required disabled={Boolean(pending)} value={draft.label} maxLength={200}
           onChange={(event) => { setDraft({ ...draft, label: event.currentTarget.value }); setComparison(null); setSaveError(""); }} /></label>
-        <button className={styles.review} type="button" disabled={!draft.label.trim() || Boolean(pending) || compare.loading}
-          onClick={() => { setComparison({ label: draft.label.trim() }); compare.retry(); setSaveError(""); }}>Review matching Releases</button>
-        <ReadStatus read={compare} retry={() => {
+        <button className={styles.review} type="button" disabled={!draft.label.trim() || Boolean(pending)}
+          aria-disabled={compare.loading} onClick={() => {
+            if (compare.loading) return;
+            setComparison({ label: draft.label.trim() });
+            compare.retry();
+            setSaveError("");
+          }}>Review matching Releases</button>
+        <ReadStatus read={compare} retry={() => page(() => {
           if (compare.stale) setComparison({ label: draft.label.trim() });
           compare.retry();
-        }} />
+        })} />
         {compare.value && <>
           <h3>Same-label Releases</h3>
           <ReleaseResults result={compare.value} disabled={Boolean(pending)} empty="No Releases share this label." select={(release) => inspect(release, "create")}
@@ -290,7 +296,7 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
         </div>
       </form>}
       {view.kind === "inspect" && <>
-        <ReadStatus read={details} retry={() => { if (details.stale) setDetailsCursor(undefined); details.retry(); }} />
+        <ReadStatus read={details} retry={() => page(() => { if (details.stale) setDetailsCursor(undefined); details.retry(); })} />
         {packageDetails && <>
           <p>{packageDetails.release.details || "No packaging details recorded."}</p>
           <h3>Known memberships ({packageDetails.release.membershipCount})</h3>
@@ -375,13 +381,11 @@ function trapTab(event: KeyboardEvent<HTMLDialogElement>) {
   if (event.key !== "Tab") return;
   const controls = [...event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled, textarea:enabled")]
     .filter((control) => control.getClientRects().length > 0);
-  const first = controls[0];
-  const last = controls.at(-1);
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault();
-    last?.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault();
-    first?.focus();
-  }
+  const active = document.activeElement;
+  if (!active || !controls.length) return;
+  const order = event.shiftKey ? controls.toReversed() : controls;
+  const direction = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  const next = order.find((control) => active.compareDocumentPosition(control) & direction) ?? order[0];
+  event.preventDefault();
+  next?.focus();
 }

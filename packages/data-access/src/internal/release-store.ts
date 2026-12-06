@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { canonicalJson } from "../canonical-json.js";
@@ -7,10 +7,11 @@ import { ReleaseError, type ReleaseAccess, type ReleaseMembership, type ReleaseS
 import type { DiscRecordId } from "../types.js";
 import { runKeyedWrite } from "./keyed-write.js";
 import { newId, requireRow } from "./persistence.js";
-import { discInspections, discRecords, releaseMemberships, releases } from "./schema.js";
+import { discInspections, discRecords, releaseLabelReviews, releaseMemberships, releases } from "./schema.js";
 
 type Database = ReturnType<typeof drizzle>;
 type Reader = Pick<Database, "select">;
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 function normalized(text: string) {
   return text.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
@@ -20,21 +21,24 @@ function digest(input: unknown) {
   return createHash("sha256").update(canonicalJson(input)).digest("hex");
 }
 
-function pageCursor(scope: string, id: string, label = "") {
-  return Buffer.from(JSON.stringify([scope, id, label])).toString("base64url");
+function pageCursor(scope: string, id: string) {
+  return Buffer.from(JSON.stringify([scope, id])).toString("base64url");
 }
 
-function cursorBoundary(scope: string, cursor: string | undefined): { id: string; label: string } | undefined {
+function cursorBoundary(scope: string, cursor: string | undefined): string | undefined {
   if (!cursor) return undefined;
   try {
     const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString());
-    if (Array.isArray(value) && value.length === 3 && value[0] === scope &&
-      typeof value[1] === "string" && value[1] && typeof value[2] === "string") {
-      return { id: value[1], label: value[2] };
+    if (Array.isArray(value) && value.length === 2 && value[0] === scope && typeof value[1] === "string" && value[1]) {
+      return value[1];
     }
   } catch {
     // An invalid cursor is handled the same way as a cursor from an earlier page.
   }
+  return stalePage();
+}
+
+function stalePage(): never {
   throw new ReleaseError("STALE_CURSOR", "The Release page changed or the cursor is invalid. Start from the first page.");
 }
 
@@ -57,15 +61,23 @@ function findMembership(reader: Reader, id: string, discRecordId: DiscRecordId):
     .where(and(eq(releaseMemberships.releaseId, id), eq(releaseMemberships.discRecordId, discRecordId))).get() ?? null;
 }
 
-function readRelease(reader: Reader, id: string): ReleaseSummary & { membershipRevision: number } {
-  return requireRow(reader.select({ ...releaseFields, membershipCount, membershipRevision: releases.membershipRevision })
+function readRelease(reader: Reader, id: string): ReleaseSummary & { membershipRevision: number; normalizedLabel: string } {
+  return requireRow(reader.select({ ...releaseFields, membershipCount,
+    membershipRevision: releases.membershipRevision, normalizedLabel: releases.normalizedLabel })
     .from(releases).where(eq(releases.id, id)).get(), "Release", id);
 }
 
-function readDuplicateReview(reader: Reader, normalizedLabel: string) {
-  const matches = reader.select({ ...releaseFields, membershipRevision: releases.membershipRevision }).from(releases)
-    .where(eq(releases.normalizedLabel, normalizedLabel)).orderBy(asc(releases.id)).all();
-  return { token: digest(["release-duplicates-v1", normalizedLabel, matches]), matches };
+function duplicateToken(reader: Reader, normalizedLabel: string) {
+  const version = reader.select({ revision: releaseLabelReviews.revision }).from(releaseLabelReviews)
+    .where(eq(releaseLabelReviews.normalizedLabel, normalizedLabel)).get()?.revision ?? 0;
+  return digest(["release-duplicates-v1", normalizedLabel, version]);
+}
+
+// A membership change can alter the evidence an operator reviewed for every Release with this label.
+function advanceLabelReview(transaction: Transaction, normalizedLabel: string) {
+  transaction.insert(releaseLabelReviews).values({ normalizedLabel, revision: 1 }).onConflictDoUpdate({
+    target: releaseLabelReviews.normalizedLabel, set: { revision: sql`revision + 1` },
+  }).run();
 }
 
 export function createReleaseAccess(database: Database): ReleaseAccess {
@@ -74,27 +86,27 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
       return database.transaction((reader) => {
         if (discRecordId) requireDiscRecord(reader, discRecordId);
         const label = normalized(query);
-        const duplicateReview = exact ? readDuplicateReview(reader, label).token : null;
+        const duplicateReview = exact ? duplicateToken(reader, label) : null;
         const scope = digest(["release-search-v1", label, discRecordId ?? null, duplicateReview]);
-        const after = cursorBoundary(scope, cursor);
-        const linked = discRecordId ? sql`exists (select 1 from ${releaseMemberships}
-          where ${releaseMemberships.releaseId} = ${releases.id} and ${releaseMemberships.discRecordId} = ${discRecordId})` : undefined;
+        const afterId = cursorBoundary(scope, cursor);
+        const after = afterId ? reader.select({ id: releases.id, label: releases.normalizedLabel }).from(releases)
+          .where(eq(releases.id, afterId)).get() ?? stalePage() : undefined;
+        const linked = discRecordId ? inArray(releases.id, reader.select({ id: releaseMemberships.releaseId })
+          .from(releaseMemberships).where(eq(releaseMemberships.discRecordId, discRecordId))) : undefined;
         const matches = exact ? eq(releases.normalizedLabel, label) : label
           ? sql`instr(${releases.normalizedLabel}, ${label}) > 0` : undefined;
-        const rows = reader.select({ ...releaseFields, normalizedLabel: releases.normalizedLabel, membershipCount }).from(releases)
+        const rows = reader.select({ ...releaseFields, membershipCount }).from(releases)
           .where(and(linked, matches, after && or(gt(releases.normalizedLabel, after.label),
             and(eq(releases.normalizedLabel, after.label), gt(releases.id, after.id)))))
           .orderBy(asc(releases.normalizedLabel), asc(releases.id)).limit(limit + 1).all();
-        const page = rows.slice(0, limit);
-        const last = page.at(-1);
-        return { schemaVersion: 1, duplicateReview, items: page.map(({ id, label, details, membershipCount }) =>
-          ({ id, label, details, membershipCount })),
-        nextCursor: rows.length > limit && last ? pageCursor(scope, last.id, last.normalizedLabel) : null };
+        const items = rows.slice(0, limit);
+        const last = items.at(-1);
+        return { schemaVersion: 1, duplicateReview, items, nextCursor: rows.length > limit && last ? pageCursor(scope, last.id) : null };
       });
     },
     show(id, { discRecordId, limit, cursor }) {
       return database.transaction((reader) => {
-        const { membershipRevision, ...release } = readRelease(reader, id);
+        const { membershipRevision, normalizedLabel: _normalizedLabel, ...release } = readRelease(reader, id);
         if (discRecordId) requireDiscRecord(reader, discRecordId);
         const scope = digest(["release-memberships-v1", id, membershipRevision, discRecordId ?? null]);
         const after = cursorBoundary(scope, cursor);
@@ -105,7 +117,7 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
             where ${discInspections.discRecordId} = ${discRecords.id} and ${discInspections.volumeLabel} is not null
             order by ${desc(discInspections.completedAt)}, ${desc(discInspections.id)} limit 1)`,
         }).from(releaseMemberships).innerJoin(discRecords, eq(releaseMemberships.discRecordId, discRecords.id))
-          .where(and(eq(releaseMemberships.releaseId, id), after && gt(releaseMemberships.discRecordId, after.id as DiscRecordId)))
+          .where(and(eq(releaseMemberships.releaseId, id), after ? gt(releaseMemberships.discRecordId, after as DiscRecordId) : undefined))
           .orderBy(asc(releaseMemberships.discRecordId)).limit(limit + 1).all();
         const memberships = rows.slice(0, limit);
         const last = memberships.at(-1);
@@ -119,24 +131,27 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
         const { discRecordId, label, details, expectedDuplicateToken, discNumber, role } = input;
         requireDiscRecord(transaction, discRecordId);
         const normalizedLabel = normalized(label);
-        const review = readDuplicateReview(transaction, normalizedLabel);
-        if (expectedDuplicateToken !== review.token) {
+        if (expectedDuplicateToken !== duplicateToken(transaction, normalizedLabel)) {
           throw new ReleaseError("RELEASE_DUPLICATES_CHANGED", "Matching Releases changed. Review the package label again.");
         }
-        if (review.matches.length && (!details || review.matches.some((match) => match.details &&
-          normalized(match.details) === normalized(details)))) {
+        const normalizedDetails = details ? normalized(details) || null : null;
+        const samePackage = transaction.select({ id: releases.id }).from(releases).where(and(
+          eq(releases.normalizedLabel, normalizedLabel), normalizedDetails ? eq(releases.normalizedDetails, normalizedDetails) : undefined,
+        )).limit(1).get();
+        if (samePackage) {
           throw new ReleaseError("RELEASE_DETAILS_REQUIRED", "Enter packaging details that distinguish this Release from the matching packages.");
         }
         const id = newId();
         const membership = { discRecordId, discNumber, role, revision: 1 };
-        transaction.insert(releases).values({ id, label, normalizedLabel, details, membershipRevision: 1 }).run();
+        advanceLabelReview(transaction, normalizedLabel);
+        transaction.insert(releases).values({ id, label, normalizedLabel, details, normalizedDetails, membershipRevision: 1 }).run();
         transaction.insert(releaseMemberships).values({ releaseId: id, ...membership }).run();
         return { schemaVersion: 1, release: { id, label, details, membershipCount: 1 }, membership };
       });
     },
     putMembership(id, { mutationKey, ...input }) {
       return runKeyedWrite(database, mutationKey, "release.put-membership", { id, ...input }, (transaction) => {
-        const { membershipRevision, ...release } = readRelease(transaction, id);
+        const { membershipRevision, normalizedLabel, ...release } = readRelease(transaction, id);
         const { discRecordId, discNumber, role } = input;
         requireDiscRecord(transaction, discRecordId);
         const current = findMembership(transaction, id, discRecordId);
@@ -146,6 +161,7 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
         const membership = { discRecordId, discNumber, role, revision: 1 };
         transaction.insert(releaseMemberships).values({ releaseId: id, ...membership }).run();
         transaction.update(releases).set({ membershipRevision: membershipRevision + 1 }).where(eq(releases.id, id)).run();
+        advanceLabelReview(transaction, normalizedLabel);
         return { schemaVersion: 1, release: { ...release, membershipCount: release.membershipCount + 1 }, membership };
       });
     },

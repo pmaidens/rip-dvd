@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "b772d5fb-c7d2-4309-95ea-fcbc5358da6d",
+  "id": "b3e58d4c-2179-4ebc-b776-22e3fc2f2ad5",
   "prevIds": [
     "cf005a40-7bff-44b5-b22e-61345ed2e8c7"
   ],
@@ -316,6 +316,10 @@
     },
     {
       "name": "rearchive_mapping_proposals",
+      "entityType": "tables"
+    },
+    {
+      "name": "release_label_reviews",
       "entityType": "tables"
     },
     {
@@ -7904,6 +7908,26 @@
     },
     {
       "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "normalized_label",
+      "entityType": "columns",
+      "table": "release_label_reviews"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "revision",
+      "entityType": "columns",
+      "table": "release_label_reviews"
+    },
+    {
+      "type": "text",
       "notNull": true,
       "autoincrement": false,
       "default": null,
@@ -7989,6 +8013,16 @@
       "default": null,
       "generated": null,
       "name": "details",
+      "entityType": "columns",
+      "table": "releases"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "normalized_details",
       "entityType": "columns",
       "table": "releases"
     },
@@ -9997,6 +10031,21 @@
     },
     {
       "columns": [
+        "normalized_label"
+      ],
+      "tableTo": "release_label_reviews",
+      "columnsTo": [
+        "normalized_label"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_releases_normalized_label_release_label_reviews_normalized_label_fk",
+      "entityType": "fks",
+      "table": "releases"
+    },
+    {
+      "columns": [
         "predecessor_encode_job_id"
       ],
       "tableTo": "encode_jobs",
@@ -10778,6 +10827,15 @@
       "nameExplicit": false,
       "name": "rearchive_mapping_proposals_pk",
       "table": "rearchive_mapping_proposals",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "normalized_label"
+      ],
+      "nameExplicit": false,
+      "name": "release_label_reviews_pk",
+      "table": "release_label_reviews",
       "entityType": "pks"
     },
     {
@@ -12722,6 +12780,24 @@
     {
       "columns": [
         {
+          "value": "normalized_label",
+          "isExpression": false
+        },
+        {
+          "value": "normalized_details",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "releases_packaging_details_idx",
+      "entityType": "indexes",
+      "table": "releases"
+    },
+    {
+      "columns": [
+        {
           "value": "replacement_encode_job_id",
           "isExpression": false
         }
@@ -14464,6 +14540,12 @@
       "name": "rearchive_mapping_proposals_distinct_archives_check",
       "entityType": "checks",
       "table": "rearchive_mapping_proposals"
+    },
+    {
+      "value": "\"normalized_label\" is not null",
+      "name": "release_label_reviews_label_not_null",
+      "entityType": "checks",
+      "table": "release_label_reviews"
     },
     {
       "value": "\"id\" is not null",

@@ -89,6 +89,10 @@ for (const layout of [
       await reason.fill("Synthetic mapping draft");
       await trigger.press("Enter");
       await expect(dialog.getByRole("heading", { name: "Choose Release" })).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(dialog.getByRole("button", { name: "Create Release" })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
       await page.goBack();
       await expect(dialog).toHaveCount(0);
       await expect(trigger).toBeFocused();
@@ -123,7 +127,12 @@ for (const layout of [
       const review = dialog.getByRole("button", { name: "Review matching Releases" });
       const save = dialog.getByRole("button", { name: "Save Release", exact: true });
       await expect(save).toBeDisabled();
+      await page.route((url) => url.pathname === "/api/releases" && url.searchParams.get("exact") === "true",
+        (route) => route.fulfill({ status: 503, json: { error: { message: "Synthetic comparison unavailable." } } }), { times: 1 });
       await review.press("Enter");
+      await expect(dialog.getByRole("alert")).toContainText("Synthetic comparison unavailable.");
+      await expect(review).toBeFocused();
+      await dialog.getByRole("button", { name: "Retry read" }).press("Enter");
       await expect(dialog.getByRole("button", { name: /Blue sleeve/ })).toBeVisible();
       await capture(page, `release-compare-${layout.name}`);
       await dialog.getByRole("button", { name: /Blue sleeve/ }).press("Enter");

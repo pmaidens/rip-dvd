@@ -1405,6 +1405,7 @@ describe("data-access facade", () => {
         "optical_drive_order",
         "rearchive_mapping_proposal_items",
         "rearchive_mapping_proposals",
+        "release_label_reviews",
         "release_memberships",
         "releases",
         "tmdb_roster_snapshots",
@@ -1440,6 +1441,7 @@ describe("data-access facade", () => {
       ["mutation_invocations", "mutation_invocations_key_not_null"],
       ["rearchive_mapping_proposal_items", "PRIMARY KEY(`target_archive_id`, `source_disc_selection_id`)"],
       ["rearchive_mapping_proposals", "`target_archive_id` text PRIMARY KEY"],
+      ["release_label_reviews", "release_label_reviews_label_not_null"],
       ["release_memberships", "PRIMARY KEY(`release_id`, `disc_record_id`)"],
     ]);
     const singletonTables = new Set([
