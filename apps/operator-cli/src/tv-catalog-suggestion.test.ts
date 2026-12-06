@@ -80,6 +80,12 @@ it("proposes a whole-title mapping and a visible menu dismissal before any archi
     const saved = access.discCatalog.read(id);
     expect(saved.completed?.dispositions).toHaveLength(3);
     expect(saved.completed?.dispositions[0]).toMatchObject({ action: "dismiss", evidence: { kind: "proposal" } });
+    const reread = await fixture.run(["disc-catalog", "show", id, "--collection", "titles"]);
+    expect(reread).toMatchObject({ exitCode: 0, result: { page: { items: [
+      { completedDispositions: [{ placementEvidence: [{ code: "BRIEF_SILENT_CLIP" }] }] },
+      { completedDispositions: [{ placementEvidence: expect.arrayContaining([{ code: "DISC_LABEL_EPISODE_RANGE", first: 1, last: 2 }]) }] },
+      { completedDispositions: [expect.any(Object)] },
+    ] } } });
     const seasonId = saved.completed?.dispositions.find((item) => item.action === "map")?.seasonId;
     expect(access.discCatalog.readRoster(seasonId!).episodes.map(({ title }) => title))
       .toEqual(["Arrival", "Junction", "Departure"]);
@@ -474,6 +480,93 @@ it("rejects explicit adoption of a conflicting provider Season identity", async 
       "disc-catalog", "save-tv", second, "--key", "try-conflicting-season", "--json", JSON.stringify(input),
     ])).toMatchObject({ exitCode: 2, result: { error: { code: "CATALOG_IDENTITY_CONFLICT", seasonId: saved.seasonId } } });
     expect(access.discCatalog.readRoster(saved.seasonId!).episodes).toHaveLength(1);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("saves a reviewed pass with local Episode details and previews correction completion", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const id = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1_E1-E2", [1440, 1500]);
+    const result = await suggest(fixture, id, provider([["Arrival", 24], ["Junction", 25]]));
+    expect(result.exitCode).toBe(0);
+    const suggested = result.result as { draft: PreviewDiscCatalogInput; rosterAdoption: {
+      snapshotRef: string; acceptedEntryIds: string[];
+    } };
+    const write = (action: string, value: unknown, key?: string) => fixture.run([
+      "disc-catalog", action, id, ...(key ? ["--key", key] : []), "--json", JSON.stringify(value),
+    ]);
+    const pass = await write("save-tv", {
+      ...suggested.draft,
+      rosterChanges: { snapshot: { ...suggested.rosterAdoption, overrides: [
+        { entryId: "tmdb-episode-200", episodeNumber: 3, title: "First arrival" },
+      ] } },
+    }, "save-reviewed-pass");
+    expect(pass.exitCode).toBe(0);
+    const { draft, expected } = access.discCatalog.read(id);
+    const seasonId = draft!.dispositions.find((item) => item.action === "map")!.seasonId!;
+    const roster = access.discCatalog.readRoster(seasonId);
+    expect(roster.episodes).toEqual(expect.arrayContaining([expect.objectContaining({
+      title: "First arrival", episodeNumber: 3, provider: expect.objectContaining({ tmdbEpisodeId: 200 }),
+    })]));
+    const completion = { kind: "tv_show", intent: "complete", expected,
+      season: { seasonId, expectedRosterRevision: roster.rosterRevision }, edits: [] };
+    const completed = await write("save-tv", completion, "complete-reviewed-pass");
+    expect(completed.exitCode).toBe(0);
+    const current = access.discCatalog.read(id);
+    const opened = await write("reopen", { expected: current.expected, completedRevisionId: current.completed!.id }, "reopen-reviewed-pass");
+    expect(opened.exitCode).toBe(0);
+    const correction = { ...completion, expected: access.discCatalog.read(id).expected };
+    const preview = await write("preview", correction);
+    expect(preview).toMatchObject({ exitCode: 0, result: {
+      completedRevisionId: current.completed!.id, previousDispositions: expect.any(Array), previewToken: expect.any(String),
+      futureOutputs: expect.arrayContaining([
+        expect.objectContaining({ titleNumber: 1, relativePath: "Synthetic Railway/Season 01/Synthetic Railway - S01E03 - First arrival.mkv" }),
+        expect.objectContaining({ titleNumber: 2, relativePath: "Synthetic Railway/Season 01/Synthetic Railway - S01E02 - Junction.mkv" }),
+      ]),
+    } });
+    const firstTitle = access.discCatalog.read(id).layout!.titles[0]!.layoutTitleId;
+    const remap = (clientRef: string) => ({
+      action: "map", role: "episode", source: { kind: "whole_title", layoutTitleId: firstTitle }, target: { clientRef },
+    });
+    expect(await write("preview", {
+      ...correction, season: { seasonNumber: 2, create: true }, edits: [remap("new-episode")],
+      rosterChanges: { manual: [{ clientRef: "new-episode", episodeNumber: 1, title: "Next arrival" }] },
+    })).toMatchObject({ exitCode: 0, result: { futureOutputs: expect.arrayContaining([
+      expect.objectContaining({ titleNumber: 1, relativePath: "Synthetic Railway/Season 02/Synthetic Railway - S02E01 - Next arrival.mkv" }),
+    ]) } });
+    expect(await write("preview", {
+      ...correction, edits: [remap("tmdb-episode-200")],
+      rosterChanges: { snapshot: { ...suggested.rosterAdoption, acceptedEntryIds: ["tmdb-episode-200"] } },
+    })).toMatchObject({ exitCode: 0, result: { futureOutputs: expect.arrayContaining([
+      expect.objectContaining({ titleNumber: 1, relativePath: "Synthetic Railway/Season 01/Synthetic Railway - S01E03 - First arrival.mkv" }),
+    ]) } });
+    const { previewToken } = preview.result as { previewToken: string };
+    expect((await write("save-tv", { ...correction, previewToken, acknowledge: true }, "complete-reviewed-correction")).exitCode).toBe(0);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("keeps a revived automatic dismissal unresolved after saving and requesting suggestions again", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const id = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1_E1-E1", [2, 1440]);
+    const lookup = provider([["Arrival", 24]]);
+    const suggested = (await suggest(fixture, id, lookup)).result as { draft: PreviewDiscCatalogInput };
+    const titleId = access.discCatalog.read(id).layout!.titles[0]!.layoutTitleId;
+    const write = { ...suggested.draft, edits: [{ action: "remove_disposition", layoutTitleId: titleId }] };
+    const saved = await fixture.run(["disc-catalog", "save-tv", id, "--key", "revive-menu", "--json", JSON.stringify(write)]);
+    expect(saved).toMatchObject({ exitCode: 0, result: { unresolvedLayoutTitleIds: [titleId] } });
+    const resumed = await suggest(fixture, id, lookup);
+    expect(resumed.result).toMatchObject({ acceptance: null, titles: [
+      { layoutTitleId: titleId, action: "review" }, { action: "retained" },
+    ] });
   } finally {
     access.close();
     fixture.dispose();

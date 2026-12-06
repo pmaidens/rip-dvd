@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 import { alias } from "drizzle-orm/sqlite-core";
 
@@ -84,6 +84,11 @@ export function createSeasonWorkspaceReads(
         "id" in selector ? eq(mediaItems.id, selector.id) : eq(mediaItems.seasonNumber, selector.number),
       )).orderBy(asc(mediaItems.id)).all();
     },
+    listSeasons(showId: MediaItemId, limit: number) {
+      return reader.select({ number: mediaItems.seasonNumber, name: mediaItems.title }).from(mediaItems)
+        .where(and(eq(mediaItems.kind, "season"), eq(mediaItems.parentId, showId), isNotNull(mediaItems.seasonNumber)))
+        .orderBy(asc(mediaItems.seasonNumber), asc(mediaItems.id)).limit(limit).all();
+    },
     readCoverageSummary(discRecordId: DiscRecordId, seasonId: MediaItemId) {
       const coverage = reader.select({
         episodeId: mediaItems.id,
@@ -128,6 +133,13 @@ export function createSeasonWorkspaceReads(
         .where(and(inArray(discSelections.mediaItemId, [...episodeIds]), unresolvedLegacySource))
         .orderBy(asc(legacyCatalogSelectionLinks.selectionId)).all()
         .flatMap(({ discRecordId, outcome }) => outcome.status === "unresolved" ? [{ discRecordId, ...outcome }] : []);
+    },
+    readRecordedPlacementEvidence(discRecordId: DiscRecordId, proposalRefs: readonly string[]) {
+      if (!proposalRefs.length) return [];
+      return reader.select({ id: discCatalogProposals.id, input: discCatalogProposals.input })
+        .from(discCatalogProposals).where(and(inArray(discCatalogProposals.id, [...proposalRefs]),
+          sql`json_extract(${discCatalogProposals.input}, '$.discRecordId') = ${discRecordId}`))
+        .all().flatMap(({ id, input }) => input.placementEvidence ? [[id, input.placementEvidence.titles] as const] : []);
     },
     findProposedSeasonContext(input: Omit<DiscCatalogProposalScope, "kind"> & {
       knownShowId: MediaItemId | null;

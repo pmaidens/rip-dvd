@@ -7,7 +7,9 @@ import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationDialog, discIdentificationHistoryKey } from "./disc-identification-dialog";
 import styles from "./disc-intake-details.module.css";
 
-export function IdentifyCatalogDisc({ id, label, editing }: { id: string; label: string | null; editing: boolean }) {
+export function IdentifyCatalogDisc({ id, label, editing, afterSaveHref }: {
+  id: string; label: string | null; editing: boolean; afterSaveHref?: string;
+}) {
   const router = useRouter();
   const button = useRef<HTMLButtonElement>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
@@ -21,7 +23,10 @@ export function IdentifyCatalogDisc({ id, label, editing }: { id: string; label:
       onDismiss={(saved) => {
         setHistoryId(null);
         button.current?.focus();
-        if (saved) router.refresh();
+        if (saved) {
+          if (afterSaveHref) router.replace(afterSaveHref);
+          else router.refresh();
+        }
       }} />}
   </>;
 }

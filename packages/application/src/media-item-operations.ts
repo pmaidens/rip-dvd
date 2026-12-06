@@ -1,7 +1,10 @@
+import { basename } from "node:path";
+
 import {
   DomainInvariantError,
   normalizeMediaItemSearchTitle,
   RecordNotFoundError,
+  suggestedMediaOutputRelativePath,
   type CreateMediaItemInput,
   type DataAccess,
   type MediaItem,
@@ -119,11 +122,25 @@ export function previewMediaItemChange(
       state.impact.affectedArchiveCount > 0 || state.impact.affectedCatalogCount > 0 ||
       (proposedInput?.parentId !== undefined && proposedInput.parentId !== state.mediaItem.parentId) ||
       (proposedInput?.kind !== undefined && proposedInput.kind !== state.mediaItem.kind);
+    const current = state.mediaItem;
+    const proposed = proposedMediaItem;
+    let outputNames: { current: string | null; proposed: string | null } | null = null;
+    if (current.kind === "episode" && proposed?.kind === "episode" && proposed.parentId === current.parentId) {
+      const hierarchy = new Map(readMediaItemsWithAncestors(snapshot.catalog, [id]).map((item) => [item.id, item]));
+      const currentPath = suggestedMediaOutputRelativePath({ item: current, mediaItemsById: hierarchy, selectionQualifier: null });
+      const proposedPath = suggestedMediaOutputRelativePath({ item: proposed, mediaItemsById: hierarchy, selectionQualifier: null });
+      outputNames = {
+        current: currentPath && basename(currentPath),
+        proposed: proposedPath && basename(proposedPath),
+      };
+    }
     return {
       action,
       ...state,
+      itemRevision: state.revision,
       proposedMediaItem,
       requiresAcknowledgement,
+      outputNames,
       revision: JSON.stringify({ updatedAt: state.revision,
         referencedArchiveCount: state.maintenance.referencedArchiveCount,
         childCount: state.maintenance.childCount,

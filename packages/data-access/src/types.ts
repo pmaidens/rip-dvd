@@ -2414,6 +2414,8 @@ export interface CatalogAccess {
   inspectMediaItemImpact(id: MediaItemId): {
     affectedArchiveCount: number;
     affectedCatalogCount: number;
+    affectedArchiveIds: readonly OriginalDiscArchiveId[];
+    affectedDiscRecordIds: readonly DiscRecordId[];
     revision: string;
   };
   deleteMediaItem(id: MediaItemId, options?: MediaItemMutationOptions): MediaItem;

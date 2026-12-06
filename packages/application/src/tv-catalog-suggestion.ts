@@ -70,7 +70,7 @@ function readContext(access: ConsistentReadAccess, query: SeasonWorkspaceQuery) 
   const providerConflict = localProvider && (localProvider.mediaType !== "tv_show" ||
     (identifiedProvider !== null && localProvider.tmdbId !== identifiedProvider));
   const reason = identity?.kind === "movie" ? "MOVIE_CATALOG"
-    : identity?.kind !== "tv_show" || subject.conflict || providerConflict || (!showId && identifiedProvider === null)
+    : identity?.kind !== "tv_show" || subject.conflict || providerConflict
     ? "IDENTIFY_TV_SHOW" : !state.layout ? "INSPECTION_REQUIRED"
       : state.completed && !state.draft ? "OPEN_CORRECTION"
         : season?.state === "conflicting" ? "CONFLICTING_SEASON"
@@ -176,7 +176,7 @@ function proposeCatalog(
   };
   if (context.reason || !layout || seasonNumber == null) return {
     result: { ...basic, status: "unavailable" as const, questions: [question(context.reason ?? "CHOOSE_SEASON")], titles: [],
-      rosterChanges: [], proposalRef: null, acceptance: null, providerSnapshotRef: null, rosterAdoption: null },
+      rosterChanges: [], proposalRef: null, acceptance: null, draft: null, providerSnapshotRef: null, rosterAdoption: null },
     proposal: null,
   };
   const questions = [];
@@ -191,6 +191,7 @@ function proposeCatalog(
   if (reconciled.providerSeasonChanged) questions.push(question("PROVIDER_SEASON_IDENTITY_CHANGED"));
   else if (reconciled.review.some(({ kind }) => kind === "identity_conflict")) questions.push(question("PROVIDER_IDENTITY_CONFLICT"));
   const unresolved = new Set(state.unresolvedLayoutTitleIds);
+  const revived = new Set(state.draft?.layoutRevision === layout.revision ? state.draft.revivedTitleIds : []);
   const retainedEpisodes = new Map(carry.flatMap((item) => item.action === "map" && item.role === "episode"
     ? [[item.mediaItemId, item.source.layoutTitleId] as const] : []));
   const byTitle = new Map(carry.map((item) => [item.action === "map" ? item.source.layoutTitleId : item.layoutTitleId, item]));
@@ -210,11 +211,11 @@ function proposeCatalog(
   const output = new Map<string, {
     action: "map" | "dismiss" | "review";
     evidence: readonly TvPlacementEvidence[];
-    episode?: { title: string; episodeNumber: number };
+    episode?: { title: string; episodeNumber: number; target: { episodeId: MediaItemId } | { clientRef: string } };
   }>();
   for (const title of layout.titles) {
     const { layoutTitleId } = title;
-    if (!unresolved.has(layoutTitleId) || !isBriefSilentClip(title)) continue;
+    if (!unresolved.has(layoutTitleId) || revived.has(layoutTitleId) || !isBriefSilentClip(title)) continue;
     edits.push({ action: "dismiss", layoutTitleId, reason: "Inspected single-chapter clip of at most three seconds with no audio or subtitles." });
     titleEvidence[layoutTitleId] = [{ code: "BRIEF_SILENT_CLIP" }];
     output.set(layoutTitleId, { action: "dismiss", evidence: titleEvidence[layoutTitleId]! });
@@ -245,7 +246,7 @@ function proposeCatalog(
     for (const { title, episode, evidence } of placement?.placements ?? []) {
       const { layoutTitleId } = title;
       const match = reconciled.targets.get(episode.id);
-      if (!unresolved.has(layoutTitleId) || !match) continue;
+      if (!unresolved.has(layoutTitleId) || revived.has(layoutTitleId) || !match) continue;
       if (reconciled.renumberedProviderIds.has(episode.id) &&
         evidence.some(({ code }) => code === "DISC_LABEL_EPISODE_RANGE") &&
         !evidence.some(({ code }) => code === "TMDB_DVD_ORDER")) {
@@ -255,7 +256,7 @@ function proposeCatalog(
       const episodeId = "episodeId" in match.target ? match.target.episodeId : null;
       const sources = coverage.filter((item) => item.episodeId === episodeId);
       const explained = [...evidence, { code: "OTHER_DISC_COVERAGE" as const, sources }];
-      const target = { title: match.title, episodeNumber: match.episodeNumber };
+      const target = { title: match.title, episodeNumber: match.episodeNumber, target: match.target };
       if (sources.length) {
         output.set(layoutTitleId, { action: "review", evidence: explained, episode: target });
         questions.push(question("ALTERNATE_EPISODE_SOURCE", [layoutTitleId]));
@@ -300,6 +301,7 @@ function proposeCatalog(
         return {
           layoutTitleId, titleNumber: number, durationSeconds,
           ...(output.get(layoutTitleId) ?? { action: unresolved.has(layoutTitleId) ? "review" : "retained", evidence: [] }),
+          episode: output.get(layoutTitleId)?.episode,
           alternativeCount: options?.count ?? 0, alternatives: options?.episodes ?? [],
         };
       }),
@@ -362,9 +364,15 @@ export async function suggestTvCatalog(
     kind: changes.kind, discRecordId: changes.discRecordId, intent: changes.intent,
     expected: changes.expected, season: changes.season, edits: [], proposalRef,
   } : null;
+  const draft: PreviewDiscCatalogInput | null = changes.edits.length || acceptedEntryIds.length ? {
+    kind: changes.kind, discRecordId: changes.discRecordId, intent: "save_draft",
+    expected: changes.expected, season: changes.season, edits: [], proposalRef,
+  } : null;
   return {
-    ...result, proposalRef, acceptance,
+    ...result, proposalRef, acceptance, draft,
     providerSnapshotRef: snapshotRef,
     rosterAdoption: snapshotRef && acceptedEntryIds.length ? { snapshotRef, acceptedEntryIds } : null,
   };
 }
+
+export type TvCatalogSuggestion = Awaited<ReturnType<typeof suggestTvCatalog>>;

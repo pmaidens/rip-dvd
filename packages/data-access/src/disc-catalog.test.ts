@@ -522,9 +522,12 @@ it("accepts a reviewed empty overlap set after the other disc removes its last E
       expected: draft.expected, season: selectedSeason, edits: [],
     } as const;
     expect(() => access.discCatalog.save(finish)).toThrow(expect.objectContaining({ code: "CATALOG_SOURCE_OVERLAP" }));
-    const complete = access.discCatalog.save({
-      ...finish, reviewedOtherSources: [{ episodeId: episode.id, sources: [] }],
+    const reviewed = access.discCatalog.save({
+      ...finish, intent: "save_draft", mutationKey: "review-empty-overlap",
+      edits: [map(alternateState.layout!.titles[0]!.layoutTitleId)], reviewedOtherSources: [{ episodeId: episode.id, sources: [] }],
     });
+    expect(reviewed.draft?.dispositions).toMatchObject([{ reviewedOtherSources: [] }]);
+    const complete = access.discCatalog.save({ ...finish, expected: reviewed.expected });
     expect(access.discCatalog.readEpisodeCoverage([episode.id])).toMatchObject([
       { discRecordId: alternate, completedRevisionId: complete.completed?.id },
     ]);

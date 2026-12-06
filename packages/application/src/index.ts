@@ -59,6 +59,7 @@ import { listDiscCatalogs, readDiscCatalogHistory, reopenDiscCatalog } from "./d
 import { readSeasonWorkspace } from "./season-workspace.js";
 import { saveTvCatalog } from "./tv-catalog-write.js";
 import { suggestDiscCatalog } from "./movie-catalog-suggestion.js";
+export type { TvCatalogSuggestion } from "./tv-catalog-suggestion.js";
 import { saveMovieCatalog } from "./movie-catalog-write.js";
 import { previewDiscCatalogCorrection } from "./disc-catalog-preview.js";
 import type { TvSeasonProvider } from "./tv-season-provider.js";
@@ -441,7 +442,11 @@ export function createApplicationOperations(
           dispositions.flatMap((value) => value.action === "map" ? [value.mediaItemId] : [])))] : [];
         const targetNames = new Map(targetIds.length ? snapshot.catalog.listMediaItems({ ids: targetIds })
           .map(({ id: itemId, title }) => [itemId, title]) : []);
-        return { catalog, history: completed, targetNames };
+        const tv = !history && query.collection === "titles" && catalog.identification?.kind === "tv_show" ? {
+          roster: readSeasonWorkspace(snapshot, { ...query, collection: "roster", cursor: undefined }),
+          archive: readDiscIdentification(snapshot, id).archive,
+        } : null;
+        return { catalog, history: completed, targetNames, tv };
       });
     },
     listDiscCatalogs: (parameters: URLSearchParams) =>

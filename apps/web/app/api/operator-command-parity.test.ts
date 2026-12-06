@@ -78,7 +78,7 @@ import {
   createArchiveRequestRetryRoute,
 } from "./archive-requests/[id]/retry/route";
 import { createMediaItemSearchRoute } from "./media-items/route";
-import { createMediaItemPreviewRoute } from "./media-items/[id]/route";
+import { createMediaItemPreviewRoute, updateMediaItemRoute } from "./media-items/[id]/route";
 import { createEncodeJobsRoute } from "./encode-jobs/route";
 import {
   createEncodeOutputInspectionRoute,
@@ -6098,7 +6098,7 @@ it("requires the same reviewed metadata change for an Episode linked to a Disc C
     const show = access.catalog.createMediaItem({ kind: "tv_show", title: "Lantern Harbour" });
     const season = access.catalog.createMediaItem({ kind: "season", title: "Season 1", parentId: show.id, seasonNumber: 1 });
     const episode = access.catalog.createMediaItem({ kind: "episode", title: "Arrival", parentId: season.id, episodeNumber: 1 });
-    const { inspection } = inspectSyntheticDvd(access, { driveName: "tv-episode-metadata", volumeLabel: "Synthetic TV Disc" });
+    const { disc, inspection } = inspectSyntheticDvd(access, { driveName: "tv-episode-metadata", volumeLabel: "Synthetic TV Disc" });
     const id = inspection.discRecordId!;
     access.discIdentification.save({
       discRecordId: id, mutationKey: "synthetic-metadata-identification", expectedDecisionRevision: 0,
@@ -6121,7 +6121,11 @@ it("requires the same reviewed metadata change for an Episode linked to a Disc C
     const cliPreview = await fixture.run(["media-item", "preview", "update", episode.id, "--title", changes.title]);
     expect(webPreview.status).toBe(200);
     expect(cliPreview.result).toEqual(preview);
-    expect(preview).toMatchObject({ requiresAcknowledgement: true, impact: { affectedCatalogCount: 1 } });
+    expect(preview).toMatchObject({
+      requiresAcknowledgement: true,
+      impact: { affectedCatalogCount: 1, affectedDiscRecordIds: [id], affectedArchiveCount: 0, affectedArchiveIds: [] },
+      outputNames: { proposed: "Lantern Harbour - S01E01 - Revised Arrival.mkv" },
+    });
     const command = { action: "update_media_item", mediaItemId: episode.id, changes };
     const request = (body: Record<string, unknown>) => createCatalogReviewRoute(
       catalogReviewMutationRequest(archive.id, body), archive.id, () => access, () => trustedOrigin,
@@ -6134,8 +6138,34 @@ it("requires the same reviewed metadata change for an Episode linked to a Disc C
     expect(cliRejection).toMatchObject({ exitCode: 2, result: { error: {
       code: "MEDIA_ITEM_ACTION_REJECTED", message: (await webRejection.json()).error,
     } } });
-    const updated = await request({ ...command, mutationKey: key, acknowledgedRevision: preview.revision });
-    const replay = await fixture.run([...updateArgs, "--acknowledge", preview.revision]);
+    const update = (origin: string, acknowledgedRevision = preview.revision) => updateMediaItemRoute(new Request(url, {
+      method: "POST", headers: { "Content-Type": "application/json", host: url.host, origin },
+      body: JSON.stringify({ changes, mutationKey: key, acknowledgedRevision }),
+    }), episode.id, () => access, () => trustedOrigin);
+    expect((await update("http://untrusted.example")).status).toBe(403);
+
+    access.archiveRequests.create({ detectedDiscId: disc.id });
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
+    const saved = access.archiveJobs.publish(claim, {
+      archivePath: join(fixture.originalsLibraryPath, "synthetic-tv-episode.iso"), sizeBytes: 4096,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+    });
+    const stalePreview = await update(trustedOrigin);
+    expect(stalePreview.status).toBe(409);
+    expect(await fixture.run([...updateArgs, "--acknowledge", preview.revision])).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_MEDIA_ITEM_REVISION", message: (await stalePreview.json()).error } },
+    });
+    const archivedPreview = await (await createMediaItemPreviewRoute(new Request(url), episode.id, () => access)).json();
+    expect(archivedPreview.impact).toMatchObject({ affectedArchiveCount: 1, affectedArchiveIds: [saved.originalDiscArchiveId] });
+    expect((await fixture.run(["media-item", "preview", "update", episode.id, "--title", changes.title])).result).toEqual(archivedPreview);
+
+    access.catalog.updateMediaItem(show.id, { title: "The Lantern Harbour" });
+    expect((await update(trustedOrigin, archivedPreview.revision)).status).toBe(409);
+    const refreshed = await (await createMediaItemPreviewRoute(new Request(url), episode.id, () => access)).json();
+    expect(refreshed.outputNames.proposed).toBe("The Lantern Harbour - S01E01 - Revised Arrival.mkv");
+    const updated = await update(trustedOrigin, refreshed.revision);
+    const replay = await fixture.run([...updateArgs, "--acknowledge", refreshed.revision]);
     expect(updated.status).toBe(200);
     expect(replay.result).toEqual(await updated.json());
   } finally {

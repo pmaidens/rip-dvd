@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import { inspectSyntheticDvd } from "../../../../../../operator-cli/src/disc-record.test-support";
 import { createOperatorWorkflowFixture } from "../../../../../../operator-cli/src/operator-workflow.test-support";
 import { saveTvCatalogRoute } from "../tv/route";
+import { previewDiscCatalogRoute } from "../preview/route";
+import { readDiscCatalogRoute } from "../route";
 import { readDiscCatalogSuggestionRoute } from "./route";
 
 it("returns the same inspected Episode proposal and argument errors as the JSON CLI", async () => {
@@ -56,6 +58,38 @@ it("returns the same inspected Episode proposal and argument errors as the JSON 
     const committed = await accepted.json();
     expect(committed).toMatchObject({ schemaVersion: 1, completed: { kind: "tv_show" } });
     expect(committed).toEqual(cli.result);
+    const retained = await readDiscCatalogRoute(new Request(`http://operator.example/api/disc-catalogs/${id}?collection=titles`), id, () => access);
+    expect(await retained.json()).toEqual((await fixture.run(["disc-catalog", "show", id, "--collection", "titles"])).result);
+
+    const completed = access.discCatalog.read(id);
+    const draft = access.discCatalog.reopen({
+      discRecordId: id, completedRevisionId: completed.completed!.id, expected: completed.expected, mutationKey: "synthetic-reopen",
+    });
+    const seasonId = committed.seasonId;
+    const correction = {
+      kind: "tv_show", intent: "complete", expected: draft.expected, edits: [],
+      season: { seasonId, expectedRosterRevision: access.discCatalog.readRoster(seasonId).rosterRevision },
+    };
+    const preview = (input: unknown, origin = "http://operator.example") => previewDiscCatalogRoute(new Request(
+      `http://operator.example/api/disc-catalogs/${id}/preview`, {
+        method: "POST", headers: { "content-type": "application/json", host: "operator.example", origin },
+        body: JSON.stringify(input),
+      }), id, () => access, () => "http://operator.example");
+    const previewCli = (input: unknown) => fixture.run(["disc-catalog", "preview", id, "--json", JSON.stringify(input)]);
+    expect((await preview(correction, "http://untrusted.example")).status).toBe(403);
+    const stale = { ...correction, expected: { ...correction.expected, draftRevision: "synthetic-stale" } };
+    const rejected = await preview(stale);
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toEqual((await previewCli(stale)).result);
+    const reviewed = await preview(correction);
+    expect(reviewed.status).toBe(200);
+    const { previewToken, ...impact } = await reviewed.json();
+    expect(previewToken).toEqual(expect.any(String));
+    expect(impact.futureOutputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ titleNumber: expect.any(Number), relativePath: expect.stringMatching(/S01E01.*\.mkv$/) }),
+    ]));
+    expect((await previewCli(correction)).result).toEqual({ ...impact, previewToken: expect.any(String) });
+    expect((await submit({ ...correction, mutationKey: "synthetic-corrected", previewToken, acknowledge: true })).status).toBe(200);
 
     const invalid = await get(id, "seasonNumber=wrong");
     expect(invalid.status).toBe(400);

@@ -109,7 +109,12 @@ export function adoptSeasonRoster(input: {
   };
 
   if (changes?.snapshot) {
-    const { snapshotRef, acceptedEntryIds } = changes.snapshot;
+    const { snapshotRef, acceptedEntryIds, overrides = [] } = changes.snapshot;
+    const accepted = new Set(acceptedEntryIds);
+    const localDetails = new Map(overrides.map((entry) => [entry.entryId, entry]));
+    if (localDetails.size !== overrides.length || overrides.some(({ entryId }) => !accepted.has(entryId))) {
+      throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Override each accepted roster entry at most once.");
+    }
     const snapshot = transaction.select().from(tmdbRosterSnapshots).where(eq(tmdbRosterSnapshots.id, snapshotRef)).get()?.value;
     const identity = transaction.select().from(mediaItemTmdbIdentities)
       .where(eq(mediaItemTmdbIdentities.mediaItemId, showId)).get();
@@ -138,6 +143,9 @@ export function adoptSeasonRoster(input: {
         .from(episodeRosterMetadata).innerJoin(mediaItems, eq(mediaItems.id, episodeRosterMetadata.episodeId))
         .where(eq(episodeRosterMetadata.tmdbEpisodeId, entry.tmdbEpisodeId)).get();
       if (existing) {
+        if (localDetails.has(entryId)) {
+          throw new DiscCatalogError("STALE_CATALOG_REVISION", "This Episode is already in the Season Roster. Review its local details.", { entryId });
+        }
         if (existing.item.kind !== "episode" || existing.item.parentId !== seasonId) {
           throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "This TMDB Episode belongs to a different local Season.",
             { entryId, episodeId: existing.item.id, seasonId });
@@ -145,7 +153,8 @@ export function adoptSeasonRoster(input: {
         validateTvMediaItem(existing.item.id, existing.item, transaction);
         entries.set(entryId, existing.item.id);
       } else {
-        insertEpisode(entryId, entry.episodeNumber, entry.title, {
+        const approved = localDetails.get(entryId) ?? entry;
+        insertEpisode(entryId, approved.episodeNumber, approved.title, {
           missingName: false, tmdbEpisodeId: entry.tmdbEpisodeId, snapshotRef,
         });
       }

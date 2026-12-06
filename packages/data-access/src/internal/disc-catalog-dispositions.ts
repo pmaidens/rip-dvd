@@ -192,7 +192,7 @@ export function evaluateAlternateSources(input: AlternateSourceReviewInput) {
   }
   return input.dispositions.flatMap((item) => {
     if (item.action !== "map" || item.role !== "episode" ||
-      completed.has(item.mappingId) || (!input.complete && previous.has(item.mappingId))) return [];
+      completed.has(item.mappingId) || (!input.complete && previous.has(item.mappingId) && !submittedByEpisode.has(item.mediaItemId))) return [];
     const current = input.coverage.filter((other) => other.episodeId === item.mediaItemId);
     const reviewed = submittedByEpisode.get(item.mediaItemId) ?? item.reviewedOtherSources ?? [];
     return [{

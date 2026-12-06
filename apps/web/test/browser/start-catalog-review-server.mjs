@@ -38,6 +38,20 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
         ? new Response(bytes, { headers: { "Content-Type": "image/png" } }) : new Response(null, { status: 404 }));
     }
     if (url.hostname !== "api.themoviedb.org") return fetchUpstream(input, init);
+    if (/^\/3\/tv\/(8101|8102)\/episode_groups$/.test(url.pathname)) {
+      return Promise.resolve(Response.json({ results: [] }));
+    }
+    const catalogingShow = /^\/3\/tv\/(8101|8102)\/season\/1$/.exec(url.pathname);
+    if (catalogingShow) {
+      const id = Number(catalogingShow[1]);
+      return Promise.resolve(Response.json({
+        id: id * 10, season_number: 1, episodes: [
+          { id: id * 10 + 1, name: "The Lantern", season_number: 1, episode_number: 1, runtime: 24 },
+          { id: id * 10 + 2, name: "The Bridge", season_number: 1, episode_number: 2, runtime: 25 },
+          { id: id * 10 + 3, name: "The Ferry", season_number: 1, episode_number: 3, runtime: 27 },
+        ],
+      }));
+    }
     if (url.pathname === "/3/configuration") return Promise.resolve(Response.json({ images: {
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w92", "w154", "w342", "w780", "original"],
       logo_sizes: ["w185", "w500", "original"],

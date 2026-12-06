@@ -1,3 +1,10 @@
+import type { ArchivePlaybackPath } from "@rip-dvd/data-access";
+
+export function playbackLabel(path: ArchivePlaybackPath): string {
+  const chapters = path.chapterStart === null ? "" : `, chapters ${path.chapterStart} to ${path.chapterEnd}`;
+  return `Title ${path.titleNumber}${chapters}, angle ${path.effectiveAngle}`;
+}
+
 export function formatDuration(totalSeconds: number): string {
   const hours = Math.floor(totalSeconds / 3_600);
   const minutes = Math.floor((totalSeconds % 3_600) / 60);

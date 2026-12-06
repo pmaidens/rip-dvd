@@ -161,14 +161,18 @@ where no disposition remains. Automatic dismissals are visible and reversible.
   operator selects one or confirms a new Season before placing Episodes.
   Materialize a confirmed Show as a local Media Item if required. A Season
   reference in a read selects the roster to display. It does not change
-  identification or reassign any title.
+  identification or reassign any title. Workspace reads include up to 100
+  numbered local Seasons for quick selection. A Season number can select any
+  Season, including Specials at number zero.
 - Optional `rosterChanges` explicitly adopts a reviewed TMDB roster or reviewable
   snapshot diff (`snapshotRef` and accepted entry IDs), or creates verified
   manual entries (`clientRef`, `episodeNumber`, name or explicit
   `acceptNumberedPlaceholder: true`). Names and numbers imported together are
   one confirmation, and accepted roster entries get durable Episode Media Item
   IDs even if they lack a disc mapping. Match provider identity separately from
-  approved numbering. Keep effective local values separate from normalized
+  approved numbering. An accepted snapshot entry can carry a verified local
+  name and number override for initial adoption, keyed by the snapshot entry ID.
+  Keep effective local values separate from normalized
   snapshots with provider identity, locale, order and fetch/expiry provenance.
   TMDB's standard roster is the only automatic numbering input. Existing local
   numbers and overrides win, and DVD order is placement evidence. A refresh
@@ -199,6 +203,8 @@ where no disposition remains. Automatic dismissals are visible and reversible.
   the disc have a mapped or dismissed disposition. Keep unsupported combined
   Episodes and assembled sources visible as unresolved. A finished revision
   with only dismissals confers no new encoding eligibility.
+- Removing a disposition leaves that title unresolved in the saved draft.
+  Subsequent suggestions leave it available for a manual disposition.
 
 Shared Episode details use an explicit Media Item edit with the row revision,
 preview of affected links and future naming consequences. It changes the shared
@@ -317,8 +323,12 @@ that exact combination before scheduling and returns current readiness on stale
 input. Already submitted jobs, their exact source claims, histories and outputs
 keep their original references and existing execution guards. The approved
 local Episode number and Season number drive TV output naming for future jobs.
-Reuse the Movie and TV output-path and collision rules. No metadata correction
-rewrites an existing job's provenance or a published filename.
+Reuse the Movie and TV output-path and collision rules. Catalog correction
+previews return proposed relative paths in `futureOutputs`. Shared Episode
+metadata previews return base filenames in `outputNames`. Encoding can append a
+source qualifier when a Media Item has multiple selections.
+No metadata correction rewrites an existing job's provenance or a published
+filename.
 
 ## HTTP and public JSON CLI
 
