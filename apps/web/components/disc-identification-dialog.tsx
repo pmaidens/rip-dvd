@@ -58,7 +58,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const [queryDraft, setQueryDraft] = useState<string | null>(null);
   const [candidate, setCandidate] = useState<DiscIdentificationCandidate | null>(null);
   const [manual, setManual] = useState(false);
-  const [archive, setArchive] = useState<Archive>(null);
+  const [observation, setObservation] = useState<DiscIdentificationReview | null>(null);
   const [lastKnown, setLastKnown] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -102,7 +102,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
         const current: DiscIdentificationReview = await response.json();
         if (controller.signal.aborted) return;
         setReview((previous) => previous ?? current);
-        setArchive(current.archive);
+        setObservation(current);
         setLastKnown(false);
         setReadFailed(false);
       } catch {
@@ -238,17 +238,18 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
       </div>
     </>}
     <div hidden={confirming}>
-      <ArchiveStatus archive={archive} lastKnown={lastKnown} />
+      <ArchiveStatus archive={observation?.archive ?? null} lastKnown={lastKnown} />
       <dl className={styles.facts}>
         <div><dt>Observed label</dt><dd>{(review ? review.observedLabel : target.label) ?? "Unavailable"}</dd></div>
-        {review && <>
+        {observation && <>
           <div><dt>Saved identity</dt><dd>
-            {review.identity ? <>
-              {review.identity.title} · {review.identity.kind === "movie" ? "Movie" : "TV Show"}
-              {review.identity.seasonNumber !== null && ` · Season ${review.identity.seasonNumber}`}
-            </> : review.provenance ? "Marked unidentified" : "No identification saved"}
+            {observation.identity ? <>
+              {observation.identity.title} · {observation.identity.kind === "movie" ? "Movie" : "TV Show"}
+              {observation.identity.seasonNumber !== null && ` · Season ${observation.identity.seasonNumber}`}
+            </> : observation.provenance ? "Marked unidentified" : "No identification saved"}
           </dd></div>
-          {review.provenance && <div><dt>Provenance</dt><dd>Operator decision</dd></div>}
+          {observation.provenance?.kind === "operator" && <div><dt>Provenance</dt><dd>Operator decision</dd></div>}
+          {observation.lookup.message && <div><dt>Automatic lookup</dt><dd role="status">{observation.lookup.message}</dd></div>}
         </>}
       </dl>
       <p role="status" className={styles.driveMessage}>{driveMessage}</p>

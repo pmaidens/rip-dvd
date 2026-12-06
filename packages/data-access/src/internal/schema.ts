@@ -1,4 +1,5 @@
 import type { DiscCatalogChanges, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
+import type { DiscIdentificationLookup, DiscIdentificationLookupReason, DiscIdentificationMatchEvidence } from "../disc-identification-lookup.js";
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
 import type { ArchiveCopyExtent, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
@@ -231,6 +232,7 @@ export const discRecords = sqliteTable("disc_records", {
   identificationIdentity: text("identification_identity", { mode: "json" }).$type<DiscIdentificationIdentity>(),
   identificationSubjectRevision: integer("identification_subject_revision").notNull().default(0),
   identificationDecisionRevision: integer("identification_decision_revision").notNull().default(0),
+  identificationAutomaticEvidence: text("identification_automatic_evidence", { mode: "json" }).$type<DiscIdentificationMatchEvidence>(),
   identificationDecidedAt: integer("identification_decided_at", { mode: "timestamp_ms" }),
   createdAt: createdAt(),
 }, (table) => [check("disc_records_id_not_null", sql`${table.id} is not null`)]);
@@ -427,6 +429,30 @@ export const discInspectionScans = sqliteTable("disc_inspection_scans", {
   scanData: text("scan_data", { mode: "json" }).$type<unknown>(),
 }, (table) => [
   check("disc_inspection_scans_id_not_null", sql`${table.discInspectionId} is not null`),
+]);
+
+export const discIdentificationLookups = sqliteTable("disc_identification_lookups", {
+  id: text("id").notNull().primaryKey(),
+  discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull()
+    .references(() => discRecords.id, { onDelete: "restrict" }),
+  discInspectionId: text("disc_inspection_id").$type<DiscInspectionId>().notNull()
+    .references(() => discInspections.id, { onDelete: "restrict" }),
+  observedLabel: text("observed_label").notNull(),
+  isCurrent: integer("is_current", { mode: "boolean" }).notNull(),
+  state: text("state").$type<DiscIdentificationLookup["state"]>().notNull(),
+  reason: text("reason").$type<DiscIdentificationLookupReason>().notNull(),
+  attemptCount: integer("attempt_count").notNull().default(0),
+  availableAt: integer("available_at", { mode: "timestamp_ms" }).notNull(),
+  claimToken: text("claim_token"),
+  providerPausedUntil: integer("provider_paused_until", { mode: "timestamp_ms" }),
+}, (table) => [
+  check("disc_identification_lookups_id_not_null", sql`${table.id} is not null`),
+  uniqueIndex("disc_identification_lookups_input").on(table.discRecordId, table.observedLabel),
+  uniqueIndex("disc_identification_lookups_current").on(table.discRecordId).where(sql`${table.isCurrent} = 1`),
+  index("disc_identification_lookups_ready").on(table.availableAt)
+    .where(sql`${table.isCurrent} = 1 and ${table.state} in ('pending', 'searching')`),
+  index("disc_identification_lookups_paused").on(table.providerPausedUntil)
+    .where(sql`${table.providerPausedUntil} is not null`),
 ]);
 
 export const discInspectionAttempts = sqliteTable(

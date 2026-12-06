@@ -1,4 +1,5 @@
 import type { DiscCatalogAccess, DiscCatalogReadAccess, LegacyCatalogMigrationAccess } from "./disc-catalog.js";
+import type { DiscIdentificationLookup, DiscIdentificationLookupAccess, DiscIdentificationMatchEvidence } from "./disc-identification-lookup.js";
 import type { EncodeClaimSnapshot, EncodeJobClaimOptions } from "./encode-claim-snapshot.js";
 import type {
   ARCHIVE_FAILURE_DETAIL_VERSIONS,
@@ -2806,11 +2807,16 @@ export interface DiscIdentificationDecision {
   identity: DiscIdentificationIdentity | null;
   subjectRevision: number;
   decisionRevision: number;
-  provenance: { kind: "operator"; decidedAt: string } | null;
+  provenance:
+    | { kind: "operator"; decidedAt: string }
+    | { kind: "automatic"; decidedAt: string; evidence: DiscIdentificationMatchEvidence }
+    | null;
 }
 
 export interface DiscIdentificationAccess {
   find(id: DiscRecordId): DiscIdentificationDecision | null;
+  findLookup(id: DiscRecordId): DiscIdentificationLookup | null;
+  findCatalogSeason(showId: MediaItemId, seasonNumber: number): MediaItemId | null;
   findObservation(id: DiscRecordId, inspectionId?: DiscInspectionId): {
     volumeLabel: string | null;
     detectedVolumeLabel: string | null;
@@ -3222,6 +3228,7 @@ export type SnapshotCatalogAccess = Pick<
   | "listMediaItemMaintenance"
   | "previewMediaItemUpdate"
   | "inspectMediaItemImpact"
+  | "findMediaItemByTmdbIdentity"
   | "findTmdbIdentityByMediaItemId"
   | "searchMediaItems"
   | "listDiscSelections"
@@ -3239,7 +3246,7 @@ export type SnapshotCatalogAccess = Pick<
 export interface ConsistentReadAccess {
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
   readonly discCatalog: DiscCatalogReadAccess;
-  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findObservation" | "findArchiveAttempt">;
+  readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findLookup" | "findCatalogSeason" | "findObservation" | "findArchiveAttempt">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
   readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list">;
   readonly dvdTitleDamageAssessments: Pick<
@@ -3437,6 +3444,7 @@ export interface DataAccess {
   readonly legacyCatalogMigration: LegacyCatalogMigrationAccess;
   readonly discIdentification: DiscIdentificationAccess;
   readonly artworkCache: ArtworkCacheAccess;
+  readonly discIdentificationLookup: DiscIdentificationLookupAccess;
   readonly archiveJobs: ArchiveJobAccess;
   readonly archiveRecoveryWork: ArchiveRecoveryWorkAccess;
   readonly encodeJobs: EncodeJobAccess;

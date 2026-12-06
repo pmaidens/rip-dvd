@@ -7,6 +7,9 @@ import {
   type ConsistentReadAccess,
   type DataAccess,
   type DiscIdentificationIdentity,
+  type DiscIdentificationDecision,
+  type DiscIdentificationLookup,
+  type DiscIdentificationMatchEvidence,
   type DiscIdentificationSubject,
   type DiscInspectionId,
   type DiscRecordId,
@@ -56,15 +59,69 @@ function titleQueryProblem(query: string, normalized: string) {
   return null;
 }
 
-function suggestedTitleQuery(label: string | null) {
+export function suggestedTitleQuery(label: string | null) {
   if (!label) return "";
-  const { query } = catalogDiscLabelHints(label);
+  const { query } = catalogDiscLabelHints(label, { legacySpecials: false });
   const normalized = normalizeMediaItemSearchTitle(query);
   if (titleQueryProblem(query, normalized)) return "";
   const words = normalized.replace(genericLabelPhrase, "generic");
   return /\p{L}/u.test(words) &&
     !words.split(" ").every((word) => genericLabelWord.test(word)) ? query : "";
 }
+
+function automaticExplanation({ decisive, candidate, observed }: DiscIdentificationMatchEvidence) {
+  switch (decisive) {
+    case "exact_title": return `Exact title match for “${candidate.matchedTitle}”.`;
+    case "partial_title": return `Similar title to “${candidate.matchedTitle}”.`;
+    case "title_compatibility": return "This similar title fit the disc evidence better than the exact matches.";
+    case "markers": {
+      if (candidate.markers !== "corroborated") return "Best fit for the disc’s markers.";
+      if (candidate.discNumber !== null && candidate.discNumber === observed.discNumber) {
+        const disc = `The title variant matches disc ${candidate.discNumber}`;
+        return candidate.seasonNumber === null ? `${disc}.` : `${disc}, and the show has Season ${candidate.seasonNumber}.`;
+      }
+      if (candidate.seasonNumber !== null) return `The disc label matches Season ${candidate.seasonNumber}.`;
+      return "Best fit for the disc’s markers.";
+    }
+    case "year": return candidate.yearFit === "corroborated" ? `The year ${candidate.year} matches the label.`
+      : "Best fit for the year on the label.";
+    case "runtime": return candidate.runtimeFit === "corroborated" ? `The feature length fits the ${candidate.runtimeMinutes}-minute runtime.`
+      : "Best fit for the feature length.";
+    case "layout": return "Best fit for the disc’s title lengths.";
+    case "popularity": return "Similar matches had comparable disc evidence. This title was substantially more popular.";
+    case "recency": return "Similar matches had comparable disc evidence. This title was released more recently.";
+    case "provider_order": return "Similar matches had comparable disc evidence. This title came first in the provider results.";
+  }
+}
+
+export function identificationLookupPresentation(decision: DiscIdentificationDecision, lookup: DiscIdentificationLookup | null) {
+  const current = decision.provenance?.kind === "operator"
+    ? { state: "unavailable", reason: "operator_decision" } as const
+    : lookup ?? { state: "unavailable", reason: "inspection_evidence_unavailable" } as const;
+  return {
+    ...current,
+    message: decision.provenance?.kind === "automatic"
+      ? `Automatic match. ${automaticExplanation(decision.provenance.evidence)}`
+      : lookupMessages[current.reason],
+  };
+}
+
+const lookupMessages: Record<DiscIdentificationLookup["reason"], string | null> = {
+  queued: "Automatic lookup queued.",
+  searching: "Searching for the disc title…",
+  retry_scheduled: "Title lookup will retry.",
+  rate_limited: "The title provider is rate limited.",
+  matched: null,
+  no_usable_title: null,
+  no_plausible_match: "No automatic match.",
+  ambiguous_catalog_match: "Several Catalog titles match.",
+  provider_unconfigured: "No title provider is configured.",
+  provider_unavailable: "The title provider is unavailable.",
+  interrupted: "Automatic lookup was interrupted.",
+  catalog_changed: "The Catalog title changed during lookup.",
+  inspection_evidence_unavailable: null,
+  operator_decision: null,
+};
 
 export function readDiscIdentification(access: ConsistentReadAccess, id: string | undefined, inspection?: string) {
   const discRecordId = requireId(id, "Disc Record") as DiscRecordId;
@@ -78,6 +135,7 @@ export function readDiscIdentification(access: ConsistentReadAccess, id: string 
   return {
     schemaVersion: 1 as const,
     ...decision,
+    lookup: identificationLookupPresentation(decision, access.discIdentification.findLookup(discRecordId)),
     observedLabel,
     suggestedQuery: suggestedTitleQuery(observedLabel),
     archive: archiveStatus(access.discIdentification.findArchiveAttempt(discRecordId)),

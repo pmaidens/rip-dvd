@@ -5,12 +5,21 @@ import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-sup
 
 export function inspectSyntheticDvd(access: DataAccess, {
   driveName, durationSeconds = 2700, volumeLabel = "Synthetic feature disc", fingerprint: observedFingerprint,
-}: { driveName: string; durationSeconds?: number; volumeLabel?: string; fingerprint?: string }) {
+  titleDurationsSeconds = [durationSeconds],
+}: {
+  driveName: string;
+  durationSeconds?: number;
+  volumeLabel?: string;
+  fingerprint?: string;
+  titleDurationsSeconds?: readonly number[];
+}) {
   const drive = access.catalog.upsertOpticalDrive({
     devicePath: `/dev/synthetic-${driveName}`, isEnabled: true, isPresent: true,
   });
   const mediaCapacityBytes = 4096;
-  const titles = [{ number: 1, durationSeconds, chapters: 2, audioStreams: [], subtitles: [] }];
+  const titles = titleDurationsSeconds.map((durationSeconds, index) => ({
+    number: index + 1, durationSeconds, chapters: 2, audioStreams: [], subtitles: [],
+  }));
   const fingerprint = observedFingerprint ?? createDvdMetadataFingerprint({
     sizeBytes: mediaCapacityBytes, volumeLabel, titles,
   });
@@ -19,7 +28,7 @@ export function inspectSyntheticDvd(access: DataAccess, {
   });
   try {
     access.discInspections.record(settled.claim, {
-      type: "metadata", volumeLabel, titleCount: 1, chapterCount: 2,
+      type: "metadata", volumeLabel, titleCount: titles.length, chapterCount: titles.length * 2,
       audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: mediaCapacityBytes,
     });
     const disc = access.catalog.registerDetectedDisc({

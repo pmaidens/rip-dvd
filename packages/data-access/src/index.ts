@@ -1,3 +1,4 @@
+export type * from "./disc-identification-lookup.js";
 import {
   createDataAccessInternal,
   type CreateDataAccessOptions,

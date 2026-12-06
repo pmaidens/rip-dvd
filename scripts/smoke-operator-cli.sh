@@ -16,6 +16,7 @@ trap cleanup EXIT HUP INT TERM
 
 cd "$repository_root"
 export COMPOSE_PROJECT_NAME="$project_name"
+export TMDB_API_KEY="" TMDB_API_TOKEN=""
 # Fixture writes must never inherit an operator's bind mounts or local overlays.
 export COMPOSE_FILE="$repository_root/compose.yaml"
 export RIP_DVD_MEDIA_LIBRARY_HOST_PATH=rip-dvd-media
@@ -453,6 +454,37 @@ printf '%s\n' "$status_output" | assert_json_fields \
 
 [ -z "$(docker compose --project-name "$project_name" ps --quiet web)" ]
 
+automatic_record="$(docker compose --project-name "$project_name" --profile maintenance run --rm --no-deps --no-TTY --entrypoint node operator-cli --input-type=module <<'JAVASCRIPT'
+import { setTimeout } from 'node:timers/promises';
+import { loadConfig } from './apps/operator-cli/node_modules/@rip-dvd/config/dist/index.js';
+import { createDataAccess } from './apps/operator-cli/node_modules/@rip-dvd/data-access/dist/index.js';
+import { createDvdMetadataFingerprint } from './apps/operator-cli/node_modules/@rip-dvd/data-access/dist/dvd-metadata-fingerprint.js';
+const access = createDataAccess({ databasePath: loadConfig().databasePath });
+try {
+  const drive = access.catalog.upsertOpticalDrive({
+    devicePath: '/dev/synthetic-installed-automatic-identification', isEnabled: true, isPresent: true,
+  });
+  const volumeLabel = 'TERN_SIGNAL';
+  const titles = [{ number: 1, durationSeconds: 5700, chapters: 2, audioStreams: [], subtitles: [] }];
+  const sizeBytes = 4096;
+  const fingerprint = createDvdMetadataFingerprint({ sizeBytes, volumeLabel, titles });
+  const observation = { opticalDriveId: drive.id, mediaGeneration: 'synthetic-installed-automatic', mediaCapacityBytes: sizeBytes };
+  let { claim } = access.discInspections.beginOrResume(observation);
+  for (let count = 0; count < 2; count++) {
+    await setTimeout(2505);
+    ({ claim } = access.discInspections.recordSettlingObservation(claim, observation));
+  }
+  const disc = access.catalog.registerDetectedDisc({
+    opticalDriveId: drive.id, discKind: 'dvd', fingerprint, volumeLabel, sizeBytes,
+    scanData: { schemaVersion: 2, contentId: fingerprint, titles },
+  });
+  const inspection = access.discInspections.record(claim, { type: 'complete', detectedDiscId: disc.id, publishScanned: true });
+  process.stdout.write(inspection.discRecordId);
+} finally { access.close(); }
+JAVASCRIPT
+)"
+invoke disc-identification show "$automatic_record" | assert_json_fields 'lookup.state=pending' 'decisionRevision=0'
+
 # The independently managed dispatcher must include its runtime dependencies,
 # migrate the same SQLite volume, and stop gracefully with no web container.
 docker compose --project-name "$project_name" build notification-worker
@@ -467,6 +499,20 @@ while [ "$attempt" -lt 30 ]; do
   sleep 1
 done
 [ "$attempt" -lt 30 ]
+attempt=0
+while [ "$attempt" -lt 15 ]; do
+  automatic_result="$(invoke disc-identification show "$automatic_record")"
+  if printf '%s\n' "$automatic_result" | node -e '
+    const state = JSON.parse(require("node:fs").readFileSync(0, "utf8")).lookup.state;
+    process.exitCode = state === "selected" ? 0 : 1;
+  '; then
+    break
+  fi
+  attempt=$((attempt + 1))
+  sleep 1
+done
+printf '%s\n' "$automatic_result" | assert_json_fields 'lookup.state=selected' 'identity.title=The Tern Signal' \
+  'decisionRevision=0' 'provenance.kind=automatic' 'provenance.evidence.policyVersion=disc-identification-v1'
 docker compose --project-name "$project_name" stop --timeout 10 notification-worker
 dispatcher_id="$(docker compose --project-name "$project_name" ps --all --quiet notification-worker)"
 [ "$(docker inspect --format '{{.State.ExitCode}}' "$dispatcher_id")" -eq 0 ]
