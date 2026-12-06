@@ -107,7 +107,9 @@ for (const layout of [
       await expect(reason).toHaveValue("Synthetic mapping draft");
 
       await trigger.press("Space");
+      await expect(dialog.getByRole("heading", { name: "Choose Release" })).toBeFocused();
       await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
       await expect(trigger).toBeFocused();
       await trigger.press("Enter");
       await dialog.getByRole("button", { name: "Create Release" }).press("Enter");
