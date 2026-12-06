@@ -40,8 +40,18 @@ async function workflow(cli: ReturnType<typeof createOperatorWorkflowFixture>, s
 
 it("keeps the prior source eligible until the saved plan is explicitly accepted", async () => {
   const cli = createOperatorWorkflowFixture();
-  const { access, archive, profile, pair } = await seedReviewedMovieEncoding(cli);
+  const { access, archive, profile, pair, movie } = await seedReviewedMovieEncoding(cli);
   try {
+    const unmatchedSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 2 } });
+    const currentArchive = access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!;
+    access.catalog.completeCatalogReview(archive.id, currentArchive.updatedAt, "reviewed_with_selections");
+    const legacyProfile = access.encodingProfiles.create({ key: "synthetic-legacy-reservation", displayName: "Synthetic legacy DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const unmatchedOutput = join(cli.mediaLibraryPath, "synthetic-unmatched.mkv");
+    access.encodeJobs.enqueue({ discSelectionId: unmatchedSelection.id, encodingProfileId: legacyProfile.id, outputPath: unmatchedOutput });
+    const unmatchedFailure = access.encodeJobs.fail(access.encodeJobs.claimNext("synthetic-legacy-worker")!, "Synthetic legacy failure");
+
     const freshId = await saveFreshSource(cli, access, archive.id);
     const { plan, binding, show, decision, preview, savePlan } = await workflow(cli, archive.id, freshId);
     const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
@@ -57,7 +67,10 @@ it("keeps the prior source eligible until the saved plan is explicitly accepted"
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [pair] } });
     expect(await show()).toMatchObject({ rearchive: { planCurrent: true, decision: null } });
     expect(await decision("preview", acceptance)).toMatchObject({ exitCode: 0, result: {
-      work: { failedOutputReservationsToRelease: [failed.id] },
+      work: {
+        failedOutputReservationsToRelease: expect.arrayContaining([failed.id, unmatchedFailure.id]),
+        availableReplacements: [{ predecessorEncodeJobId: failed.id }],
+      },
     } });
     const commit = await preview(acceptance);
     expect(await decision("commit", { ...commit, acknowledge: false }, "synthetic-unconfirmed")).toMatchObject({ exitCode: 2 });
@@ -74,6 +87,8 @@ it("keeps the prior source eligible until the saved plan is explicitly accepted"
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [{ bindingId: binding.id }] } });
     expect(await cli.run(["encode-enqueue", "--key", "synthetic-use-released-path", "--encoding-profile-id", profile.id,
       "--output-path", failedOutput, ...encodePairArgs({ ...pair, bindingId: binding.id })])).toMatchObject({ exitCode: 0 });
+    expect(await cli.run(["encode-enqueue", "--key", "synthetic-use-unmatched-path", "--encoding-profile-id", legacyProfile.id,
+      "--output-path", unmatchedOutput, ...encodePairArgs({ ...pair, bindingId: binding.id })])).toMatchObject({ exitCode: 0 });
     expect(await cli.run(["encode-enqueue", "--key", "synthetic-block-retired-source", "--encoding-profile-id", profile.id,
       "--output-path", join(cli.mediaLibraryPath, "retired.mkv"), ...encodePairArgs(pair)]))
       .toMatchObject({ exitCode: 2, result: { error: { code: "REARCHIVE_SOURCE_SUPERSEDED" } } });
@@ -116,6 +131,10 @@ it("queues only explicitly reviewed replacements and preserves the original jobs
     const selected = { ...acceptance, replacementEncodes: [{
       predecessorEncodeJobId: historical.id, bindingId: binding.id, encodingProfileId: profile.id, outputPath: historical.outputPath,
     }] };
+    const unrelatedBinding = { ...selected, replacementEncodes: selected.replacementEncodes.map((job) => ({ ...job, bindingId: pair.bindingId })) };
+    expect(await decision("preview", unrelatedBinding)).toMatchObject({ exitCode: 0, result: { previewToken: null,
+      blockingReasons: [expect.objectContaining({ code: "REARCHIVE_REPLACEMENT_UNAVAILABLE" })],
+    } });
     const initial = await preview(selected);
     const affected = await enqueue("late", otherProfile("late").id);
     expect(await decision("commit", initial, "synthetic-stale-acceptance"))

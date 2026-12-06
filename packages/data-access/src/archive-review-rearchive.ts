@@ -56,6 +56,10 @@ export class ArchiveReviewRearchiveError extends Error {
   constructor(
     readonly code: "STALE_REARCHIVE_PLAN" | "REARCHIVE_UNAVAILABLE",
     message: string,
-    readonly details: { reasons: readonly ArchivePlaybackReason[]; current?: RearchiveReviewScope },
+    readonly details: {
+      reasons: readonly ArchivePlaybackReason[];
+      current?: RearchiveReviewScope;
+      affectedIds?: { originalDiscArchiveId: OriginalDiscArchiveId; sourceArchiveId: OriginalDiscArchiveId };
+    },
   ) { super(message); }
 }

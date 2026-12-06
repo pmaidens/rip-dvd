@@ -272,7 +272,12 @@ it("shares the exact Re-archive plan, acceptance guards and keyed receipts with 
     const stale = { ...acceptance, expected: { ...scope.expected, prior: { ...scope.expected.prior, sourceRevision: "a".repeat(64) } } };
     const rejected = await post("preview", stale);
     expect(rejected.status).toBe(409);
-    expect((await cli("preview", stale)).result).toEqual(await rejected.json());
+    const rejection = await rejected.json();
+    expect(rejection).toMatchObject({ error: {
+      code: "STALE_REARCHIVE_PLAN", current: scope, affectedIds: { originalDiscArchiveId: freshId, sourceArchiveId: archive.id },
+      reasons: [expect.objectContaining({ code: "STALE_REARCHIVE_PLAN" })],
+    } });
+    expect((await cli("preview", stale)).result).toEqual(rejection);
     const reviewed = await post("preview", acceptance);
     expect(reviewed.status).toBe(200);
     const acceptanceResult = await reviewed.json();

@@ -12607,15 +12607,16 @@ export function createDataAccessInternal(
       }
     },
   });
-  function rearchivePredecessors(reader: CatalogReader, prior: RearchiveReviewContext["prior"],
+  function readRearchiveLineageJobs(reader: CatalogReader, prior: RearchiveReviewContext["prior"],
     plan: ArchiveReviewRearchivePlan) {
-    const selections = new Map<DiscSelectionId, string[]>();
+    const activeSelections = reader.select({ id: discSelections.id }).from(discSelections)
+      .where(and(eq(discSelections.originalDiscArchiveId, prior.archiveId), eq(discSelections.isCatalogActive, true))).all();
+    const selections = new Map<DiscSelectionId, string[]>(activeSelections.map(({ id }) => [id, []]));
+    const freshBindings = new Map(plan.bindings.map((binding) => [binding.mappingId, binding.bindingId]));
     for (const binding of prior.playback.items) {
       const selectionId = prior.selectionIdsByBinding.get(binding.id);
-      const fresh = plan.bindings.find(({ mappingId }) => mappingId === binding.mapping.mappingId);
-      if (selectionId && fresh) {
-        selections.set(selectionId, [...(selections.get(selectionId) ?? []), fresh.bindingId]);
-      }
+      const fresh = freshBindings.get(binding.mapping.mappingId);
+      if (selectionId && fresh) selections.get(selectionId)?.push(fresh);
     }
     const rows = reader.all<{ sourceId: DiscSelectionId; jobId: EncodeJobId; hasReplacement: number }>(sql`
       with recursive lineage(source_id, selection_id) as (
@@ -12649,8 +12650,8 @@ export function createDataAccessInternal(
       .orderBy(asc(encodeJobs.createdAt), asc(encodeJobs.id)).all()
       .flatMap(({ id, status, updatedAt }) => status === "queued" || status === "running"
         ? [{ id, status, revision: updatedAt.toISOString() }] : []);
-    const lineageJobs = rearchivePredecessors(reader, prior, plan);
-    const predecessors = lineageJobs.filter(({ hasReplacement }) => !hasReplacement);
+    const lineageJobs = readRearchiveLineageJobs(reader, prior, plan);
+    const predecessors = lineageJobs.filter(({ hasReplacement, bindingIds }) => !hasReplacement && bindingIds.length > 0);
     const failedOutputReservationsToRelease = lineageJobs.filter(({ job }) => job.status === "failed" &&
       isEncodeJobSafelyTerminal(job) && job.reservesOutputPath && !job.replaceExistingOutput).map(({ job }) => job.id);
     const byId = new Map(predecessors.map((item) => [item.job.id, item]));

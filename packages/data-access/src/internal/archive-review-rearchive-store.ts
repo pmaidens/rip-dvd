@@ -73,6 +73,15 @@ export function createArchiveReviewRearchiveAccess(database: Database, dependenc
     } };
   }
 
+  function stalePlan(context: RearchiveReviewContext, reasons: readonly ArchivePlaybackReason[] = []) {
+    const message = "The Re-archive evidence or plan changed. Preview the current decision before confirming it.";
+    return new ArchiveReviewRearchiveError("STALE_REARCHIVE_PLAN", message, {
+      current: scope(context),
+      affectedIds: { originalDiscArchiveId: context.fresh.id, sourceArchiveId: context.source.id },
+      reasons: reasons.length > 0 ? reasons : [blocking("STALE_REARCHIVE_PLAN", message)],
+    });
+  }
+
   function buildPlan(context: RearchiveReviewContext, bindings: readonly { mappingId: string; playback: unknown }[]) {
     const { prior, target, fresh } = context;
     const items = target.playback.items;
@@ -114,7 +123,7 @@ export function createArchiveReviewRearchiveAccess(database: Database, dependenc
     }
     const current = scope(context);
     if (canonicalJson(request.expected) !== canonicalJson(current.expected)) {
-      throw new ArchiveReviewRearchiveError("STALE_REARCHIVE_PLAN", "The prior or fresh Archive Review evidence changed. Review both sources again.", { current, reasons: [] });
+      throw stalePlan(context);
     }
 
     const saved = findPlan(reader, id);
@@ -166,8 +175,7 @@ export function createArchiveReviewRearchiveAccess(database: Database, dependenc
           const { context, result } = evaluate(transaction, id, request);
           const { plan, work, blockingReasons } = result;
           if (!plan || result.previewToken !== previewToken) {
-            throw new ArchiveReviewRearchiveError("STALE_REARCHIVE_PLAN", "Preview the current Re-archive decision before confirming it.",
-              { current: scope(context), reasons: blockingReasons });
+            throw stalePlan(context, blockingReasons);
           }
           if (request.action === "save_rearchive_plan") {
             transaction.insert(archiveReviewRearchivePlans).values({ freshArchiveId: id, sourceArchiveId: context.source.id, plan })
