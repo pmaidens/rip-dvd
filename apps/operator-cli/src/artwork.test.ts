@@ -171,6 +171,7 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
     "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEUlEQVR4nGNgAIL/J1L+g2gAFNADKzRPyPgAAAAASUVORK5CYII=", "base64",
   );
   let showStatus = 429;
+  let showPosterRateLimited = false;
   let seasonThreeDiscoveries = 0;
   const opaqueLogos = ["opaque-one", "opaque-two", "opaque-three"];
   const fetcher = vi.fn(async (input: URL | string) => {
@@ -198,6 +199,7 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"],
       logo_sizes: ["w185", "w500", "original"],
     } });
+    if (showPosterRateLimited && url.pathname === "/t/p/w780/show.png") return new Response(null, { status: 429 });
     if (["/t/p/w780/show.png", "/t/p/w780/season.png", "/t/p/w780/season-three.png", "/t/p/w500/logo.png",
       ...opaqueLogos.map((name) => `/t/p/w500/${name}.png`)].includes(url.pathname)) {
       return new Response(new Uint8Array(url.pathname.endsWith("/logo.png") ? transparentLogo : poster),
@@ -254,8 +256,9 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
     expect(fetcher).toHaveBeenCalledTimes(calls);
 
     const seasonThreeId = await identifySeason(3);
+    showPosterRateLimited = true;
     expect(await fixture.run(["artwork", "options", seasonThreeId])).toMatchObject({ exitCode: 0, result: {
-      discovery: { state: "checked" },
+      discovery: { state: "rate_limited" },
       poster: { state: "available", provenance: { subject: { seasonNumber: 3 } } },
     } });
     expect(seasonThreeDiscoveries).toBe(1);

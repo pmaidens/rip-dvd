@@ -38,6 +38,7 @@ async function resolveAtWidth(
   slot: ArtworkDefaultSlot,
   width: number,
   discover: ReturnType<typeof createTmdbDefaultArtworkLookup>["download"] | undefined,
+  refreshFailure: ArtworkRefreshFailure | undefined,
 ): Promise<ArtworkAvailability> {
   let cached: ArtworkAvailability | null = null;
   try {
@@ -47,10 +48,11 @@ async function resolveAtWidth(
     if (prior && cached && checkedAt - prior.checkedAt < artworkDiscoveryInterval) {
       return cached;
     }
+    if (refreshFailure && cached?.state === "available") return cached;
     if (!discover) return cached ?? { state: "unconfigured" };
 
     const discovery = await discover(slot, width, cache.isWithdrawn,
-      cached?.state === "available" ? prior?.version?.providerAssetId : undefined);
+      cached?.state === "available" ? prior?.version?.providerAssetId : undefined, refreshFailure);
     if (discovery.state === "downloaded" || discovery.state === "published") {
       const asset = discovery.state === "published" ? discovery.version.providerAssetId : discovery.input.providerAssetId;
       if (cache.isWithdrawn(asset)) return { state: "withdrawn" as const };
@@ -74,8 +76,9 @@ async function resolveAtWidth(
 async function resolveDefault(
   cache: ArtworkCacheAccess, slot: ArtworkDefaultSlot, width: number,
   discover: ReturnType<typeof createTmdbDefaultArtworkLookup>["download"] | undefined,
+  refreshFailure: ArtworkRefreshFailure | undefined,
 ): Promise<ArtworkAvailability> {
-  const preferred = await resolveAtWidth(cache, slot, width, discover);
+  const preferred = await resolveAtWidth(cache, slot, width, discover, refreshFailure);
   if (preferred.state === "available") return preferred;
   try {
     for (const version of cache.findDefaultFallbacks(slot, width)) {
@@ -168,7 +171,6 @@ async function resolvePinnedPoster(
 
 async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext, refreshFailure?: ArtworkRefreshFailure) {
   const { preference, subject, seasonNumber, posterWidth, language, blocked } = context;
-  const discover = refreshFailure ? undefined : context.provider?.download;
   const choice = preference.choice.kind === "default" ? { ...preference.choice, language } : preference.choice;
   const response = (poster: ArtworkAvailability, logo: ArtworkAvailability, restoration: ArtworkRestoration | null = null) => ({
     ...preference, choice, poster, logo, restoration, fallbackReason: poster.state === "available" ? null : poster.state,
@@ -183,10 +185,8 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
     return response(unavailable, unavailable);
   }
 
-  async function resolveSlot(slot: ArtworkDefaultSlot, width: number): Promise<ArtworkAvailability> {
-    const available = await resolveDefault(cache, slot, width, discover);
-    return available.state === "unconfigured" && refreshFailure ? { state: refreshFailure } : available;
-  }
+  const resolveSlot = (slot: ArtworkDefaultSlot, width: number) =>
+    resolveDefault(cache, slot, width, context.provider?.download, refreshFailure);
   const logoSlot = { ...subject, kind: "logo" as const };
   const resolveLogo = () => resolveSlot(logoSlot, Math.ceil(posterWidth * 0.68));
   if (choice.kind === "poster") {

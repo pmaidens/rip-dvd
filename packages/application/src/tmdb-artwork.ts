@@ -204,19 +204,19 @@ export function createTmdbDefaultArtworkLookup(
   const publishedPosters = new Map<string, ArtworkVersion>();
   const posterKey = (seasonNumber: number | null | undefined, rendition: string, asset: string) =>
     JSON.stringify([seasonNumber ?? null, rendition, asset]);
-  const work = () => details(resource);
   const sizing = async (kind: ArtworkVersionInput["kind"], width: number) =>
     configuredRendition(await (configuration ??= request("configuration")), kind, width);
 
   type Slot = Pick<ArtworkVersionInput, "kind" | "seasonNumber">;
 
-  async function discover({ kind, seasonNumber }: Slot, includeOtherLanguages: boolean) {
-    const selected = seasonNumber == null ? await work() : await details(`${resource}/season/${seasonNumber}`);
+  async function discover({ kind, seasonNumber }: Slot, includeOtherLanguages: boolean, cachedOnly = false) {
+    const read = cachedOnly ? (path: string) => detailsByPath.get(path) : details;
+    const selected = await read(seasonNumber == null ? resource : `${resource}/season/${seasonNumber}`);
     if (!selected) return [];
     const images = object(selected.images)?.[kind === "poster" ? "posters" : "logos"];
     if (!Array.isArray(images)) throw new Error("Invalid TMDB artwork candidates.");
     if (images.length === 0) return [];
-    const original = seasonNumber == null ? selected.original_language : (await work())?.original_language;
+    const original = seasonNumber == null ? selected.original_language : (await read(resource))?.original_language;
     return rankedImages(images, [preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"], includeOtherLanguages);
   }
 
@@ -225,19 +225,21 @@ export function createTmdbDefaultArtworkLookup(
     requiredWidth: number,
     isWithdrawn: (asset: string) => boolean,
     cachedAsset: string | undefined,
+    refreshFailure?: ArtworkRefreshFailure,
   ): Promise<((DownloadedArtwork | PublishedArtwork) & { range: ArtworkWidthRange }) |
     (ArtworkDownloadFailure & { range?: ArtworkWidthRange })> {
     const { kind, seasonNumber } = slot;
+    if (refreshFailure && (kind === "logo" || !configuration)) return { state: refreshFailure };
     let candidates: RankedImage[];
     let sized: ReturnType<typeof configuredRendition>;
     try {
-      const ranked = await discover({ kind, seasonNumber }, false);
+      const ranked = await discover(slot, false, Boolean(refreshFailure));
       // A provider omission alone does not withdraw a previously permitted image.
       if (cachedAsset && !isWithdrawn(cachedAsset) && !ranked.some(({ asset }) => asset === cachedAsset)) {
         return { state: "no_asset" };
       }
       candidates = ranked.filter(({ asset }) => !isWithdrawn(asset));
-      if (candidates.length === 0) return { state: ranked.length ? "withdrawn" : "no_asset" };
+      if (candidates.length === 0) return { state: refreshFailure ?? (ranked.length ? "withdrawn" : "no_asset") };
       if (kind === "logo") candidates = candidates.filter(({ asset }) => /\.(png|webp)$/u.test(asset));
       if (candidates.length === 0) return { state: "unsuitable" };
       sized = await sizing(kind, requiredWidth);
@@ -253,12 +255,13 @@ export function createTmdbDefaultArtworkLookup(
       if (isWithdrawn(asset)) continue;
       const published = kind === "poster" ? publishedPosters.get(posterKey(seasonNumber, rendition, asset)) : undefined;
       if (published) return { state: "published", version: published, range };
+      if (refreshFailure) continue;
       const candidate = await downloadTmdbImage({ ...subject, ...slot }, asset, language, rendition, deadline);
       if (candidate.state === "downloaded") return { ...candidate, range };
       if (candidate.state === "rate_limited") return candidate;
       if (candidate.state === "fetch_failed") fetchFailures += 1;
     }
-    return fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
+    return refreshFailure ? { state: refreshFailure } : fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
   }
 
   async function visitPosters(
