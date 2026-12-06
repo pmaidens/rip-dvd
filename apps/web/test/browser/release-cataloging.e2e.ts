@@ -179,9 +179,15 @@ for (const layout of [
       const retry = dialog.getByRole("button", { name: "Retry original save" });
       await expect(retry).toBeFocused();
       await capture(page, `release-replay-${layout.name}`);
+      // The confirmed save must close even when history cleanup does not emit popstate.
+      await page.evaluate(() => {
+        const back = history.back;
+        history.back = () => { history.back = back; };
+      });
       const replay = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/releases");
       await retry.press("Enter");
       expect((await replay).postData()).toBe(original);
+      await expect(dialog).toHaveCount(0);
       await expect(trigger).toBeFocused();
       await expect(reason).toHaveValue("Synthetic mapping draft");
       expect(access.releases.search({ query: label, exact: true, limit: 10 }).items).toHaveLength(3);

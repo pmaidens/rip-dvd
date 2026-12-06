@@ -87,7 +87,6 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
   const returnFocusTo = useRef<HTMLElement | null>(null);
   const inFlight = useRef(false);
   const finishing = useRef(false);
-  const receipt = useRef<ReleaseSave | null>(null);
 
   const [view, setView] = useState<View>({ kind: "picker" });
   const [dismissal, setDismissal] = useState<Dismissal | null>(null);
@@ -136,24 +135,25 @@ function ReleaseDialog({ discRecordId, discName, historyId, onDismiss }: {
 
   useLayoutEffect(() => {
     function back(event: PopStateEvent) {
-      if (event.state?.[historyKey] === historyId) return;
-      if (!finishing.current && (dirty || inFlight.current)) {
+      if (finishing.current || event.state?.[historyKey] === historyId) return;
+      if (dirty || inFlight.current) {
         window.history.pushState({ ...window.history.state, [historyKey]: historyId }, "");
         if (!inFlight.current) confirmDismissal("close");
         return;
       }
-      dialog.current?.close();
-      onDismiss(receipt.current);
+      finish(null, false);
     }
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
   });
 
-  function finish(saved: ReleaseSave | null = null) {
+  function finish(saved: ReleaseSave | null = null, removeHistoryEntry = true) {
     if (finishing.current) return;
     finishing.current = true;
-    receipt.current = saved;
-    window.history.back();
+    const hasHistoryEntry = window.history.state?.[historyKey] === historyId;
+    dialog.current?.close();
+    onDismiss(saved);
+    if (removeHistoryEntry && hasHistoryEntry) window.history.back();
   }
 
   function changeView(target: Dismissal) {
