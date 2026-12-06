@@ -271,6 +271,7 @@ export interface DiscCatalogReadAccess {
   read(id: DiscRecordId): DiscCatalogState;
   readRevision(id: DiscRecordId, revisionId: string): DiscCatalogRevision | null;
   listCatalogHeads(): { id: DiscRecordId; updatedAt: Date }[];
+  listCatalogAttention(): { id: DiscRecordId; title: string | null }[];
   listCompletedRevisions(id: DiscRecordId, filters: {
     revisionId?: string; legacySelectionId?: DiscSelectionId;
   }): { id: string; createdAt: Date }[];

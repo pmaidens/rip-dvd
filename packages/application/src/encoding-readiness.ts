@@ -130,7 +130,7 @@ export function describeEncodingReadiness(
     reasons.push(reason(code, "Archive Recovery must stop or complete before encoding.", { recovery: current.recovery }));
   }
   if (archive.catalogReviewOutcome === "archive_only") reasons.push(reason(
-    "CATALOG_REVIEW_ARCHIVE_ONLY", "Catalog Review is archive-only.",
+    "CATALOG_REVIEW_ARCHIVE_ONLY", "The saved source is Archive only. Reopen Archive Review before Encoding.",
   ));
   const assessment = assessmentState === "current" ? damage?.assessment ?? null : null;
   const archiveUnknown = assessment !== null && assessmentHasUnknownSourceImpact(assessment);

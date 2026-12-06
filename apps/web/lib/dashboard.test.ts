@@ -1838,9 +1838,9 @@ describe("readDashboardSnapshot", () => {
     expect(dashboard.encodeJobs).toEqual({ status: "error" });
   });
 
-  it("reuses one evidence-header batch for repeated Encode Jobs", () => {
+  it("lists repeated Encode Jobs without loading retired Catalog Review evidence", () => {
     const access = dataAccessFixture.create();
-    const { archive, job, selection } = seedEncodeJob(access);
+    const { job, selection } = seedEncodeJob(access);
     for (let index = 1; index < 100; index += 1) {
       access.encodeJobs.enqueue({
         discSelectionId: selection.id,
@@ -1871,8 +1871,7 @@ describe("readDashboardSnapshot", () => {
         expect.objectContaining({ id: job.id }),
       ]),
     }));
-    expect(findDvdArchiveEvidenceHeaders).toHaveBeenCalledTimes(1);
-    expect(findDvdArchiveEvidenceHeaders).toHaveBeenCalledWith([archive.id]);
+    expect(findDvdArchiveEvidenceHeaders).not.toHaveBeenCalled();
     expect(findDvdArchiveEvidenceHeader).not.toHaveBeenCalled();
   });
 

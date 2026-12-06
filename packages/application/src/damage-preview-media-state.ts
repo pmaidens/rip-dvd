@@ -82,7 +82,7 @@ export function presentDamagePreviewMedia(record: DamagePreviewRecord, retention
     : record.artifacts.length === 0 && record.commands.length === 0 ? [{ code: "DAMAGE_PREVIEW_MEDIA_NOT_GENERATED", message: "This request has no generated media." }] : [];
   const cleanupReasons = [...deletionReasons,
     ...(media.state === "removal_failed" ? [{ code: "DAMAGE_PREVIEW_MEDIA_REMOVAL_FAILED", message: "Automatic cleanup stopped after a removal failure. Review the media and explicitly retry deletion." }] : []),
-    ...(retention === null ? [{ code: "DAMAGE_PREVIEW_RETENTION_NOT_INSPECTED", message: "Inspect current retention before cleanup." }] : retention.protectedForReview ? [{ code: "DAMAGE_PREVIEW_REVIEW_RETENTION", message: "Current media is retained for Catalog Review or finished-output inspection." }] : []),
+    ...(retention === null ? [{ code: "DAMAGE_PREVIEW_RETENTION_NOT_INSPECTED", message: "Inspect current retention before cleanup." }] : retention.protectedForReview ? [{ code: "DAMAGE_PREVIEW_REVIEW_RETENTION", message: "Current media is retained for Archive Review or finished-output inspection." }] : []),
     ...(retention?.eligibleAt !== null && retention?.eligibleAt !== undefined && Date.parse(retention.eligibleAt) > Date.now() ? [{ code: "DAMAGE_PREVIEW_NOT_IDLE", message: "Media has not been idle for 30 days." }] : []),
   ];
   return { ...media, files, retention, deletion: { available: deletionReasons.length === 0, reasons: deletionReasons }, cleanup: { available: cleanupReasons.length === 0, reasons: cleanupReasons } };

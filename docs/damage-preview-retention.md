@@ -5,9 +5,9 @@ coverage and original provenance after media removal. A missing, deleted or
 expired sample is never evidence of a clean source. The original generation
 status remains separate from media availability.
 
-Current complete samples remain protected during active Catalog Review and
-while inspection of a related finished output remains unproved. Choosing
-archive-only releases this protection. An output's current Disc Selection or
+Current complete samples remain protected while Archive Review is open and while inspection of a related finished
+output remains unproved. Choosing **Keep archive only** in Archive Review
+releases this protection. An output's current Disc Selection or
 Encode Job alone never proves that it represents the sample. Missing receipts,
 source evidence, validation evidence or correspondence keep current media
 protected with an explicit reason.
@@ -61,8 +61,8 @@ The current proved equivalence has two bounded differences:
   replace a selected preview stream. The recorded format, preset, navigation mode and
   concrete title/angle/chapter arguments must match the intended settings.
 
-A matching proof satisfies only the finished-output condition. Active Catalog
-Review still protects a current sample. The acknowledgement makes no watchability,
+A matching proof satisfies only the finished-output condition. An open
+Archive Review still protects a current sample. The acknowledgement makes no watchability,
 damage-interval inspection or Keep claim. Replacement bytes, changed validation,
 unsafe/missing media, or mismatched source/settings cannot inherit authority.
 

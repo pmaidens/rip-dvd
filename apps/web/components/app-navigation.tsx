@@ -30,6 +30,7 @@ export function AppNavigation() {
             <Link
               key={destination.href}
               href={destination.href}
+              prefetch={destination.href === "/discs/archives" ? false : undefined}
               aria-current={isCurrent ? "page" : undefined}
             >
               {destination.label}

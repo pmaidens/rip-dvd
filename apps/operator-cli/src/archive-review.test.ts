@@ -77,6 +77,7 @@ it("keeps Archive Review available when its stored boundary evidence is incomple
   const [archive] = seedCatalogReviewQueue(cli, 1);
   const id = archive!.id;
   withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+    db.exec("PRAGMA ignore_check_constraints = ON");
     db.prepare("UPDATE original_disc_archives SET boundary_reported_size_bytes = 4096 WHERE id = ?").run(id);
   });
   expect(await cli.run(["archive-review", "show", id])).toMatchObject({ exitCode: 0, result: {

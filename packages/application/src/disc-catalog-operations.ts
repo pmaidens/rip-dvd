@@ -67,19 +67,13 @@ export function listDiscCatalogs(access: ConsistentReadAccess, parameters: URLSe
 }
 
 export function readCatalogingAttention(access: ConsistentReadAccess, limit: number) {
-  const heads = access.discCatalog.listCatalogHeads();
-  const items: { id: DiscRecordId; label: string }[] = [];
-  let count = 0;
-  for (const { id } of heads) {
-    const catalog = access.discCatalog.read(id);
-    const { state } = describeCataloging(catalog);
-    if (state !== "draft" && state !== "needs_mapping_review") continue;
-    count += 1;
-    if (items.length < limit) {
-      items.push({ id, label: catalog.identification.identity?.title || observedDiscCatalogLabel(access, id) || "Unlabelled disc" });
-    }
-  }
-  return { count, items };
+  const attention = access.discCatalog.listCatalogAttention();
+  return {
+    count: attention.length,
+    items: attention.slice(0, limit).map(({ id, title }) => ({
+      id, label: title || observedDiscCatalogLabel(access, id) || "Unlabelled disc",
+    })),
+  };
 }
 
 type LinkedLegacySelection = Extract<ReturnType<ConsistentReadAccess["discCatalog"]["readMigrationHistory"]>[number], { status: "linked" }>;

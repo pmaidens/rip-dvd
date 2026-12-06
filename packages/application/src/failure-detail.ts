@@ -65,7 +65,7 @@ const FAILURE_REASON_RULES: readonly FailureReasonRule[] = [
   },
   {
     pattern: /catalog review/i,
-    reason: "The job requires completed catalog review before it can continue.",
+    reason: "Check the completed Disc Catalog and saved-source decision before retrying.",
   },
   {
     pattern: /disc selection is unavailable/i,

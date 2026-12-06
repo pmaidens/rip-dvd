@@ -21,7 +21,7 @@ export default async function CatalogPage({ searchParams }: { searchParams: Prom
 
   return <CatalogDirectory title="Disc Catalogs" href="/catalog" params={params} page={page}>
     <p>To start Cataloging an inserted disc, open <Link href="/discs/candidate">Disc intake</Link>.</p>
-    <p>To review a saved source or find legacy history, open <Link href="/discs/archives">Archive Reviews</Link>.</p>
+    <p>To review a saved source or find legacy history, open <Link href="/discs/archives" prefetch={false}>Archive Reviews</Link>.</p>
     {page === null ? <p role="status">This page is unavailable. <Link href="/catalog">Start from the first page</Link>.</p>
       : page.items.length === 0 ? <p>No Disc Catalogs yet.</p>
       : <ul className={styles.items}>{page.items.map((catalog) => <li key={catalog.discRecordId} className={styles.attempt}>

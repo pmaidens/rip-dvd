@@ -41,9 +41,11 @@ test("finds the separate workflows and rejects old requests after refreshing a b
     await page.screenshot({ path: info.outputPath("disc-catalogs.png"), animations: "disabled" });
 
     await nav.getByRole("link", { name: "Archive Reviews", exact: true }).click();
+    await page.waitForURL("/discs/archives");
     await expect(page.getByRole("heading", { name: "Archive Reviews" })).toBeVisible();
     await page.getByRole("textbox", { name: "Find archives" }).fill(suffix);
     await page.getByRole("button", { name: "Search", exact: true }).click();
+    await page.waitForURL((url) => url.searchParams.get("query") === suffix);
     const reviewLink = page.locator(`a[href="/discs/archives/${archive.id}/review"]`);
     await expect(reviewLink).toBeVisible();
     await page.screenshot({ path: info.outputPath("archive-reviews.png"), animations: "disabled" });
