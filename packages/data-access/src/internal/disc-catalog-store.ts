@@ -310,7 +310,9 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
     const migrationIssues = reader.select({ outcome: legacyCatalogSelectionLinks.outcome })
       .from(legacyCatalogSelectionLinks)
       .innerJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, legacyCatalogSelectionLinks.archiveId))
-      .where(eq(legacyCatalogAssociation.discRecordId, id)).orderBy(asc(legacyCatalogSelectionLinks.selectionId))
+      .innerJoin(discSelections, eq(discSelections.id, legacyCatalogSelectionLinks.selectionId))
+      .where(and(eq(legacyCatalogAssociation.discRecordId, id), eq(discSelections.isCatalogActive, true)))
+      .orderBy(asc(legacyCatalogSelectionLinks.selectionId))
       .all().flatMap(({ outcome }) => outcome.status === "unresolved" ? [outcome] : []);
     const archiveIds = readDiscCatalogArchiveLinks(reader, [id]).map((archive) => archive.id);
     const state = {

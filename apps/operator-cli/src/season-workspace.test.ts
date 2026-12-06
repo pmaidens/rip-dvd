@@ -178,11 +178,29 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
       outputPath: join(fixture.mediaLibraryPath, "synthetic-legacy-episode.mkv"),
     });
     access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-legacy-worker")!);
+    const initialMigration = new DatabaseSync(fixture.databasePath);
+    try {
+      initialMigration.prepare("INSERT INTO legacy_catalog_associations (archive_id, disc_record_id) VALUES (?, ?)")
+        .run(archiveId, firstId);
+      initialMigration.prepare("INSERT INTO legacy_catalog_selection_links (selection_id, archive_id, outcome) VALUES (?, ?, ?)")
+        .run(priorSelection.id, archiveId, JSON.stringify({
+          selectionId: priorSelection.id, mediaItemId: arrival, archiveId, status: "unresolved", reason: "unproved_playback",
+        }));
+    } finally {
+      initialMigration.close();
+    }
+    expect(await run(firstId, "--collection", "dispositions")).toMatchObject({ exitCode: 0, result: {
+      unresolvedLegacySelectionCount: 1,
+      page: { items: [{ kind: "title" }, { kind: "legacy_issue", selectionId: priorSelection.id }] },
+    } });
     const correctedLegacy = access.catalog.correctDiscSelection(priorSelection.id, {
       originalDiscArchiveId: archiveId, mediaItemId: gap,
       sourceIdentity: { kind: "dvd_chapters", titleNumber: 1, chapterStart: 1, chapterEnd: 1 },
       catalogRevision: archiveRevision(),
     }).discSelection;
+    expect(await run(firstId, "--collection", "dispositions")).toMatchObject({ exitCode: 0, result: {
+      unresolvedLegacySelectionCount: 0, page: { items: [{ kind: "title" }] },
+    } });
     const reopened = access.discCatalog.reopen({
       discRecordId: firstId, mutationKey: "synthetic-reopen",
       expected: saved.expected, completedRevisionId: saved.completed!.id,
@@ -205,8 +223,6 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
 
     const legacyReadback = new DatabaseSync(fixture.databasePath);
     try {
-      legacyReadback.prepare("INSERT INTO legacy_catalog_associations (archive_id, disc_record_id) VALUES (?, ?)")
-        .run(archiveId, firstId);
       legacyReadback.prepare("INSERT INTO legacy_catalog_selection_links (selection_id, archive_id, outcome) VALUES (?, ?, ?)")
         .run(correctedLegacy.id, archiveId, JSON.stringify({
           selectionId: correctedLegacy.id, mediaItemId: gap, archiveId, status: "unresolved", reason: "unsupported_tv_chapters",
