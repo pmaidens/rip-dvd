@@ -310,6 +310,22 @@ class ComposeDeploymentTests(unittest.TestCase):
 
         self.assertEqual(services["archive-worker"]["group_add"], ["24"])
 
+    def test_artwork_consumers_share_application_data_apart_from_originals(self) -> None:
+        services = compose_config("maintenance")["services"]
+
+        for name in ("web", "operator-cli"):
+            with self.subTest(service=name):
+                service = services[name]
+                self.assertEqual(
+                    service["environment"]["RIP_DVD_DATABASE_PATH"], "/data/rip-dvd.sqlite"
+                )
+                mounts = {volume["target"]: volume for volume in service["volumes"]}
+                self.assertEqual(mounts["/data"]["source"], "rip-dvd-data")
+                self.assertFalse(mounts["/data"].get("read_only", False))
+                originals = service["environment"]["RIP_DVD_ORIGINALS_LIBRARY_PATH"]
+                self.assertEqual(originals, "/media/originals")
+                self.assertNotEqual(mounts[originals]["source"], mounts["/data"]["source"])
+
     def test_reviewed_hardware_override_replaces_stale_base_device_mappings(
         self,
     ) -> None:

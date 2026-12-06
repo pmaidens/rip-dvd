@@ -4,11 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
-import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
+import type { DataAccess } from "@rip-dvd/data-access";
 
 import { cacheSyntheticOutcomePoster, identifySyntheticOutcomeDisc } from "../../../operator-cli/src/last-outcome-artwork.test-support";
+
+import { inspectDvd } from "./disc-inspection-fixture";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 const reviewDirectory = process.env.RIP_DVD_DISC_IDENTIFICATION_REVIEW_DIR;
@@ -17,29 +18,6 @@ test.use({
   video: reviewDirectory ? "on" : "retain-on-failure",
   ...(process.env.RIP_DVD_DISC_IDENTIFICATION_INSTALLED_CHROME === "true" ? { channel: "chrome" } : {}),
 });
-
-async function inspectDvd(access: DataAccess, opticalDriveId: OpticalDriveId, volumeLabel: string, durationSeconds: number) {
-  const observation = { opticalDriveId, mediaGeneration: `synthetic-${durationSeconds}`, mediaCapacityBytes: 4096 };
-  let { claim } = access.discInspections.beginOrResume(observation);
-  if (!claim) throw new Error("Missing Disc Inspection claim");
-  for (let count = 0; count < 2; count += 1) {
-    await setTimeout(2505);
-    claim = access.discInspections.recordSettlingObservation(claim, observation).claim;
-  }
-  const titles = [{ number: 1, durationSeconds, chapters: 2, audioStreams: [], subtitles: [] }];
-  const { createDvdMetadataFingerprint } = await import("@rip-dvd/data-access/dvd-metadata-fingerprint");
-  const fingerprint = createDvdMetadataFingerprint({ sizeBytes: observation.mediaCapacityBytes, volumeLabel, titles });
-  const disc = access.catalog.registerDetectedDisc({
-    opticalDriveId, discKind: "dvd", fingerprint, volumeLabel,
-    scanData: { schemaVersion: 2, contentId: fingerprint, titles },
-  });
-  access.discInspections.record(claim, {
-    type: "metadata", volumeLabel, titleCount: 1, chapterCount: 2, audioStreamCount: 0, subtitleStreamCount: 0,
-    totalBytes: observation.mediaCapacityBytes,
-  });
-  const inspection = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id, publishScanned: true });
-  return { disc, inspection };
-}
 
 async function capture(page: Page, name: string) {
   if (!reviewDirectory) return;
