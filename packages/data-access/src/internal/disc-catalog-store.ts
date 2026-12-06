@@ -146,6 +146,13 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
     throw new DiscCatalogError("STALE_CATALOG_REVISION", "Review a proposal for the current Disc Catalog and Season.",
       { proposalRef });
   }
+  const snapshotRef = proposal.placementEvidence?.snapshotRef;
+  if (snapshotRef) {
+    const snapshot = reader.select().from(tmdbRosterSnapshots).where(eq(tmdbRosterSnapshots.id, snapshotRef)).get()?.value;
+    if (!snapshot || Date.parse(snapshot.expiresAt) <= Date.now()) {
+      throw new DiscCatalogError("STALE_CATALOG_REVISION", "Refresh the expired Episode placement evidence.", { proposalRef });
+    }
+  }
   const edits = proposal.edits.filter((prior) => !input.edits.some((edit) => {
     if (edit.action === "remove_disposition") return false;
     if (edit.action !== "map" || prior.action !== "map") {

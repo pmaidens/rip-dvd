@@ -23,7 +23,7 @@ import {
 type Mapping = Extract<TitleDisposition, { action: "map" }>;
 type Episode = SeasonRoster["episodes"][number];
 
-function readSubject(access: ConsistentReadAccess, { resolvedSubjectId, identification }: DiscCatalogState) {
+export function readSubject(access: ConsistentReadAccess, { resolvedSubjectId, identification }: DiscCatalogState) {
   const identified = identification.identity;
   if (!identified) return { resolved: null, proposed: null, conflict: null };
   const local = resolvedSubjectId ? access.catalog.listMediaItems({ ids: [resolvedSubjectId] })[0] : undefined;
@@ -59,7 +59,7 @@ function readProposedContext(
   return { ...context, roster };
 }
 
-function selectSeason(
+export function selectSeason(
   reads: ConsistentReadAccess["seasonWorkspace"],
   identity: DiscCatalogState["identification"]["identity"],
   showId: MediaItemId | null,

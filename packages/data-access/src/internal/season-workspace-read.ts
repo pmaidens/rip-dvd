@@ -203,6 +203,7 @@ export function createSeasonWorkspaceReads(
         episodeId: episodeRosterMetadata.episodeId,
         entry,
         tvShowTmdbId: sql<number>`json_extract(${value}, '$.tvShowTmdbId')`,
+        tmdbSeasonId: sql<number | null>`json_extract(${value}, '$.tmdbSeasonId')`,
         seasonNumber: sql<number>`json_extract(${value}, '$.seasonNumber')`,
         locale: sql<string>`json_extract(${value}, '$.locale')`,
         fetchedAt: sql<string>`json_extract(${value}, '$.fetchedAt')`,

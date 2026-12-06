@@ -5,6 +5,7 @@ import type {
   CatalogMetadataSeason,
   CatalogMetadataTvDetails,
 } from "./catalog-automation.js";
+import type { DvdEpisodeGroup, TvSeasonProvider } from "./tv-season-provider.js";
 
 type CatalogMetadataFetch = (
   input: string | URL,
@@ -187,7 +188,9 @@ export function tmdbCredentialFromEnvironment(
 
 export function configuredTmdbCatalogLookup() {
   const credential = tmdbCredentialFromEnvironment();
-  return credential ? createTmdbCatalogLookup(credential) : null;
+  const requestedLocale = process.env.TMDB_CATALOG_LOCALE?.trim();
+  const locale = requestedLocale && /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(requestedLocale) ? requestedLocale : "en-US";
+  return credential ? createTmdbCatalogLookup(credential, fetch, locale) : null;
 }
 
 export class TmdbRequestError extends Error {
@@ -227,8 +230,46 @@ export function createTmdbRequest(
 export function createTmdbCatalogLookup(
   credential: TmdbCredential,
   fetcher: CatalogMetadataFetch = fetch,
-): CatalogMetadataLookup & DiscIdentificationProvider {
+  catalogLocale = "en-US",
+): CatalogMetadataLookup & DiscIdentificationProvider & TvSeasonProvider {
   const request = createTmdbRequest(credential, fetcher);
+
+  async function dvdGroups(showId: number): Promise<DvdEpisodeGroup[] | null> {
+    try {
+      const parameters = { language: catalogLocale };
+      const list = record(await request(`tv/${showId}/episode_groups`, parameters))?.results;
+      if (!Array.isArray(list)) return null;
+      const dvd = list.map(record).filter((group) => group?.type === 3);
+      if (dvd.length > 8) return null;
+      return await Promise.all(dvd.map(async (group) => {
+        const id = textValue(group?.id);
+        if (!id || !/^[a-z0-9_-]{1,100}$/i.test(id)) throw new Error("Invalid TMDB group ID");
+        const details = record(await request(`tv/episode_group/${id}`, parameters));
+        if (details?.id !== id || details.type !== 3 || !Array.isArray(details.groups)) {
+          throw new Error("Invalid TMDB DVD group");
+        }
+        const discs = details.groups.map((value) => {
+          const disc = record(value);
+          const name = textValue(disc?.name);
+          if (!name || !Array.isArray(disc?.episodes)) throw new Error("Invalid TMDB DVD group partition");
+          const episodes = disc.episodes.map((value) => {
+            const episode = record(value);
+            const episodeId = integer(episode?.id);
+            const seasonNumber = integer(episode?.season_number);
+            const order = integer(episode?.order);
+            if (!episodeId || episodeId < 1 || seasonNumber === null || seasonNumber < 0 || order === null || order < 0) {
+              throw new Error("Invalid TMDB DVD group Episode");
+            }
+            return { id: episodeId, seasonNumber, order };
+          });
+          return { name, episodes };
+        });
+        return { id, discs };
+      }));
+    } catch {
+      return null;
+    }
+  }
 
   async function identificationRequest(path: string, parameters: Record<string, string>, signal: AbortSignal) {
     try {
@@ -282,6 +323,26 @@ export function createTmdbCatalogLookup(
     },
     async getTvSeason(id, seasonNumber) {
       return seasonDetails(await request(`tv/${id}/season/${seasonNumber}`));
+    },
+    async getSeasonRoster(showId, seasonNumber) {
+      const [raw, groups] = await Promise.all([
+        request(`tv/${showId}/season/${seasonNumber}`, { language: catalogLocale }), dvdGroups(showId),
+      ]);
+      const season = record(raw);
+      const id = integer(season?.id);
+      if (!id || id < 1 || season?.season_number !== seasonNumber || !Array.isArray(season.episodes) ||
+        season.episodes.length > 10_000) throw new Error("Invalid TMDB Season Roster");
+      const episodes = season.episodes.map((value) => {
+        const episode = record(value);
+        const id = integer(episode?.id);
+        const number = integer(episode?.episode_number);
+        const runtime = integer(episode?.runtime);
+        if (!id || id < 1 || !number || number < 1 || episode?.season_number !== seasonNumber) {
+          throw new Error("Invalid TMDB Season Episode identity");
+        }
+        return { id, number, title: textValue(episode.name), runtimeMinutes: runtime && runtime > 0 ? runtime : null };
+      }).sort((left, right) => left.number - right.number);
+      return { id, locale: catalogLocale, episodes, dvdGroups: groups };
     },
   };
 }

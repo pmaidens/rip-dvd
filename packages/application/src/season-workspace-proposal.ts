@@ -1,6 +1,6 @@
 import { isDiscCatalogExtraTarget } from "@rip-dvd/data-access";
 import type {
-  ConsistentReadAccess, DiscCatalogChanges, MediaItemId, SeasonRoster,
+  ConsistentReadAccess, DiscCatalogChanges, MediaItemId, SeasonRoster, TvPlacementEvidence,
 } from "@rip-dvd/data-access";
 
 type ProviderEntry = NonNullable<ReturnType<ConsistentReadAccess["seasonWorkspace"]["readProposedRoster"]>>;
@@ -23,6 +23,7 @@ export type WorkspaceProposalEdit = ProposalEdit & {
   targetEpisode: ProposedEpisode | null;
   targetName: string | null;
   targetNeedsReview: boolean;
+  evidence?: readonly TvPlacementEvidence[];
 };
 
 export function readWorkspaceProposal(
@@ -71,7 +72,12 @@ export function readWorkspaceProposal(
     : !snapshot || snapshotInput.acceptedEntryIds.length !== snapshot.entries.length ||
       snapshot.tvShowTmdbId !== tmdbId || snapshot.seasonNumber !== seasonNumber ? "unavailable" as const
     : Date.parse(snapshot.expiresAt) <= Date.now() ? "expired" as const : "available" as const;
-  const snapshotNeedsReview = snapshotState === "expired" || snapshotState === "unavailable";
+  const placementSnapshotRef = changes.placementEvidence?.snapshotRef;
+  const placementSnapshot = placementSnapshotRef ? access.seasonWorkspace.readProposedRoster(placementSnapshotRef, []) : null;
+  const placementSnapshotUnavailable = Boolean(placementSnapshotRef && (!placementSnapshot ||
+    placementSnapshot.tvShowTmdbId !== tmdbId || placementSnapshot.seasonNumber !== seasonNumber ||
+    Date.parse(placementSnapshot.expiresAt) <= Date.now()));
+  const snapshotNeedsReview = snapshotState === "expired" || snapshotState === "unavailable" || placementSnapshotUnavailable;
 
   const episodesById = new Map(roster?.episodes.map((episode) => [episode.id, episode]));
   const episodesByProviderId = new Map(roster?.episodes.flatMap((episode) =>
@@ -147,8 +153,11 @@ export function readWorkspaceProposal(
     edit.action === "map" && "mediaItemId" in edit.target ? [edit.target.mediaItemId] : []),
   }).map((item) => [item.id, item]));
   const edits = changes.edits.flatMap<WorkspaceProposalEdit>((edit) => {
-    if (!inspectedIds.has(edit.action === "map" ? edit.source.layoutTitleId : edit.layoutTitleId)) return [];
-    if (edit.action !== "map") return [{ ...edit, targetEpisode: null, targetName: null, targetNeedsReview: false }];
+    const layoutTitleId = edit.action === "map" ? edit.source.layoutTitleId : edit.layoutTitleId;
+    if (!inspectedIds.has(layoutTitleId)) return [];
+    const evidence = changes.placementEvidence?.titles[layoutTitleId];
+    const disposition = evidence ? { ...edit, evidence } : edit;
+    if (edit.action !== "map") return [{ ...disposition, targetEpisode: null, targetName: null, targetNeedsReview: false }];
     if (edit.role === "main_feature") {
       return [{ ...edit, targetEpisode: null, targetName: identification.title, targetNeedsReview: false }];
     }
@@ -172,7 +181,7 @@ export function readWorkspaceProposal(
       missingName: existing.missingName, source: existing.provider ? "tmdb" as const : "local" as const, provider: null,
       conflicts: readMetadataConflicts(existing),
     } : null;
-    return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null,
+    return [{ ...disposition, targetEpisode, targetName: targetEpisode?.name ?? null,
       targetNeedsReview: !targetEpisode || targetEpisode.conflicts.length > 0 }];
   });
   const proposalSources = changes.kind === "tv_show" ? access.seasonWorkspace.checkTvProposal({
@@ -199,7 +208,8 @@ export function readWorkspaceProposal(
   const evidenceNeedsReview = subjectNeedsReview || snapshotNeedsReview ||
     (proposedSeason !== null && (!Number.isSafeInteger(proposedSeason) || proposedSeason < 0));
   const rosterNeedsReview = proposedEpisodes.some(({ conflicts }) => conflicts.length > 0);
-  const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || rosterNeedsReview
+  const automationNeedsReview = changes.placementEvidence && changes.placementEvidence.status !== "ready";
+  const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || rosterNeedsReview || automationNeedsReview
     ? "needs_review" as const : "proposed" as const;
 
   return {
@@ -207,6 +217,9 @@ export function readWorkspaceProposal(
       proposalRef: recorded.id, status, subjectState, snapshotState, rosterSnapshotRef: snapshotInput?.snapshotRef ?? null,
       subject: changes.subject ?? null, season: changes.kind === "tv_show" ? changes.season : null,
       episodeCount: entries.length, sourceIssue, overlapConflictCount: overlapConflicts.length,
+      ...(changes.placementEvidence ? { placement: {
+        snapshotRef: placementSnapshotRef ?? null, questions: changes.placementEvidence.questions,
+      } } : {}),
     },
     edits,
     entries,

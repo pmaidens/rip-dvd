@@ -8,6 +8,7 @@ import type {
   CatalogReviewProposedDiscSelectionInput,
 } from "./catalog-review-types.js";
 import { formatVolumeLabel } from "./catalog-label.js";
+import type { TvSeasonProvider } from "./tv-season-provider.js";
 
 const COMBINED_SEASON_DISC_MARKER =
   /(?:^|\s)s0*(?<season>\d{1,3})d0*(?<disc>\d{1,3})(?:\s*(?:of|\/)\s*0*(?<count>\d{1,3}))?(?=\s|$)/i;
@@ -52,6 +53,7 @@ export interface CatalogMetadataLookup {
   search(query: string): Promise<CatalogMetadataSearchCandidate[]>;
   getTvDetails(id: number): Promise<CatalogMetadataTvDetails>;
   getTvSeason(id: number, seasonNumber: number): Promise<CatalogMetadataSeason>;
+  getSeasonRoster?: TvSeasonProvider["getSeasonRoster"];
 }
 
 export interface CatalogDiscHints {

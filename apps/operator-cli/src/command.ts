@@ -212,10 +212,10 @@ const commandDefinitions = [
   },
   {
     name: "disc-catalog",
-    description: "Read a Disc Catalog and its TV Season workspace.",
-    usage: "rip-dvd disc-catalog show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>]",
+    description: "Read a Disc Catalog or suggest TV Episode placements.",
+    usage: "rip-dvd disc-catalog show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>] | suggest <disc-record-id> [--season-id <id>|--season-number <number>]",
     inputs: {
-      arguments: ["show", "disc-record-id"],
+      arguments: ["show|suggest", "disc-record-id"],
       options: ["--season-id", "--season-number", "--collection (defaults to roster)", "--limit (defaults to 20)", "--cursor"],
     },
     example: "rip-dvd disc-catalog show synthetic-record --season-number 2",
@@ -1881,12 +1881,15 @@ async function runArtwork(args: readonly string[], io: CommandIO) {
   }
 }
 
-function runDiscCatalogShow(args: readonly string[], io: CommandIO) {
+async function runDiscCatalog(args: readonly string[], io: CommandIO) {
   const [action, id, ...flags] = args;
-  if (action !== "show") throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog show.", 2);
-  const names = {
+  if (action !== "show" && action !== "suggest") throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog show or suggest.", 2);
+  const seasonOptions = {
     "--season-id": "seasonId",
     "--season-number": "seasonNumber",
+  };
+  const names = action === "suggest" ? seasonOptions : {
+    ...seasonOptions,
     "--collection": "collection",
     "--limit": "limit",
     "--cursor": "cursor",
@@ -1898,6 +1901,11 @@ function runDiscCatalogShow(args: readonly string[], io: CommandIO) {
     if (value !== undefined) parameters.set(name, value);
   }
   try {
+    if (action === "suggest") {
+      const { getLookup = configuredTmdbCatalogLookup } = io;
+      return await withAccessAsync(io.openAccess, (access) =>
+        createApplicationOperations(access).suggestTvCatalog(id, parameters, getLookup));
+    }
     return withAccess(io.openAccess, (access) => createApplicationOperations(access).readSeasonWorkspace(id, parameters));
   } catch (error) {
     if (error instanceof InvalidSeasonWorkspaceQueryError) throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
@@ -2598,7 +2606,7 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     }
     if (name === "disc-catalog") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
-        ? help(name) : runDiscCatalogShow(rest, io));
+        ? help(name) : await runDiscCatalog(rest, io));
       return 0;
     }
     if (name === "disc-identification") {
