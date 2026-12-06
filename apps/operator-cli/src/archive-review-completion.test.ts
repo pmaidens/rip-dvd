@@ -207,6 +207,11 @@ it("omits a predecessor when its original playback remains mapped alongside a ne
     const enqueue = await cli.run(["encode-enqueue", "--key", "synthetic-original-cut", "--encoding-profile-id", profile.id,
       "--output-path", join(cli.mediaLibraryPath, "synthetic-original-cut.mkv"), ...pairArgs]);
     expect(enqueue.exitCode).toBe(0);
+    expect(await cli.run(["archive-review", "show", archive.id, "--limit", "1"])).toMatchObject({ exitCode: 0,
+      result: { legacySourceReview: { replacementChoices: [], nextCursor: null }, actions: expect.arrayContaining([
+        expect.objectContaining({ action: "queue_replacements", available: true, requiresSelection: true }),
+      ]) },
+    });
     const catalog = access.discCatalog.reopen({ discRecordId: movie.id, mutationKey: "synthetic-alternate-cut-draft",
       completedRevisionId: pair.completedRevisionId, expected: access.discCatalog.read(movie.id).expected });
     const extraTitle = catalog.layout!.titles[1]!.layoutTitleId;
@@ -243,6 +248,50 @@ it("keeps legacy confirmation and replacement admission closed on checkpointed s
       exitCode: 0, result: { previewToken: null, blockingReasons: [{ code: "DVD_RECOVERY_EVIDENCE_ENCODING_UNAVAILABLE" }] },
     });
     expect(await cli.run(["archive-review", "history", archive.id, "--collection", "encode-jobs"])).toMatchObject({ result: { count: 0 } });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("omits an untouched alternate cut when the migrated predecessor's cut is dismissed", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, movie, saveArchive } = seedArchivePlayback(cli);
+  try {
+    const archive = await saveArchive();
+    const cut = (titleNumber: number) => access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id,
+      mediaItemId: movie.movie.id, sourceIdentity: { kind: "dvd_title", titleNumber } });
+    const original = cut(1);
+    cut(2);
+    access.catalog.completeCatalogReview(archive.id, access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
+      "reviewed_with_selections");
+    const profile = access.encodingProfiles.create({ key: "synthetic-legacy-alternate-cut", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    access.encodeJobs.enqueue({ discSelectionId: original.id, encodingProfileId: profile.id,
+      outputPath: join(cli.mediaLibraryPath, "synthetic-legacy-alternate-cut.mkv") });
+    const plan = await cli.run(["legacy-catalog-migration", "plan"]);
+    const { units: [unit] } = plan.result as { units: unknown[] };
+    expect(await cli.run(["legacy-catalog-migration", "apply", "--json", JSON.stringify(unit)])).toMatchObject({
+      exitCode: 0, result: { unit: { selections: [{ status: "linked" }, { status: "linked" }] } },
+    });
+    const staged = access.discCatalog.read(movie.id);
+    const write = { kind: "movie" as const, intent: "complete" as const, subject: { mediaItemId: movie.movie.id } };
+    const first = access.discCatalog.save({ ...write, discRecordId: movie.id, expected: staged.expected,
+      mutationKey: "synthetic-confirm-migrated-alternates", edits: [] });
+    const draft = access.discCatalog.reopen({ discRecordId: movie.id, mutationKey: "synthetic-dismiss-alternate-draft",
+      completedRevisionId: first.completed!.id, expected: first.expected });
+    const layoutTitleId = draft.layout!.titles[0]!.layoutTitleId;
+    const correction = { ...write, expected: draft.expected, edits: [
+      { action: "remove_disposition", layoutTitleId }, { action: "dismiss", layoutTitleId, reason: "Synthetic alternate cut" },
+    ] } as const;
+    const preview = await cli.run(["disc-catalog", "preview", movie.id, "--json", JSON.stringify(correction)]);
+    expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    const { previewToken } = preview.result as { previewToken: string };
+    expect(await cli.run(["disc-catalog", "save-movie", movie.id, "--key", "synthetic-dismiss-migrated-cut",
+      "--json", JSON.stringify({ ...correction, previewToken, acknowledge: true })])).toMatchObject({ exitCode: 0 });
+    expect(await cli.run(["archive-review", "show", archive.id])).toMatchObject({ exitCode: 0, result: {
+      binding: { items: [{ playback: { titleNumber: 2 } }] }, legacySourceReview: { replacementChoices: [] },
+    } });
   } finally {
     access.close();
     cli.dispose();

@@ -106,7 +106,9 @@ evidence and `legacySourceReview.replacementChoices`. To continue a list, pass
 `legacySourceReview.nextCursor` to `show --replacement-cursor`. Preview
 `confirm_legacy_review` with that evidence and an explicit `replacementEncodes`
 array. Send an empty array to confirm the source alone. On a reviewed source,
-`queue_replacements` takes a nonempty array. Each selected entry contains
+`queue_replacements` takes a nonempty array. Its availability describes the
+saved source. The preview checks the selected jobs against the current evidence.
+Each selected entry contains
 `predecessorEncodeJobId`, `bindingId`, `encodingProfileId`, `outputPath` and
 optional `priority`. The output path must be an MKV inside the media library.
 

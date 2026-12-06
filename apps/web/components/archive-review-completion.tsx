@@ -95,6 +95,8 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
       const result = await postDecision<Preview>(`${api}/preview`, request);
       if (!result.previewToken) {
         setFeedback(result.blockingReasons.map(({ message }) => message).join(" "));
+        setAdditional(null);
+        refresh();
         return;
       }
       setPreview(result);
@@ -103,6 +105,7 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
       dialog.current?.showModal();
     } catch (error) {
       setFeedback(error instanceof DecisionRejection ? error.message : "The decision preview is unavailable. Try again.");
+      setAdditional(null);
       refresh();
     } finally {
       setWorking(false);
@@ -127,6 +130,7 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
     } catch (error) {
       if (error instanceof DecisionRejection) {
         setPending(false);
+        setAdditional(null);
         setFeedback(error.message);
         dialog.current?.close();
         refresh();
@@ -141,7 +145,7 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
   if (review.evidence.format || review.source.rearchiveSourceArchiveId ||
     (review.review.outcome !== "needs_review" && groups.length === 0 && !cursor && !pending && !feedback)) return null;
   const chosenCount = groups.filter(([first]) => selected.has(first!.predecessorEncodeJobId)).length;
-  const canSubmit = availability?.available || (action === "queue_replacements" && groups.length > 0 && pages !== null);
+  const canSubmit = availability?.available && (action === "confirm_legacy_review" || groups.length > 0);
   const disabled = stale || working || pending;
 
   return <section className={styles.panel} aria-labelledby="legacy-source-review">
@@ -169,7 +173,8 @@ export function ArchiveReviewCompletion({ api, review, stale, refresh }: {
               }} /> Replace Encode Job {id}</label>
             <p>{first.proposedOutputPath} · {words(first.predecessorStatus)}</p>
             <div className={styles.replacementFields} hidden={!included}>
-              <label>Playback <select name={`${id}:binding`} defaultValue={first.bindingId} disabled={!included}>
+              <label>Playback <select name={`${id}:binding`} defaultValue={choices.length === 1 ? first.bindingId : ""} disabled={!included} required>
+                {choices.length > 1 && <option value="">Choose a playback path</option>}
                 {choices.map((choice) => <option key={choice.bindingId} value={choice.bindingId}>
                   {choice.mediaTitle} · {playbackLabel(choice.playback)}
                 </option>)}
