@@ -59,6 +59,7 @@ it("opens an unarchived Disc Record with its inspected titles and an unresolved 
         identificationRevision: expect.any(String),
         resolvedSubjectId: null,
         state: "not_started",
+        actions: { start: true, resume: false, view: false, reviewMappings: false, reopen: false },
         layoutRevision: expect.any(String),
         draftRevision: null,
         completedRevisionId: null,

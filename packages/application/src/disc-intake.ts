@@ -15,6 +15,7 @@ import {
   type DvdArchiveEvidenceHeader,
   type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
+import { describeCataloging } from "./disc-catalog-lifecycle.js";
 import {
   defaultArchiveImageOwnership, type ArchiveImageOwnership,
 } from "@rip-dvd/worker-runtime";
@@ -377,6 +378,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       label: usableObservedLabel(disc?.volumeLabel) ?? usableObservedLabel(inspection.volumeLabel),
       discRecord: describeInspectionDiscRecord(inspection),
       identification: identification?.identity ?? null,
+      cataloging: identification ? describeCataloging(access.discCatalog.read(identification.discRecordId)) : null,
       identificationLookup: identification
         ? identificationLookupPresentation(identification, access.discIdentification.findLookup(identification.discRecordId)) : null,
       subjectRevision: identification?.subjectRevision ?? null,

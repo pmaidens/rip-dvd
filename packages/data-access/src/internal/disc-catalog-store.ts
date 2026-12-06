@@ -1,5 +1,6 @@
-import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, lte, sql, type SQLWrapper } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
+import { alias } from "drizzle-orm/sqlite-core";
 
 import { ACTIVE_ENCODE_WORK_STATUSES } from "../archive-recovery-work.js";
 import { canonicalJson } from "../canonical-json.js";
@@ -426,10 +427,61 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
 
   const readLegacySelection: DiscCatalogReadAccess["readLegacySelection"] = (id) =>
     database.select().from(legacyCatalogSelectionLinks).where(eq(legacyCatalogSelectionLinks.selectionId, id)).get()?.outcome ?? null;
+  const listCatalogHeads: DiscCatalogReadAccess["listCatalogHeads"] = () => {
+    const activeRevision = alias(discCatalogRevisions, "active_catalog_revision");
+    const migrationIssue = database.select({ id: legacyCatalogSelectionLinks.selectionId })
+      .from(legacyCatalogSelectionLinks)
+      .innerJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, legacyCatalogSelectionLinks.archiveId))
+      .innerJoin(discSelections, eq(discSelections.id, legacyCatalogSelectionLinks.selectionId))
+      .where(and(eq(legacyCatalogAssociation.discRecordId, discRecords.id), eq(discSelections.isCatalogActive, true),
+        sql`json_extract(${legacyCatalogSelectionLinks.outcome}, '$.status') = 'unresolved'`));
+    const updatedAt = sql<Date>`coalesce(${activeRevision.createdAt}, ${discRecords.createdAt})`
+      .mapWith(discRecords.createdAt);
+    return database.select({ id: discRecords.id, updatedAt }).from(discRecords)
+      .leftJoin(discCatalogs, eq(discCatalogs.discRecordId, discRecords.id))
+      .leftJoin(activeRevision, eq(activeRevision.id, sql`coalesce(${discCatalogs.draftRevision}, ${discCatalogs.completedRevisionId})`))
+      .where(sql`${activeRevision.id} is not null or ${exists(migrationIssue)}`)
+      .orderBy(desc(updatedAt), asc(discRecords.id)).all();
+  };
+  // A completed revision can carry mappings first staged in an earlier draft.
+  // Read the receipt from its ancestry, since later staging can replace live links.
+  function revisionLineage(revisionId: string | SQLWrapper) {
+    const ancestor = alias(discCatalogRevisions, "catalog_ancestor");
+    return sql`with recursive lineage(id) as (
+      select ${revisionId}
+      union all
+      select ${ancestor.previousRevisionId} from ${discCatalogRevisions} as ${sql.identifier("catalog_ancestor")}
+      join lineage on ${ancestor.id} = lineage.id where ${ancestor.previousRevisionId} is not null
+    ) select id from lineage`;
+  }
+  const listCompletedRevisions: DiscCatalogReadAccess["listCompletedRevisions"] = (id, { revisionId, legacySelectionId }) => {
+    const matchingSelection = legacySelectionId === undefined ? undefined : exists(database.select({ ordinal: discCatalogDispositions.ordinal })
+      .from(discCatalogDispositions)
+      .where(and(eq(discCatalogDispositions.revisionId, discCatalogRevisions.id), sql`exists (
+        select 1 from ${legacyCatalogMigrationReceipts}, json_each(${legacyCatalogMigrationReceipts.outcome}, '$.selections') as selection
+        where ${legacyCatalogMigrationReceipts.stagedDraftRevision} in (${revisionLineage(discCatalogRevisions.id)})
+          and json_extract(selection.value, '$.status') = 'linked'
+          and json_extract(selection.value, '$.selectionId') = ${legacySelectionId}
+          and json_extract(selection.value, '$.mappingId') = json_extract(${discCatalogDispositions.value}, '$.mappingId')
+      )`)));
+    return database.select({ id: discCatalogRevisions.id, createdAt: discCatalogRevisions.createdAt })
+      .from(discCatalogRevisions)
+      .where(and(eq(discCatalogRevisions.discRecordId, id), eq(discCatalogRevisions.completed, true),
+        revisionId === undefined ? undefined : eq(discCatalogRevisions.id, revisionId), matchingSelection))
+      .orderBy(desc(discCatalogRevisions.createdAt), asc(discCatalogRevisions.id)).all();
+  };
+  const readMigrationHistory: DiscCatalogReadAccess["readMigrationHistory"] = (revisionId) => {
+    const outcomes = database.select({ outcome: legacyCatalogMigrationReceipts.outcome })
+      .from(legacyCatalogMigrationReceipts)
+      .where(sql`${legacyCatalogMigrationReceipts.stagedDraftRevision} in (${revisionLineage(revisionId)})`)
+      .orderBy(asc(legacyCatalogMigrationReceipts.key), asc(legacyCatalogMigrationReceipts.revision))
+      .all().flatMap(({ outcome }) => outcome.selections);
+    return [...new Map(outcomes.map((outcome) => [canonicalJson(outcome), outcome])).values()];
+  };
   return {
-    readLegacySelection,
+    readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory,
     snapshot: {
-      readLegacySelection,
+      readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory,
       read: (id) => read(id, database),
       readWithCarry: (id) => readWithCarry(id, database),
       readRevision: (id, revisionId) => readRevision(database, id, revisionId),
@@ -452,7 +504,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         requireExpected(state, input.expected);
         if (!state.completed || state.completed.id !== input.completedRevisionId || state.draft) {
           throw new DiscCatalogError("STALE_CATALOG_REVISION", "Reopen the current completed Disc Catalog without an existing draft.",
-            { completedRevisionId: state.completed?.id ?? null, draftRevision: state.draft?.id ?? null });
+            { discRecordId: state.discRecordId, current: state.expected, completedRevisionId: state.completed?.id ?? null });
         }
         const draft = { ...state.completed, id: newId(), previousRevisionId: state.completed.id };
         insertCatalogRevision(transaction, input.discRecordId, draft, false, timestamp, input.reason?.trim());

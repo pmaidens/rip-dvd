@@ -45,6 +45,7 @@ export {
   DISC_CATALOG_UNAVAILABLE, InvalidSeasonWorkspaceQueryError, StaleSeasonWorkspaceCursorError,
 } from "./season-workspace-query.js";
 import { parseSeasonWorkspaceQuery } from "./season-workspace-query.js";
+import { listDiscCatalogs, readDiscCatalogHistory, reopenDiscCatalog } from "./disc-catalog-operations.js";
 import { readSeasonWorkspace } from "./season-workspace.js";
 import { saveTvCatalog } from "./tv-catalog-write.js";
 import { suggestTvCatalog } from "./tv-catalog-suggestion.js";
@@ -309,6 +310,7 @@ export function toEncodingProfileDto(profile: EncodingProfile) {
 }
 
 export { generateMutationKey, InvalidMutationKeyError, parseMutationKey };
+export { InvalidDiscCatalogInputError, StaleDiscCatalogCursorError } from "./disc-catalog-operations.js";
 export { InvalidTvCatalogInputError } from "./tv-catalog-write.js";
 export {
   describeArchiveRequestWaitingStatus,
@@ -418,6 +420,23 @@ export function createApplicationOperations(
       const query = parseSeasonWorkspaceQuery(id, parameters);
       return access.readConsistentSnapshot((snapshot) => readSeasonWorkspace(snapshot, query));
     },
+    readDiscCatalogPage: (id: string, workspace: URLSearchParams, history?: URLSearchParams) => {
+      const query = parseSeasonWorkspaceQuery(id, workspace);
+      return access.readConsistentSnapshot((snapshot) => {
+        const catalog = readSeasonWorkspace(snapshot, query);
+        const completed = history ? readDiscCatalogHistory(snapshot, id, history) : null;
+        const targetIds = history?.has("revisionId") ? [...new Set(completed?.items.flatMap(({ dispositions }) =>
+          dispositions.flatMap((value) => value.action === "map" ? [value.mediaItemId] : [])))] : [];
+        const targetNames = new Map(targetIds.length ? snapshot.catalog.listMediaItems({ ids: targetIds })
+          .map(({ id: itemId, title }) => [itemId, title]) : []);
+        return { catalog, history: completed, targetNames };
+      });
+    },
+    listDiscCatalogs: (parameters: URLSearchParams) =>
+      access.readConsistentSnapshot((snapshot) => listDiscCatalogs(snapshot, parameters)),
+    readDiscCatalogHistory: (id: string | undefined, parameters: URLSearchParams) =>
+      access.readConsistentSnapshot((snapshot) => readDiscCatalogHistory(snapshot, id, parameters)),
+    reopenDiscCatalog: (id: string | undefined, input: unknown) => reopenDiscCatalog(access, id, input),
     saveTvCatalog: (id: string | undefined, input: unknown) => saveTvCatalog(access, id, input),
     suggestTvCatalog: (id: string | undefined, parameters: URLSearchParams, getProvider: () => Partial<TvSeasonProvider> | null) =>
       suggestTvCatalog(access, id, parameters, getProvider),

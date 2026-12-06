@@ -1,15 +1,12 @@
 import {
-  createApplicationOperations, DISC_CATALOG_UNAVAILABLE, InvalidMutationKeyError, InvalidTvCatalogInputError,
+  createApplicationOperations, DISC_CATALOG_UNAVAILABLE,
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
-import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError, type DataAccess } from "@rip-dvd/data-access";
+import type { DataAccess } from "@rip-dvd/data-access";
 
 import { getDataAccess } from "../../../../../lib/data-access";
-import { noStoreJsonResponse, runTrustedMutationRoute } from "../../../../../lib/server/trusted-mutation-route";
-
-function failure(code: string, message: string, status: number, details = {}) {
-  return noStoreJsonResponse({ error: { code, message, ...details } }, status);
-}
+import { discCatalogResponse } from "../../../../../lib/server/disc-catalog-route";
+import { runTrustedMutationRoute } from "../../../../../lib/server/trusted-mutation-route";
 
 export async function saveTvCatalogRoute(
   request: Request, id: string, getAccess: () => DataAccess = getDataAccess,
@@ -18,17 +15,8 @@ export async function saveTvCatalogRoute(
   return runTrustedMutationRoute(request, {
     method: "POST", getTrustedOrigin, notFoundError: "Disc Record not found.", unavailableError: DISC_CATALOG_UNAVAILABLE,
   }, async () => {
-    try {
-      const input: unknown = await request.json().catch(() => null);
-      return noStoreJsonResponse(createApplicationOperations(getAccess()).saveTvCatalog(id, input));
-    } catch (error) {
-      if (error instanceof InvalidTvCatalogInputError) return failure("INVALID_ARGUMENTS", error.message, 400);
-      if (error instanceof InvalidMutationKeyError) return failure("INVALID_MUTATION_KEY", error.message, 400);
-      if (error instanceof RecordNotFoundError) return failure("NOT_FOUND", error.message, 404);
-      if (error instanceof MutationKeyConflictError) return failure("MUTATION_KEY_CONFLICT", error.message, 409);
-      if (error instanceof DiscCatalogError) return failure(error.code, error.message, 409, error.details);
-      return failure("DISC_CATALOG_UNAVAILABLE", DISC_CATALOG_UNAVAILABLE, 503);
-    }
+    const input: unknown = await request.json().catch(() => null);
+    return discCatalogResponse(() => createApplicationOperations(getAccess()).saveTvCatalog(id, input));
   });
 }
 

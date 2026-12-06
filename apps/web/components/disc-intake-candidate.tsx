@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 
 import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
-import { archiveDetailHref, inspectionHref, inspectionReturnFocus, intakeTargetHref } from "../lib/disc-inspection-navigation";
+import { archiveDetailHref, catalogReturnFocus, discCatalogHref, inspectionHref, inspectionReturnFocus, intakeTargetHref } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdentificationTarget } from "./disc-identification-dialog";
@@ -21,6 +21,13 @@ import styles from "./disc-intake-candidate.module.css";
 const selectionKey = "rip-dvd.disc-intake.drive";
 const focusKey = "discIntakeFocus";
 const previousCursorKey = "discIntakePreviousCursor";
+
+function catalogingLabel(actions: NonNullable<Extract<DiscIntakeDrive["insertion"], { state: "inserted" }>["cataloging"]>["actions"]) {
+  if (actions.reviewMappings) return "Review mappings";
+  if (actions.resume) return "Resume Cataloging";
+  if (actions.view) return "View Disc Catalog";
+  return actions.start ? "Start Cataloging" : null;
+}
 
 function rememberedDrive() {
   try { return sessionStorage.getItem(selectionKey) ?? localStorage.getItem(selectionKey); }
@@ -371,7 +378,7 @@ export function DiscIntakeCandidate() {
   useEffect(() => {
     if (!overview || !selection || !focusToRestore.current) return;
     const key = focusToRestore.current;
-    const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:") || key.startsWith("outcome:");
+    const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:") || key.startsWith("outcome:") || key.startsWith("cataloging:");
     if (recordReturn && lastKnown) return;
     focusToRestore.current = null;
     const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
@@ -439,6 +446,8 @@ export function DiscIntakeCandidate() {
 
   const inspection = selected?.insertion.state === "empty" ? null : selected?.insertion.inspection;
   const insertion = selected?.insertion.state === "inserted" ? selected.insertion : null;
+  const cataloging = insertion?.cataloging;
+  const catalogAction = cataloging ? catalogingLabel(cataloging.actions) : null;
   const actions = selected && "actions" in selected.insertion ? selected.insertion.actions : [];
   const recordId = insertion?.discRecord.state === "associated" ? insertion.discRecord.id : null;
   const artworkTarget = selected && recordId && insertion?.identification && insertion.subjectRevision != null
@@ -637,6 +646,10 @@ export function DiscIntakeCandidate() {
           />
           {inspection && (
             <div className={styles.inspectionLinks}>
+              {cataloging && catalogAction && <Link href={discCatalogHref(cataloging.discRecordId, selected.id,
+                cataloging.actions.reviewMappings ? "dispositions" : undefined)}
+                onNavigate={() => rememberFocus(catalogReturnFocus(cataloging.discRecordId))}
+                data-intake-focus={catalogReturnFocus(cataloging.discRecordId)}>{catalogAction}</Link>}
               <Link href={inspectionHref(inspection.id, { driveId: selected.id })}
                 onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id))}
                 data-intake-focus={inspectionReturnFocus(inspection.id)}>View details</Link>

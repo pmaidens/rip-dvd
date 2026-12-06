@@ -229,6 +229,11 @@ export type DiscCatalogSaveResult = DiscCatalogState & { seasonId: MediaItemId |
 export interface DiscCatalogReadAccess {
   read(id: DiscRecordId): DiscCatalogState;
   readRevision(id: DiscRecordId, revisionId: string): DiscCatalogRevision | null;
+  listCatalogHeads(): { id: DiscRecordId; updatedAt: Date }[];
+  listCompletedRevisions(id: DiscRecordId, filters: {
+    revisionId?: string; legacySelectionId?: DiscSelectionId;
+  }): { id: string; createdAt: Date }[];
+  readMigrationHistory(revisionId: string): LegacyCatalogSelectionOutcome[];
   readRoster(seasonId: MediaItemId): SeasonRoster;
   readEpisodeCoverage(episodeIds: readonly MediaItemId[]): EpisodeSourceCoverage[];
   readLegacySelection(id: DiscSelectionId): LegacyCatalogSelectionOutcome | null;
