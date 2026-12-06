@@ -225,21 +225,21 @@ export function createTmdbDefaultArtworkLookup(
     requiredWidth: number,
     isWithdrawn: (asset: string) => boolean,
     cachedAsset: string | undefined,
-    refreshFailure?: ArtworkRefreshFailure,
+    cachedOnly = false,
   ): Promise<((DownloadedArtwork | PublishedArtwork) & { range: ArtworkWidthRange }) |
     (ArtworkDownloadFailure & { range?: ArtworkWidthRange })> {
     const { kind, seasonNumber } = slot;
-    if (refreshFailure && (kind === "logo" || !configuration)) return { state: refreshFailure };
+    if (cachedOnly && (kind === "logo" || !configuration)) return { state: "fetch_failed" };
     let candidates: RankedImage[];
     let sized: ReturnType<typeof configuredRendition>;
     try {
-      const ranked = await discover(slot, false, Boolean(refreshFailure));
+      const ranked = await discover(slot, false, cachedOnly);
       // A provider omission alone does not withdraw a previously permitted image.
       if (cachedAsset && !isWithdrawn(cachedAsset) && !ranked.some(({ asset }) => asset === cachedAsset)) {
         return { state: "no_asset" };
       }
       candidates = ranked.filter(({ asset }) => !isWithdrawn(asset));
-      if (candidates.length === 0) return { state: refreshFailure ?? (ranked.length ? "withdrawn" : "no_asset") };
+      if (candidates.length === 0) return { state: cachedOnly ? "fetch_failed" : ranked.length ? "withdrawn" : "no_asset" };
       if (kind === "logo") candidates = candidates.filter(({ asset }) => /\.(png|webp)$/u.test(asset));
       if (candidates.length === 0) return { state: "unsuitable" };
       sized = await sizing(kind, requiredWidth);
@@ -255,13 +255,13 @@ export function createTmdbDefaultArtworkLookup(
       if (isWithdrawn(asset)) continue;
       const published = kind === "poster" ? publishedPosters.get(posterKey(seasonNumber, rendition, asset)) : undefined;
       if (published) return { state: "published", version: published, range };
-      if (refreshFailure) continue;
+      if (cachedOnly) continue;
       const candidate = await downloadTmdbImage({ ...subject, ...slot }, asset, language, rendition, deadline);
       if (candidate.state === "downloaded") return { ...candidate, range };
       if (candidate.state === "rate_limited") return candidate;
       if (candidate.state === "fetch_failed") fetchFailures += 1;
     }
-    return refreshFailure ? { state: refreshFailure } : fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
+    return cachedOnly || fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
   }
 
   async function visitPosters(

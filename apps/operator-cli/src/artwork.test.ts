@@ -176,7 +176,7 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
   const opaqueLogos = ["opaque-one", "opaque-two", "opaque-three"];
   const fetcher = vi.fn(async (input: URL | string) => {
     const url = new URL(input);
-    if (url.pathname === "/3/tv/62") {
+    if (url.pathname === "/3/tv/62" || url.pathname === "/3/tv/63") {
       if (showStatus !== 200) return new Response(null, { status: showStatus });
       expect(url.searchParams.has("language")).toBe(false);
       return Response.json({ original_language: "fr", images: {
@@ -190,7 +190,7 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
       return Response.json({ images: { posters: [image("/season.png", "fr"), image("/other-season.png", "de", 10)] } });
     }
     if (url.pathname === "/3/tv/62/season/2") return new Response(null, { status: 404 });
-    if (url.pathname === "/3/tv/62/season/3") {
+    if (url.pathname === "/3/tv/63/season/3") {
       seasonThreeDiscoveries += 1;
       if (seasonThreeDiscoveries > 1) return new Response(null, { status: 503 });
       return Response.json({ images: { posters: [image("/season-three.png", "en")] } });
@@ -255,7 +255,11 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
     } });
     expect(fetcher).toHaveBeenCalledTimes(calls);
 
-    const seasonThreeId = await identifySeason(3);
+    access.catalog.createMediaItem({ kind: "tv_show", title: "Lantern Harbour Returns",
+      tmdbIdentity: { mediaType: "tv_show", tmdbId: 63 } });
+    const seasonThreeId = inspectSyntheticDvd(access, { driveName: "artwork-cold-season", volumeLabel: "LANTERN HARBOUR RETURNS" })
+      .inspection.discRecordId!;
+    await selectSubject(fixture, seasonThreeId, "Lantern Harbour Returns", 3);
     showPosterRateLimited = true;
     expect(await fixture.run(["artwork", "options", seasonThreeId])).toMatchObject({ exitCode: 0, result: {
       discovery: { state: "rate_limited" },
@@ -279,6 +283,7 @@ it("saves an exact poster choice per Disc Record and replays the original receip
   let currentBytes = poster;
   let providerStatus = 200;
   let imageStatus = 200;
+  let automaticPosterStatus = 200;
   let automaticDownloadsRemaining: number | undefined;
   const newer = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADklEQVR42mO4MzODAYgBD9gDu/N6RXEAAAAASUVORK5CYII=", "base64",
@@ -294,8 +299,12 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     } });
     if (url.pathname.startsWith("/t/p/w780/")) {
       if (imageStatus !== 200) return new Response(null, { status: imageStatus });
-      if (url.pathname.endsWith("/automatic.png") && automaticDownloadsRemaining !== undefined &&
-          automaticDownloadsRemaining-- === 0) return new Response(null, { status: 503 });
+      if (url.pathname.endsWith("/automatic.png")) {
+        if (automaticPosterStatus !== 200) return new Response(null, { status: automaticPosterStatus });
+        if (automaticDownloadsRemaining !== undefined && automaticDownloadsRemaining-- === 0) {
+          return new Response(null, { status: 503 });
+        }
+      }
       return new Response(new Uint8Array(url.pathname.endsWith("/alternate.png") ? currentBytes : poster),
         { headers: { "Content-Type": "image/png" } });
     }
@@ -335,11 +344,24 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname.startsWith("/t/p/"))).toHaveLength(2);
     imageStatus = 200;
     automaticDownloadsRemaining = 1;
-    expect(await options(other)).toMatchObject({ exitCode: 0, result: {
+    const initial = await options(other);
+    expect(initial).toMatchObject({ exitCode: 0, result: {
       fallbackReason: null, poster: { state: "available", provenance: { language: "en" } },
     } });
     expect(automaticDownloadsRemaining).toBe(0);
     automaticDownloadsRemaining = undefined;
+    const { poster: { media: initialMedia } } = initial.result as { poster: { media: { versionId: string } } };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 30 * 24 * 60 * 60 * 1_000);
+    automaticPosterStatus = 503;
+    expect(await options(other)).toMatchObject({ exitCode: 0, result: {
+      discovery: { state: "fetch_failed" }, poster: { state: "available", media: initialMedia },
+    } });
+    automaticPosterStatus = 200;
+    const requestsBeforeRetry = fetcher.mock.calls.length;
+    expect(await show(other)).toMatchObject({ result: { poster: { state: "available", media: initialMedia } } });
+    expect(fetcher.mock.calls.length).toBeGreaterThan(requestsBeforeRetry);
+    vi.useRealTimers();
     const reviewed = await options(first);
     expect(reviewed).toMatchObject({ exitCode: 0, result: {
       artworkRevision: 0, choice: { kind: "default" }, discovery: { state: "checked" },
