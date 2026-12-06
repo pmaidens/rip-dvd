@@ -195,8 +195,10 @@ for (const layout of [
       await page.getByRole("button", { name: "Complete Movie Catalog" }).click();
       await expect(page.getByText("Movie Catalog completed.")).toBeVisible();
       await expect(trigger).toBeVisible();
+      const decision = access.discIdentification.find(movieId);
+      if (!decision?.identity) throw new Error("Missing saved Movie identification");
       access.discIdentification.save({ discRecordId: movieId, mutationKey: `mark-unidentified-${layout.name}`,
-        expectedDecisionRevision: 1, identity: null });
+        expectedDecisionRevision: decision.decisionRevision, identity: null });
       await page.reload();
       await expect(page.getByText("Unidentified", { exact: true })).toBeVisible();
       await expect(trigger).toBeVisible();
