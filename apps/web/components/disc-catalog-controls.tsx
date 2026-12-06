@@ -26,8 +26,9 @@ export function IdentifyCatalogDisc({ id, label, editing }: { id: string; label:
   </>;
 }
 
-export function ReopenDiscCatalog({ id, review }: {
+export function ReopenDiscCatalog({ id, completedRevisionId, review }: {
   id: string;
+  completedRevisionId: string | null;
   review: { completedRevisionId: string; expected: {
     identificationRevision: string; layoutRevision: string | null; draftRevision: string | null;
   } } | null;
@@ -39,10 +40,12 @@ export function ReopenDiscCatalog({ id, review }: {
   const [pending, setPending] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedRevision, setConfirmedRevision] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [editingReason, setEditingReason] = useState(false);
   const [reason, setReason] = useState("");
+  const confirmed = confirmedRevision !== null && confirmedRevision === completedRevisionId;
+  const status = sending ? "Opening correction draft…" : confirmed ? "Correction draft opened." : message;
   useEffect(() => {
     try { setPending(sessionStorage.getItem(storageKey)); } catch { /* The current page also keeps the request. */ }
     setReady(true);
@@ -61,9 +64,11 @@ export function ReopenDiscCatalog({ id, review }: {
       });
       const result = await response.json();
       const rejection = typeof result?.error === "string" ? result.error : result?.error?.message;
-      if (response.ok && result.schemaVersion === 1 && result.discRecordId === id && typeof result.draft?.id === "string") {
-        setConfirmed(true);
-        setMessage("Correction draft opened.");
+      if (response.ok && result.schemaVersion === 1 && result.discRecordId === id && typeof result.draft?.id === "string" &&
+        typeof result.completed?.id === "string") {
+        setConfirmedRevision(result.completed.id);
+        setEditingReason(false);
+        setReason("");
       } else if ([400, 403, 404, 409, 415].includes(response.status) && typeof rejection === "string") {
         setMessage(rejection);
         setNeedsRefresh(response.status === 409);
@@ -89,7 +94,7 @@ export function ReopenDiscCatalog({ id, review }: {
     void send(JSON.stringify({ ...review, mutationKey: createMutationKey(), ...(reviewedReason && { reason: reviewedReason }) }));
   }
 
-  if (!review && !pending && !message) return null;
+  if (!review && !pending && !status) return null;
   return <section className={styles.panel} aria-label="Cataloging correction">
     {review && !pending && !confirmed && !needsRefresh && (editingReason
       ? <form onSubmit={open}>
@@ -102,7 +107,7 @@ export function ReopenDiscCatalog({ id, review }: {
       </form>
       : <button type="button" disabled={!ready} onClick={() => setEditingReason(true)}>Correct Disc Catalog</button>)}
     {pending && !sending && <button type="button" onClick={() => void send(pending)}>Retry opening correction draft</button>}
-    {(sending || message) && <p role="status">{sending ? "Opening correction draft…" : message}</p>}
+    {status && <p role="status">{status}</p>}
     {needsRefresh && review && <button type="button" onClick={() => {
       setNeedsRefresh(false);
       setEditingReason(false);

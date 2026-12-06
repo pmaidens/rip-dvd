@@ -17,6 +17,7 @@ export const dynamic = "force-dynamic";
 type Operations = ReturnType<typeof createApplicationOperations>;
 type Show = ReturnType<Operations["readSeasonWorkspace"]>;
 type History = ReturnType<Operations["readDiscCatalogHistory"]>;
+type TargetNames = ReturnType<Operations["readDiscCatalogPage"]>["targetNames"];
 type DisplayDisposition = TitleDisposition & { targetName?: string | null };
 
 const stateText = {
@@ -79,8 +80,9 @@ function CatalogTitles({ catalog, href }: { catalog: Show; href: (cursor: string
   </section>;
 }
 
-function CatalogHistory({ page, revisionId, completedRevisionId, titleNames, href }: {
-  page: History; revisionId?: string; completedRevisionId: string | null; titleNames: ReadonlyMap<string, string>;
+function CatalogHistory({ page, revisionId, completedRevisionId, titleNames, targetNames, href }: {
+  page: History; revisionId?: string; completedRevisionId: string | null;
+  titleNames: ReadonlyMap<string, string>; targetNames: TargetNames;
   href: (options?: { cursor?: string; revisionId?: string }) => string;
 }) {
   return <section className={styles.panel} aria-labelledby="catalog-history">
@@ -94,9 +96,11 @@ function CatalogHistory({ page, revisionId, completedRevisionId, titleNames, hre
       {revisionId ? <>
         <ol className={styles.items}>{revision.dispositions.map((value) => {
           const titleId = value.action === "dismiss" ? value.layoutTitleId : value.source.layoutTitleId;
+          const targetName = value.action === "map" ? targetNames.get(value.mediaItemId) : undefined;
           return <li key={value.action === "map" ? value.mappingId : titleId} className={styles.attempt}>
             <p>{titleNames.get(titleId) ?? <>Inspected title reference <code>{titleId}</code></>}</p>
             <Dispositions values={[value]} />
+            {targetName && <p>Current Catalog name · {targetName}</p>}
             {value.action === "map" && <p>Media Item <code>{value.mediaItemId}</code></p>}
           </li>;
         })}</ol>
@@ -128,7 +132,8 @@ export default async function DiscCatalogPage({ params, searchParams }: {
     return discCatalogHref(id) + (parameters.size ? `?${parameters}` : "");
   };
   let catalog: Show;
-  let history: History | null = null;
+  let history: History | null;
+  let targetNames: TargetNames;
   try {
     const operations = createApplicationOperations(getDataAccess());
     const titles = new URLSearchParams({ collection: view === "dispositions" ? "dispositions" : "titles" });
@@ -136,7 +141,7 @@ export default async function DiscCatalogPage({ params, searchParams }: {
     const options = view === "history" ? new URLSearchParams() : undefined;
     if (cursor) options?.set("cursor", cursor);
     if (revisionId) options?.set("revisionId", revisionId);
-    ({ catalog, history } = operations.readDiscCatalogPage(id, titles, options));
+    ({ catalog, history, targetNames } = operations.readDiscCatalogPage(id, titles, options));
   } catch (error) {
     if (error instanceof RecordNotFoundError) notFound();
     if (!(error instanceof StaleDiscCatalogCursorError || error instanceof StaleSeasonWorkspaceCursorError ||
@@ -170,10 +175,11 @@ export default async function DiscCatalogPage({ params, searchParams }: {
       {catalog.savedArchives.map(({ id: archiveId }) => <Link key={archiveId}
         href={`/discs/archives/${encodeURIComponent(archiveId)}`}>View saved archive</Link>)}
     </nav>
-    {history ? <CatalogHistory page={history} revisionId={revisionId} completedRevisionId={catalog.completedRevisionId} titleNames={titleNames}
+    {history ? <CatalogHistory page={history} revisionId={revisionId} completedRevisionId={catalog.completedRevisionId}
+      titleNames={titleNames} targetNames={targetNames}
       href={(options) => href({ ...options, view: "history" })} /> : <>
       {catalog.draftRevision && catalog.completedRevisionId && <p role="status">Correction draft open. The completed revision is still current.</p>}
-      <ReopenDiscCatalog key={id} id={id} review={catalog.actions.reopen && catalog.completedRevisionId ? {
+      <ReopenDiscCatalog key={id} id={id} completedRevisionId={catalog.completedRevisionId} review={catalog.actions.reopen && catalog.completedRevisionId ? {
         completedRevisionId: catalog.completedRevisionId,
         expected: { identificationRevision: catalog.identificationRevision, layoutRevision: catalog.layoutRevision, draftRevision: catalog.draftRevision },
       } : null} />

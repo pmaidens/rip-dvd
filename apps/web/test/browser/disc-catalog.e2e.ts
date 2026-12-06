@@ -2,12 +2,13 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
-import { createDataAccess } from "@rip-dvd/data-access";
-import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 
 test("opens one durable Cataloging destination and keeps the completed revision during correction", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const { createDvdMetadataFingerprint } = await import("@rip-dvd/data-access/dvd-metadata-fingerprint");
   const access = createDataAccess({
     databasePath: resolve(browserDataRoot, "rip-dvd.sqlite"), originalsLibraryPath: resolve(browserDataRoot, "originals"),
     mediaLibraryPath: resolve(browserDataRoot, "media"),
@@ -41,7 +42,7 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     const [feature, menu] = access.discCatalog.read(id).layout!.titles;
     const changes = { discRecordId: id, kind: "movie", subject: { mediaItemId: media.id }, edits: [
       { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
-        target: { identifiedMovie: true }, label: title },
+        target: { identifiedMovie: true } },
       { action: "dismiss", layoutTitleId: menu!.layoutTitleId, reason: "Disc menu" },
     ] } as const;
 
@@ -64,6 +65,7 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     await page.getByRole("link", { name: "View revision" }).click();
     await expect(page).toHaveURL(new RegExp(`revisionId=${completed.completed!.id}`));
     await expect(page.getByText("Dismissed · Disc menu")).toBeVisible();
+    await expect(page.getByText(`Current Catalog name · ${title}`)).toBeVisible();
     const screenshots = process.env.RIP_DVD_CATALOG_REVIEW_DIR;
     if (screenshots && info.project.name === "desktop") {
       mkdirSync(screenshots, { recursive: true });
@@ -105,6 +107,11 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     await page.getByRole("link", { name: "Dispositions", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Title Dispositions" })).toBeVisible();
     await expect(page.getByRole("region", { name: "Draft dispositions" }).last()).toContainText("Disc menu");
+    const correction = { discRecordId: id, kind: "movie", intent: "complete", edits: [], expected: access.discCatalog.read(id).expected } as const;
+    const { previewToken } = access.discCatalog.previewCompletion(correction);
+    access.discCatalog.save({ ...correction, previewToken, acknowledge: true, mutationKey: `finish-correction-${id}` });
+    await page.getByRole("link", { name: "Cataloging", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Correct Disc Catalog" })).toBeVisible();
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
     await expect(page.getByRole("heading", { name: "Synthetic Cataloging drive" })).toBeFocused();
   } finally {

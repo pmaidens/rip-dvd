@@ -422,10 +422,15 @@ export function createApplicationOperations(
     },
     readDiscCatalogPage: (id: string, workspace: URLSearchParams, history?: URLSearchParams) => {
       const query = parseSeasonWorkspaceQuery(id, workspace);
-      return access.readConsistentSnapshot((snapshot) => ({
-        catalog: readSeasonWorkspace(snapshot, query),
-        history: history ? readDiscCatalogHistory(snapshot, id, history) : null,
-      }));
+      return access.readConsistentSnapshot((snapshot) => {
+        const catalog = readSeasonWorkspace(snapshot, query);
+        const completed = history ? readDiscCatalogHistory(snapshot, id, history) : null;
+        const targetIds = history?.has("revisionId") ? [...new Set(completed?.items.flatMap(({ dispositions }) =>
+          dispositions.flatMap((value) => value.action === "map" ? [value.mediaItemId] : [])))] : [];
+        const targetNames = new Map(targetIds.length ? snapshot.catalog.listMediaItems({ ids: targetIds })
+          .map(({ id: itemId, title }) => [itemId, title]) : []);
+        return { catalog, history: completed, targetNames };
+      });
     },
     listDiscCatalogs: (parameters: URLSearchParams) =>
       access.readConsistentSnapshot((snapshot) => listDiscCatalogs(snapshot, parameters)),
