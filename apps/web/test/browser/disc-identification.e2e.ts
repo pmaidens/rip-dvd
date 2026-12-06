@@ -722,7 +722,7 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
     const tmdbId = variant === "desktop" ? 4194 : 4294;
     identifySyntheticOutcomeDisc(access, inspection.discRecordId!, tmdbId);
     const posterBytes = readFileSync(resolve("test/browser/fixtures/synthetic-tern-season.png"));
-    const poster = await cacheSyntheticOutcomePoster(access, tmdbId, posterBytes);
+    const poster = await cacheSyntheticOutcomePoster(access, tmdbId, { bytes: posterBytes });
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
 
     const discoveries: string[] = [];
@@ -759,7 +759,7 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
     await expect(outcome.locator("time")).toBeVisible();
     await capture(page, `last-outcome-fallback-${variant}`);
     await page.unroute(`**${mediaPath}`);
-    await page.reload();
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(thumbnail).toBeVisible();
 
     access.discInspections.beginOrResume({

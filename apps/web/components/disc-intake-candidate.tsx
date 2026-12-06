@@ -604,7 +604,9 @@ export function DiscIntakeCandidate() {
           {lastOutcome && outcomeFocus && (
             <section className={styles.lastOutcome} aria-labelledby="disc-intake-last-outcome">
               <div className={styles.lastOutcomeSummary}>
-                {lastOutcome.artwork && <LastOutcomeThumbnail key={lastOutcome.artwork.versionId} url={lastOutcome.artwork.url} />}
+                {lastOutcome.artwork && <LastOutcomeThumbnail
+                  key={JSON.stringify([selected.id, outcomeFocus, lastOutcome.attemptId, lastOutcome.artwork.versionId, artworkRefresh])}
+                  url={lastOutcome.artwork.url} />}
                 <div>
                   <h3 id="disc-intake-last-outcome">Last outcome</h3>
                   <p><strong>{lastOutcome.label}</strong> · {lastOutcome.status}</p>

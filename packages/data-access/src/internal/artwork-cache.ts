@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 import { and, asc, desc, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
@@ -100,6 +100,16 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
         .all().map(({ version }) => version);
     },
     isWithdrawn,
+    async hasLocalFile(versionId) {
+      const path = versionPath(versionId);
+      if (!path) return false;
+      try {
+        return (await lstat(path)).isFile();
+      } catch (error) {
+        if (isUnavailable(error)) return false;
+        throw error;
+      }
+    },
     async hasFile(versionId) {
       return await readFile(versionId) !== null;
     },

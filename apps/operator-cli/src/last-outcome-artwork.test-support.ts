@@ -16,14 +16,20 @@ export function identifySyntheticOutcomeDisc(access: DataAccess, discRecordId: D
   });
 }
 
-export async function cacheSyntheticOutcomePoster(access: DataAccess, tmdbId: number, bytes = posterBytes) {
+export async function cacheSyntheticOutcomePoster(
+  access: DataAccess, tmdbId: number, { bytes = posterBytes, preview = false }: { bytes?: Uint8Array; preview?: boolean } = {},
+) {
   const slot = { mediaType: "movie", tmdbId, kind: "poster" } as const;
   const version = await access.artworkCache.publishVersion({
     ...slot, provider: "tmdb", providerAssetId: `/synthetic-outcome-${tmdbId}.png`,
     rendition: "w154", language: "en", contentType: "image/png", width: 154, height: 231,
   }, bytes);
-  access.artworkCache.recordDefaultDiscovery(slot, {
-    minimumWidth: 1, maximumWidth: 154, checkedAt: 1, result: "available", versionId: version.versionId,
-  });
+  if (preview) {
+    access.artworkCache.recordPreviewDiscovery({ mediaType: slot.mediaType, tmdbId }, 1, version.versionId);
+  } else {
+    access.artworkCache.recordDefaultDiscovery(slot, {
+      minimumWidth: 1, maximumWidth: 154, checkedAt: 1, result: "available", versionId: version.versionId,
+    });
+  }
   return version;
 }

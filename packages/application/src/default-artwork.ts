@@ -3,6 +3,7 @@ import {
   type ArtworkCacheAccess,
   type ArtworkDefaultSlot,
   type ArtworkDiscoveryResult,
+  type ArtworkVersion,
   type DataAccess,
   type DiscIdentificationSubject,
   type DiscRecordId,
@@ -115,13 +116,28 @@ export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecor
     const decision = access.discIdentification.find(discRecordId);
     const subject = readSubject(access, decision?.identity?.subject);
     if (!decision?.identity || !subject) return null;
-    // A 40 CSS pixel thumbnail can reuse existing renditions at up to 3× density.
-    const poster = await resolvePoster({ ...subject, kind: "poster" }, decision.identity.seasonNumber,
-      (slot) => resolveDefault(access.artworkCache, slot, 120, null));
-    if (poster.state !== "available" || access.discIdentification.find(discRecordId)?.subjectRevision !== decision.subjectRevision) {
+    const cache = access.artworkCache;
+    async function isUsable(version: ArtworkVersion) {
+      // The media route verifies the bytes. Overview polling only needs file presence.
+      return !cache.isWithdrawn(version.providerAssetId) &&
+        await cache.hasLocalFile(version.versionId).catch(() => false) && !cache.isWithdrawn(version.providerAssetId);
+    }
+    const poster = await resolvePoster({ ...subject, kind: "poster" }, decision.identity.seasonNumber, async (slot) => {
+      // A 40 CSS pixel thumbnail can reuse existing renditions at up to 3× density.
+      for (const version of cache.findDefaultFallbacks(slot, 120)) {
+        if (await isUsable(version)) return availableArtwork(version);
+      }
+      return { state: "no_asset" };
+    });
+    let artwork = poster.state === "available" ? poster : null;
+    if (!artwork) {
+      const preview = cache.findPreview(subject)?.version;
+      if (preview && await isUsable(preview)) artwork = availableArtwork(preview);
+    }
+    if (!artwork || access.discIdentification.find(discRecordId)?.subjectRevision !== decision.subjectRevision) {
       return null;
     }
-    const { versionId, url } = poster.media;
+    const { versionId, url } = artwork.media;
     return { versionId, url };
   } catch {
     return null;

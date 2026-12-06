@@ -2808,6 +2808,8 @@ export interface ArtworkCacheAccess {
   }) | null;
   findDefaultFallbacks(slot: ArtworkDefaultSlot, width: number): ArtworkVersion[];
   isWithdrawn(providerAssetId: string): boolean;
+  /** Checks for a regular cache file. Serving still verifies the digest and permission. */
+  hasLocalFile(versionId: string): Promise<boolean>;
   hasFile(versionId: string): Promise<boolean>;
   readFile(versionId: string): Promise<{ bytes: Buffer; contentType: ArtworkImageContentType } | null>;
   recordPreviewDiscovery(subject: TmdbIdentity, checkedAt: number, versionId: string | null): void;

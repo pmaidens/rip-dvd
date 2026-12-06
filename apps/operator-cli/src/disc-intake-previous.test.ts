@@ -170,6 +170,7 @@ it("projects only permitted cached artwork for the terminal outcome through the 
   const access = fixture.openAccess();
   const maintenance = new DatabaseSync(fixture.databasePath);
   vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "false");
   vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-token");
   const fetcher = vi.fn(() => { throw new Error("Last outcome must never contact the provider"); });
   vi.stubGlobal("fetch", fetcher);
@@ -194,9 +195,10 @@ it("projects only permitted cached artwork for the terminal outcome through the 
     }
 
     await expectArtwork(null);
-    const version = await cacheSyntheticOutcomePoster(access, tmdbId);
+    const version = await cacheSyntheticOutcomePoster(access, tmdbId, { preview: true });
     const reference = { versionId: version.versionId, url: `/api/artwork/media/${version.versionId}` };
     await expectArtwork(reference);
+    await cacheSyntheticOutcomePoster(access, tmdbId);
 
     vi.setSystemTime(new Date(inspection.completedAt!.getTime() + 1_000));
     access.archiveJobs.fail(claim, "Synthetic archive failure");
