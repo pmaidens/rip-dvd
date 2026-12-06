@@ -1,8 +1,10 @@
-import { createApplicationOperations } from "@rip-dvd/application";
-import { MEDIA_ITEM_KINDS, RecordNotFoundError, type DataAccess, type MediaItemId } from "@rip-dvd/data-access";
-import { parseCatalogReviewCommand } from "@rip-dvd/application";
+import { createApplicationOperations, InvalidMutationKeyError, parseCatalogReviewCommand } from "@rip-dvd/application";
+import { loadConfig } from "@rip-dvd/config";
+import { DomainInvariantError, MEDIA_ITEM_KINDS, MutationKeyConflictError, RecordNotFoundError,
+  type DataAccess, type MediaItemId } from "@rip-dvd/data-access";
 
 import { getDataAccess } from "../../../../lib/data-access";
+import { noStoreJsonResponse, runTrustedMutationRoute } from "../../../../lib/server/trusted-mutation-route";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -53,4 +55,41 @@ export async function GET(
 ): Promise<Response> {
   const { id } = await context.params;
   return createMediaItemPreviewRoute(request, id);
+}
+
+export async function updateMediaItemRoute(
+  request: Request, id: string, getAccess: () => DataAccess = getDataAccess,
+  getTrustedOrigin: () => string = () => loadConfig().webTrustedOrigin,
+) {
+  const unavailableError = "The Media Item update is unavailable.";
+  return runTrustedMutationRoute(request, {
+    method: "POST", getTrustedOrigin, notFoundError: "Media Item not found.", unavailableError,
+  }, async () => {
+    const input: unknown = await request.json().catch(() => null);
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+      Object.keys(input).some((key) => !["changes", "acknowledgedRevision", "mutationKey"].includes(key))) {
+      return noStoreJsonResponse({ error: "Provide the reviewed Media Item update." }, 400);
+    }
+    const { changes, acknowledgedRevision, mutationKey } = input as Record<string, unknown>;
+    const parsed = parseCatalogReviewCommand({ action: "update_media_item", mediaItemId: id, changes }, { mediaItemKinds: MEDIA_ITEM_KINDS });
+    if (!parsed.ok || parsed.command.action !== "update_media_item" || typeof acknowledgedRevision !== "string") {
+      return noStoreJsonResponse({ error: parsed.ok ? "Preview and acknowledge the Media Item revision." : parsed.error }, 400);
+    }
+    try {
+      return noStoreJsonResponse(createApplicationOperations(getAccess()).mutateMediaItem({
+        command: parsed.command, mutationKey, acknowledgedRevision,
+      }));
+    } catch (error) {
+      if (error instanceof InvalidMutationKeyError) return noStoreJsonResponse({ error: error.message }, 400);
+      if (error instanceof DomainInvariantError || error instanceof MutationKeyConflictError) {
+        return noStoreJsonResponse({ error: error.message }, 409);
+      }
+      if (error instanceof RecordNotFoundError) return noStoreJsonResponse({ error: "Media Item not found." }, 404);
+      return noStoreJsonResponse({ error: unavailableError }, 503);
+    }
+  });
+}
+
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  return updateMediaItemRoute(request, (await params).id);
 }

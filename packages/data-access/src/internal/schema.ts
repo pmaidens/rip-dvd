@@ -1054,6 +1054,7 @@ export const discCatalogRevisions = sqliteTable("disc_catalog_revisions", {
   layoutRevision: text("layout_revision").notNull(),
   reviewRequiredDispositions: text("review_required_dispositions", { mode: "json" })
     .$type<readonly TitleDisposition[]>().notNull(),
+  revivedTitleIds: text("revived_title_ids", { mode: "json" }).$type<readonly string[]>().notNull().default(sql`'[]'`),
   completed: integer("completed", { mode: "boolean" }).notNull(),
   reason: text("reason"),
   createdAt: createdAt(),

@@ -3808,7 +3808,7 @@ export function createDataAccessInternal(
   function inspectMediaItemImpact(
     id: MediaItemId,
     querySource: Pick<typeof database, "select"> = database,
-  ): { affectedArchiveCount: number; affectedCatalogCount: number; revision: string } {
+  ): ReturnType<CatalogAccess["inspectMediaItemImpact"]> {
     const directChildren = querySource.select({ id: mediaItems.id }).from(mediaItems)
       .where(eq(mediaItems.parentId, id)).orderBy(asc(mediaItems.id)).all()
       .map((row) => row.id);
@@ -3826,28 +3826,51 @@ export function createDataAccessInternal(
     }
     const references: Array<{ id: DiscSelectionId; archiveId: OriginalDiscArchiveId; mediaItemId: MediaItemId }> = [];
     const catalogLinks = new Map<string, DiscRecordId>();
+    const completedDiscRecords = new Set<DiscRecordId>();
     for (let offset = 0; offset < descendants.length; offset += 500) {
       const related = descendants.slice(offset, offset + 500);
       const revisions = querySource.select({
         id: discCatalogRevisions.id, discRecordId: discCatalogRevisions.discRecordId,
+        currentCompletion: discCatalogs.completedRevisionId,
       }).from(discCatalogRevisions)
         .leftJoin(discCatalogDispositions, eq(discCatalogRevisions.id, discCatalogDispositions.revisionId))
+        .leftJoin(discCatalogs, eq(discCatalogs.completedRevisionId, discCatalogRevisions.id))
         .leftJoin(legacyCatalogMigrationReceipts, eq(legacyCatalogMigrationReceipts.stagedDraftRevision, discCatalogRevisions.id))
         .where(and(isNull(legacyCatalogMigrationReceipts.key), or(inArray(discCatalogRevisions.subjectId, related),
           inArray(discCatalogDispositions.targetId, related), inArray(discCatalogDispositions.seasonId, related))))
         .groupBy(discCatalogRevisions.id).all();
-      for (const revision of revisions) catalogLinks.set(revision.id, revision.discRecordId);
+      for (const revision of revisions) {
+        catalogLinks.set(revision.id, revision.discRecordId);
+        if (revision.currentCompletion) completedDiscRecords.add(revision.discRecordId);
+      }
       references.push(...querySource.select({ id: discSelections.id,
         archiveId: discSelections.originalDiscArchiveId,
         mediaItemId: discSelections.mediaItemId }).from(discSelections)
         .where(inArray(discSelections.mediaItemId, descendants.slice(offset, offset + 500))).all());
     }
     references.sort((left, right) => left.id.localeCompare(right.id));
+    const archiveLinks = readDiscCatalogArchiveLinks(querySource, [...completedDiscRecords].sort())
+      .sort((left, right) => left.id.localeCompare(right.id) || left.discRecordId.localeCompare(right.discRecordId));
+    const archiveIds = [...new Set([
+      ...references.map(({ archiveId }) => archiveId), ...archiveLinks.map(({ id: archiveId }) => archiveId),
+    ])].sort();
+    const discRecordIds = [...new Set(catalogLinks.values())].sort();
+    const season = alias(mediaItems, "episode_naming_season");
+    const show = alias(mediaItems, "episode_naming_show");
+    const episodeNamingContext = querySource.select({
+      seasonId: season.id, seasonNumber: season.seasonNumber, seasonTitle: season.title,
+      showId: show.id, showTitle: show.title, showYear: show.year,
+    }).from(mediaItems).leftJoin(season, eq(season.id, mediaItems.parentId)).leftJoin(show, eq(show.id, season.parentId))
+      .where(and(eq(mediaItems.id, id), eq(mediaItems.kind, "episode"))).get();
     return {
-      affectedArchiveCount: new Set(references.map((reference) => reference.archiveId)).size,
-      affectedCatalogCount: new Set(catalogLinks.values()).size,
+      affectedArchiveCount: archiveIds.length,
+      affectedCatalogCount: discRecordIds.length,
+      affectedArchiveIds: archiveIds.slice(0, 100),
+      affectedDiscRecordIds: discRecordIds.slice(0, 100),
       revision: createHash("sha256").update(JSON.stringify({
         directChildren, references, ...(catalogLinks.size ? { catalogRevisions: [...catalogLinks.keys()].sort() } : {}),
+        ...(archiveLinks.length ? { archiveLinks } : {}),
+        ...(episodeNamingContext ? { episodeNamingContext } : {}),
       })).digest("hex"),
     };
   }

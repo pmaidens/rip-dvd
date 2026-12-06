@@ -1,9 +1,10 @@
 "use client";
 
 import type { ArchiveReview, ArchiveReviewPreview } from "@rip-dvd/application";
-import type { ArchivePlaybackPath, DvdTitleDamageDecision } from "@rip-dvd/data-access";
+import type { DvdTitleDamageDecision } from "@rip-dvd/data-access";
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { DecisionRejection, postDecision } from "./archive-review-request";
 import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
@@ -12,11 +13,6 @@ import styles from "./disc-intake-details.module.css";
 
 type Preview = Extract<ArchiveReviewPreview, { action: "accept_title_damage" | "withdraw_title_damage" }>;
 type Acceptance = Extract<Preview, { action: "accept_title_damage" }>;
-
-export function playbackLabel(path: ArchivePlaybackPath) {
-  const chapters = path.chapterStart === null ? "" : `, chapters ${path.chapterStart} to ${path.chapterEnd}`;
-  return `Title ${path.titleNumber}${chapters}, angle ${path.effectiveAngle}`;
-}
 
 export function DamageDecisionPaths({ snapshot }: { snapshot: DvdTitleDamageDecision["snapshot"] }) {
   const paths = snapshot.archiveReview

@@ -56,11 +56,19 @@ function parseRosterChanges(input: unknown): TvChanges["rosterChanges"] {
     if (acceptNumberedPlaceholder !== undefined) throw new InvalidTvCatalogInputError();
     return { clientRef, episodeNumber, title: text(title) };
   });
-  const provider = snapshot === undefined ? undefined : objectWithFields(snapshot, ["snapshotRef", "acceptedEntryIds"]);
+  const provider = snapshot === undefined ? undefined : objectWithFields(snapshot, ["snapshotRef", "acceptedEntryIds", "overrides"]);
   if (provider && !identifier(provider.snapshotRef)) throw new InvalidTvCatalogInputError();
+  const overrides = provider?.overrides === undefined ? undefined : list(provider.overrides, 512).map((input) => {
+    const { entryId, episodeNumber, title } = objectWithFields(input, ["entryId", "episodeNumber", "title"]);
+    if (!positiveInteger(episodeNumber)) throw new InvalidTvCatalogInputError();
+    return { entryId: text(entryId), episodeNumber, title: text(title) };
+  });
   return {
     ...(entries ? { manual: entries } : {}),
-    ...(provider ? { snapshot: { snapshotRef: provider.snapshotRef as string, acceptedEntryIds: list(provider.acceptedEntryIds, 10_000).map(text) } } : {}),
+    ...(provider ? { snapshot: {
+      snapshotRef: provider.snapshotRef as string, acceptedEntryIds: list(provider.acceptedEntryIds, 10_000).map(text),
+      ...(overrides ? { overrides } : {}),
+    } } : {}),
   };
 }
 

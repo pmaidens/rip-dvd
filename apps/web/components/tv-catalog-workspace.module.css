@@ -1,0 +1,56 @@
+.workspace { width: min(78rem, 100%); }
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.panel, .toolbar, .archive {
+  min-width: 0;
+  border: 1px solid #2c453a;
+  border-radius: .8rem;
+  background: #0b1815;
+  padding: clamp(.85rem, 2.5vw, 1.35rem);
+}
+
+.toolbar, .archive { margin-block: .85rem; }
+.archive { display: flex; flex-wrap: wrap; gap: .55rem 1rem; }
+.panel h2 { margin: 0; font-size: 1.25rem; }
+.panel h3 { margin: 0; font-size: 1rem; }
+.panel p { margin: .3rem 0; }
+.muted { color: #b4c7bf; font-size: .88rem; }
+.actions, .rowHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .45rem .75rem;
+}
+.rowHeading { justify-content: space-between; }
+.actions { margin-block: .55rem; }
+.actions button, .episodeRow button { min-height: 2.5rem; }
+.actions input[type="number"] { max-width: 5rem; }
+.fields { display: grid; gap: .8rem; }
+.fields label:not(.check), .fields select, .fields input:not([type="checkbox"]) { display: block; width: 100%; }
+.fields select, .fields input:not([type="checkbox"]) { margin-block-start: .3rem; min-height: 2.5rem; }
+.check { display: flex; align-items: baseline; gap: .55rem; margin-block: .55rem; }
+.plainList { list-style: none; padding: 0; margin: 0; }
+.titleRow, .episodeRow { border-top: 1px solid #2c453a; padding: .75rem 0; }
+.titleRow details { margin-block: .35rem; }
+.workspace summary { cursor: pointer; color: #f4d184; }
+.titleStatus { display: inline-block; color: #eac97f; font-size: .9rem; margin-block: .25rem; }
+.episodeRow { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .8rem; }
+.episodeRow > div { flex: 1 1 10rem; min-width: 0; }
+.code { min-width: 5ch; color: #eac97f; font-variant-numeric: tabular-nums; }
+.coverage { font-size: .9rem; }
+.coverage[data-coverage="cataloged_here"], .coverage[data-coverage="cataloged_elsewhere"] { color: #a9e0bb; }
+.coverage[data-coverage="conflicting"] { color: #ffc0a1; }
+.coverage[data-coverage="missing"] { color: #c2cae4; }
+.notices { padding-inline-start: 1.5rem; color: #ebcf96; }
+.primary { background-color: #f4d184; color: #1a231e; border-color: #f4d184; }
+
+@media (max-width: 48rem) {
+  .columns { grid-template-columns: minmax(0, 1fr); }
+}
+.outputPath { overflow-wrap: anywhere; }

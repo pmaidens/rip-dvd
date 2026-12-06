@@ -7,9 +7,10 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
+import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
-import { ArchiveReviewDamageDecision, DamageDecisionPaths, playbackLabel } from "./archive-review-damage-decision";
+import { ArchiveReviewDamageDecision, DamageDecisionPaths } from "./archive-review-damage-decision";
 import { DecisionRejection, postDecision } from "./archive-review-request";
 import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
 import { DamagePreviewReview } from "./damage-preview-review";

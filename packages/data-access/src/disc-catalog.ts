@@ -76,6 +76,7 @@ export interface DiscCatalogRevision {
   identifiedSeasonNumber: number | null;
   layoutRevision: string;
   reviewRequiredDispositions: readonly TitleDisposition[];
+  revivedTitleIds?: readonly string[];
   dispositions: readonly TitleDisposition[];
 }
 
@@ -142,7 +143,11 @@ export type DiscCatalogChanges = DiscCatalogWrite & (
       manual?: readonly {
         clientRef: string; episodeNumber: number; title?: string; acceptNumberedPlaceholder?: true;
       }[];
-      snapshot?: { snapshotRef: string; acceptedEntryIds: readonly string[] };
+      snapshot?: {
+        snapshotRef: string;
+        acceptedEntryIds: readonly string[];
+        overrides?: readonly { entryId: string; episodeNumber: number; title: string }[];
+      };
     };
     edits: readonly TvCatalogEdit[];
   }
@@ -204,6 +209,7 @@ export interface DiscCatalogCompletionPreview {
   futureOutputs: readonly {
     source: DiscCatalogSource;
     role: Extract<TitleDisposition, { action: "map" }>["role"];
+    titleNumber: number | null;
     relativePath: string | null;
     requiresDistinctName: boolean;
   }[];

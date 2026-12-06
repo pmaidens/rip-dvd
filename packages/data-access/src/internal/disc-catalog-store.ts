@@ -187,7 +187,7 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput, state: 
     (input.subject && canonicalJson(input.subject) !== canonicalJson(proposal.subject)) ||
     (proposal.kind === "tv_show" && input.kind === "tv_show" &&
       (canonicalJson(proposal.season) !== canonicalJson(input.season) ||
-        (input.rosterChanges && canonicalJson(proposal.rosterChanges) !== canonicalJson(input.rosterChanges))))) {
+        (input.rosterChanges && !sameProposedRoster(proposal.rosterChanges?.snapshot, input.rosterChanges.snapshot))))) {
     throw new DiscCatalogError("STALE_CATALOG_REVISION", "Review a proposal for the current Disc Catalog and Season.",
       { proposalRef });
   }
@@ -225,10 +225,19 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput, state: 
   })).map((edit) => ({ edit, evidence: { kind: "proposal" as const, proposalRef } }));
   const changes = {
     ...proposal, intent: input.intent,
+    ...(proposal.kind === "tv_show" && input.kind === "tv_show" && input.rosterChanges
+      ? { rosterChanges: input.rosterChanges } : {}),
     reviewedOtherSources: input.reviewedOtherSources ?? proposal.reviewedOtherSources,
     reviewedMovieOverlaps: input.reviewedMovieOverlaps ?? proposal.reviewedMovieOverlaps,
   };
   return { changes, edits: [...edits, ...manual] };
+}
+
+type SnapshotAdoption = NonNullable<Extract<DiscCatalogChanges, { kind: "tv_show" }>["rosterChanges"]>["snapshot"];
+
+function sameProposedRoster(proposed: SnapshotAdoption, reviewed: SnapshotAdoption) {
+  return proposed?.snapshotRef === reviewed?.snapshotRef &&
+    canonicalJson(proposed?.acceptedEntryIds ?? []) === canonicalJson(reviewed?.acceptedEntryIds ?? []);
 }
 
 function completionEffects(
@@ -553,6 +562,11 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       },
     });
     const unresolved = unresolvedTitles(layout, dispositions);
+    const unresolvedIds = new Set(unresolved);
+    const revivedTitleIds = changes.kind === "tv_show" ? [...new Set([
+      ...(state.draft?.layoutRevision === layout.revision ? state.draft.revivedTitleIds ?? [] : []),
+      ...edits.flatMap(({ edit }) => edit.action === "remove_disposition" ? [edit.layoutTitleId] : []),
+    ])].filter((id) => unresolvedIds.has(id)) : [];
     if (complete && unresolved.length) {
       throw new DiscCatalogError("CATALOGING_INCOMPLETE", "Map or dismiss every unresolved Catalog Candidate before completing.",
         { layoutTitleIds: unresolved });
@@ -571,7 +585,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
     const revision: DiscCatalogRevision = {
       id: newId(), previousRevisionId: state.draft?.id ?? null, kind: changes.kind, subjectId: subject.id,
       identificationRevision: String(latest.subjectRevision), identifiedSeasonNumber: latest.identity?.seasonNumber ?? null,
-      layoutRevision: layout.revision, dispositions: reviewed, reviewRequiredDispositions,
+      layoutRevision: layout.revision, dispositions: reviewed, reviewRequiredDispositions, revivedTitleIds,
     };
     insertCatalogRevision(transaction, state.discRecordId, revision, complete, timestamp);
     const head = {
@@ -602,8 +616,9 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         id = item.parentId;
       }
     }
+    const titleNumbers = new Map(next.layout?.titles.map(({ layoutTitleId, number }) => [layoutTitleId, number]));
     const outputs = mappings.map(({ source, role, mediaItemId }) => ({
-      source, role, relativePath: suggestedMediaOutputRelativePath({
+      source, role, titleNumber: titleNumbers.get(source.layoutTitleId) ?? null, relativePath: suggestedMediaOutputRelativePath({
         item: media.get(mediaItemId)!, mediaItemsById: media, selectionQualifier: null,
       }),
     }));
@@ -614,7 +629,6 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
     const futureOutputs = outputs.map((output) => ({ ...output, requiresDistinctName: output.relativePath !== null &&
       (paths.get(output.relativePath) ?? 0) > 1 }));
     const completed = next.completed;
-    const titleNumbers = new Map(next.layout?.titles.map(({ layoutTitleId, number }) => [layoutTitleId, number]));
     const outputByMappingId = new Map(mappings.map(({ mappingId }, index) => [mappingId, futureOutputs[index]!]));
     const movieTitles: MovieCatalogCompletionTitle[] | undefined = completed?.kind === "movie" ? completed.dispositions.map((item) => {
       const layoutTitleId = dispositionTitleId(item);

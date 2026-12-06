@@ -3,6 +3,7 @@ import {
   sameEpisodeSourceCoverage,
   type ConsistentReadAccess,
   type DiscCatalogState,
+  type DiscRecordId,
   type EpisodeSourceCoverage,
   type MediaItemId,
   type SeasonRoster,
@@ -155,22 +156,28 @@ function titleRows(state: DiscCatalogState, proposal: WorkspaceProposal) {
   });
 }
 
-function nameDispositions(access: ConsistentReadAccess, rows: ReturnType<typeof titleRows>) {
+function describeDispositions(access: ConsistentReadAccess, id: DiscRecordId, rows: ReturnType<typeof titleRows>) {
   const ids = new Set<MediaItemId>();
+  const proposalRefs = new Set<string>();
   for (const row of rows) {
     for (const disposition of [...(row.draftDispositions ?? []), ...row.completedDispositions, ...row.reviewRequiredDispositions]) {
+      if (disposition.evidence.kind === "proposal") proposalRefs.add(disposition.evidence.proposalRef);
       if (disposition.action !== "map") continue;
       ids.add(disposition.mediaItemId);
       if (disposition.seasonId) ids.add(disposition.seasonId);
     }
   }
   const items = new Map(access.catalog.listMediaItems({ ids: [...ids] }).map((item) => [item.id, item]));
-  const nameTarget = (disposition: TitleDisposition) => {
-    if (disposition.action === "dismiss") return disposition;
+  const recorded = new Map(access.seasonWorkspace.readRecordedPlacementEvidence(id, [...proposalRefs]));
+  const describe = (disposition: TitleDisposition) => {
+    const placementEvidence = disposition.evidence.kind === "proposal"
+      ? recorded.get(disposition.evidence.proposalRef)?.[layoutTitleId(disposition)] ?? [] : [];
+    if (disposition.action === "dismiss") return { ...disposition, placementEvidence };
     const item = items.get(disposition.mediaItemId);
     const season = disposition.seasonId ? items.get(disposition.seasonId) : undefined;
     return {
       ...disposition,
+      placementEvidence,
       targetName: item?.title ?? null,
       seasonNumber: season?.seasonNumber ?? null,
       episodeNumber: item?.episodeNumber ?? null,
@@ -178,9 +185,9 @@ function nameDispositions(access: ConsistentReadAccess, rows: ReturnType<typeof 
   };
   return rows.map((row) => ({
     ...row,
-    draftDispositions: row.draftDispositions?.map(nameTarget) ?? null,
-    completedDispositions: row.completedDispositions.map(nameTarget),
-    reviewRequiredDispositions: row.reviewRequiredDispositions.map(nameTarget),
+    draftDispositions: row.draftDispositions?.map(describe) ?? null,
+    completedDispositions: row.completedDispositions.map(describe),
+    reviewRequiredDispositions: row.reviewRequiredDispositions.map(describe),
   }));
 }
 
@@ -274,6 +281,8 @@ function readEpisodePage(
     .filter(({ discRecordId }) => discRecordId !== state.discRecordId)
     .sort((left, right) => left.discRecordId.localeCompare(right.discRecordId) || left.mappingId.localeCompare(right.mappingId));
   const otherByEpisode = groupById(other, ({ episodeId }) => episodeId);
+  const discLabels = new Map([...new Set(other.map(({ discRecordId }) => discRecordId))]
+    .map((id) => [id, observedDiscCatalogLabel(access, id)]));
   const completed = indexEpisodeMappings(state.completed?.dispositions ?? []);
   const draft = indexEpisodeMappings(state.draft?.dispositions ?? []);
   const review = indexEpisodeMappings(state.reviewRequiredDispositions);
@@ -297,7 +306,8 @@ function readEpisodePage(
     };
     const recordedSources = otherByEpisode.get(id) ?? [];
     const alternateSources = recordedSources.map((source) => ({
-      ...source, savedArchiveIds: archivesByDisc.get(source.discRecordId) ?? [],
+      ...source, discLabel: discLabels.get(source.discRecordId) ?? null,
+      savedArchiveIds: archivesByDisc.get(source.discRecordId) ?? [],
     }));
     const uncertainSources = migrationIssues.get(id) ?? [];
     const metadataConflicts = readMetadataConflicts(episode);
@@ -386,13 +396,16 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   }
   const seasonId = season?.id ?? null;
   const roster = seasonId ? context?.roster?.season.id === seasonId ? context.roster : access.seasonWorkspace.readRoster(seasonId) : null;
+  const showId = identifiedSubjectId ?? proposedSubjectId;
+  const seasons = identification?.kind === "tv_show" && showId && !subject.conflict
+    ? access.seasonWorkspace.listSeasons(showId, 100).flatMap(({ number, name }) => number === null ? [] : [{ number, name }]) : [];
   const readMetadataConflicts = indexEpisodeMetadataConflicts(
     roster, subject.conflict?.mediaItemId ?? null, season?.conflictingSeasonIds ?? [],
   );
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
   const proposal = season?.state === "conflicting" ? null
     : readWorkspaceProposal(access, catalog, seasonNumber, roster, identifiedSubjectId ?? proposedSubjectId, readMetadataConflicts);
-  const titles = query.collection === "roster" ? [] : nameDispositions(access, titleRows(state, proposal));
+  const titles = query.collection === "roster" ? [] : describeDispositions(access, state.discRecordId, titleRows(state, proposal));
   const migrationIssues = state.migrationIssues.map((issue) => ({ kind: "legacy_issue" as const, ...issue }));
   const coverage = seasonId ? access.seasonWorkspace.readCoverageSummary(state.discRecordId, seasonId) : null;
   const savedArchives = state.archiveIds.map((id) => ({ id }));
@@ -446,6 +459,7 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
       archiveReview: savedArchives.length ? "available" as const : "unavailable" as const,
     },
     season,
+    seasons,
     proposal: proposal?.header ?? null,
     roster: roster ? {
       revision: roster.rosterRevision,

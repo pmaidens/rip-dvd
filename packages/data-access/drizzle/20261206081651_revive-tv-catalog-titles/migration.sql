@@ -1,0 +1,1 @@
+ALTER TABLE `disc_catalog_revisions` ADD `revived_title_ids` text DEFAULT '[]' NOT NULL;
