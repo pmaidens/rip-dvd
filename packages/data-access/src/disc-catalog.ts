@@ -89,6 +89,7 @@ export interface DiscCatalogState {
   draft: DiscCatalogRevision | null;
   completed: DiscCatalogRevision | null;
   reviewRequired: boolean;
+  mappingReviewReason: "identification_changed" | "season_changed" | null;
   reviewRequiredDispositions: readonly TitleDisposition[];
   unresolvedLayoutTitleIds: readonly string[];
   migrationIssues: readonly LegacyCatalogSelectionOutcome[];

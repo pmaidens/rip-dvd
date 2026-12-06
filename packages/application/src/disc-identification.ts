@@ -3,7 +3,6 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import {
   normalizeMediaItemSearchTitle,
   RecordNotFoundError,
-  type DiscIdentificationAccess,
   type ConsistentReadAccess,
   type DataAccess,
   type DiscIdentificationIdentity,
@@ -19,6 +18,7 @@ import {
 
 import { resolveArtworkPreview } from "./artwork-previews.js";
 import { catalogDiscLabelHints, type CatalogMetadataLookup } from "./catalog-automation.js";
+import { describeCataloging } from "./disc-catalog-lifecycle.js";
 import { archivingMetric } from "./disc-intake-presentation.js";
 import { parseMutationKey } from "./mutation-key.js";
 
@@ -39,7 +39,8 @@ function requireId(value: string | undefined, label: string) {
   return value;
 }
 
-function archiveStatus(attempt: ReturnType<DiscIdentificationAccess["findArchiveAttempt"]>) {
+export function readDiscIdentificationArchive(access: ConsistentReadAccess["discIdentification"], discRecordId: DiscRecordId) {
+  const attempt = access.findArchiveAttempt(discRecordId);
   if (!attempt || attempt.requestStatus === "pending") return null;
   const { job } = attempt;
   switch (job.status) {
@@ -138,7 +139,8 @@ export function readDiscIdentification(access: ConsistentReadAccess, id: string 
     lookup: identificationLookupPresentation(decision, access.discIdentification.findLookup(discRecordId)),
     observedLabel,
     suggestedQuery: suggestedTitleQuery(observedLabel),
-    archive: archiveStatus(access.discIdentification.findArchiveAttempt(discRecordId)),
+    archive: readDiscIdentificationArchive(access.discIdentification, discRecordId),
+    cataloging: describeCataloging(access.discCatalog.read(discRecordId)),
   };
 }
 

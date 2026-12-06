@@ -443,13 +443,9 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
     observedLabel: observedDiscCatalogLabel(access, state.discRecordId),
     identification,
     identificationProvenance: state.identification.provenance,
-    identificationRevision: state.expected.identificationRevision,
     resolvedSubjectId: subject.resolved,
     proposedSubjectId,
     subjectConflict: subject.conflict,
-    draftRevision: state.expected.draftRevision,
-    completedRevisionId: state.completed?.id ?? null,
-    layoutRevision: state.expected.layoutRevision,
     savedArchives,
     inspection: { state: state.layout ? "available" as const : "unavailable" as const },
     availability: {

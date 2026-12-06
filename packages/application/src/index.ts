@@ -44,7 +44,7 @@ export {
   type DiscIdentificationCandidate, type DiscIdentificationReview,
   type DiscIdentificationSearch, type DiscIdentificationSearchResults, type DiscIdentificationPreview,
 } from "./disc-identification.js";
-import { readDiscIdentification, resolveDiscIdentificationPreview, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
+import { readDiscIdentification, readDiscIdentificationArchive, resolveDiscIdentificationPreview, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
 import { readArtworkMedia } from "./artwork-previews.js";
 import { setArtworkLanguage } from "./artwork-language.js";
 export { ARTWORK_LANGUAGES, InvalidArtworkLanguageInputError } from "./artwork-language.js";
@@ -446,7 +446,7 @@ export function createApplicationOperations(
           .map(({ id: itemId, title }) => [itemId, title]) : []);
         const tv = !history && query.collection === "titles" && catalog.identification?.kind === "tv_show" ? {
           roster: readSeasonWorkspace(snapshot, { ...query, collection: "roster", cursor: undefined }),
-          archive: readDiscIdentification(snapshot, id).archive,
+          archive: readDiscIdentificationArchive(snapshot.discIdentification, catalog.discRecordId),
         } : null;
         return { catalog, history: completed, targetNames, tv };
       });

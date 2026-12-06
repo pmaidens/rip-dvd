@@ -3,10 +3,14 @@
 import type { ResolvedDiscArtwork, DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
 import type { ArtworkPreference, DiscIdentificationDecision } from "@rip-dvd/data-access";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 
 import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
-import { archiveDetailHref, catalogReturnFocus, discCatalogHref, inspectionHref, inspectionReturnFocus, intakeTargetHref } from "../lib/disc-inspection-navigation";
+import {
+  archiveDetailHref, catalogReturnFocus, discCatalogHref, identificationReturnFocus,
+  inspectionHref, inspectionReturnFocus, intakeTargetHref,
+} from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationDialog, discIdentificationHistoryKey, type DiscIdentificationTarget } from "./disc-identification-dialog";
@@ -23,7 +27,7 @@ const focusKey = "discIntakeFocus";
 const previousCursorKey = "discIntakePreviousCursor";
 
 function catalogingLabel(actions: NonNullable<Extract<DiscIntakeDrive["insertion"], { state: "inserted" }>["cataloging"]>["actions"]) {
-  if (actions.reviewMappings) return "Review mappings";
+  if (actions.reviewMappings) return "Review title mappings";
   if (actions.resume) return "Resume Cataloging";
   if (actions.view) return "View Disc Catalog";
   return actions.start ? "Start Cataloging" : null;
@@ -259,6 +263,7 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
 }
 
 export function DiscIntakeCandidate() {
+  const router = useRouter();
   const [overview, setOverview] = useState<DiscIntakeOverview | null>(null);
   const [artworkRefresh, setArtworkRefresh] = useState(0);
   const [savedArtworkRevisions, setSavedArtworkRevisions] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -383,7 +388,8 @@ export function DiscIntakeCandidate() {
   useEffect(() => {
     if (!overview || !selection || !focusToRestore.current) return;
     const key = focusToRestore.current;
-    const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:") || key.startsWith("outcome:") || key.startsWith("cataloging:");
+    const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:") || key.startsWith("outcome:") ||
+      key.startsWith("cataloging:") || key.startsWith("identification:");
     if (recordReturn && lastKnown) return;
     focusToRestore.current = null;
     const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
@@ -468,14 +474,18 @@ export function DiscIntakeCandidate() {
     setEditor({ ...target, historyId });
   }
 
-  function dismissIdentification(saved: DiscIdentificationDecision | null) {
-    identificationReturn.current = editor;
+  function dismissIdentification(saved: DiscIdentificationDecision | null, openCataloging: boolean) {
+    identificationReturn.current = openCataloging ? null : editor;
     editing.current = false;
     setEditor(null);
     if (saved) {
       setSavedRevisions((revisions) => new Map(revisions).set(saved.discRecordId, saved.subjectRevision));
       const label = saved.identity?.title ?? editor?.label ?? "the edited disc";
       setIdentificationStatus(saved.identity ? `Identification saved for ${label}.` : `Marked ${label} unidentified.`);
+      if (openCataloging && editor) {
+        rememberFocus(identificationReturnFocus(saved.discRecordId));
+        router.push(discCatalogHref(saved.discRecordId, { drive: editor.driveId, from: "identification" }));
+      }
     }
     watcher.current?.refresh();
   }
@@ -621,6 +631,7 @@ export function DiscIntakeCandidate() {
           <DriveObservation drive={selected} lastKnown={lastKnown} identificationAction={
             recordId && insertion && <><button key={recordId} ref={identifyButton} type="button"
               data-disc-record-id={recordId} data-identification-drive-id={selected.id}
+              data-intake-focus={identificationReturnFocus(recordId)}
               onClick={() => openIdentification({
                 discRecordId: recordId, inspectionId: insertion.inspection.id, driveId: selected.id, label: insertion.label,
               })}>
@@ -651,8 +662,7 @@ export function DiscIntakeCandidate() {
           />
           {inspection && (
             <div className={styles.inspectionLinks}>
-              {cataloging && catalogAction && <Link href={discCatalogHref(cataloging.discRecordId, selected.id,
-                cataloging.actions.reviewMappings && insertion?.identification?.kind !== "tv_show" ? "dispositions" : undefined)}
+              {cataloging && catalogAction && <Link href={discCatalogHref(cataloging.discRecordId, { drive: selected.id })}
                 onNavigate={() => rememberFocus(catalogReturnFocus(cataloging.discRecordId))}
                 data-intake-focus={catalogReturnFocus(cataloging.discRecordId)}>{catalogAction}</Link>}
               <Link href={inspectionHref(inspection.id, { driveId: selected.id })}
@@ -692,7 +702,8 @@ export function DiscIntakeCandidate() {
         intakeHeading={intakeHeading} rememberFocus={rememberFocus} />}
       <TmdbCredits id="disc-intake-credits" className={styles.credits} />
     </main>
-    {editor && <DiscIdentificationDialog target={editor} driveMessage={editorDriveMessage(editor)} onDismiss={dismissIdentification} />}
+    {editor && <DiscIdentificationDialog target={editor} driveMessage={editorDriveMessage(editor)}
+      offerCataloging onDismiss={dismissIdentification} />}
     {artworkEditor && <DiscArtworkDialog target={artworkEditor} driveMessage={editorDriveMessage(artworkEditor)} onDismiss={dismissArtwork} />}
   </>);
 }

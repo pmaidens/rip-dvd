@@ -188,6 +188,7 @@ it("keeps explicit decisions and keyed results on the original record through re
     expect(await show()).toMatchObject({ exitCode: 0, result: {
       discRecordId: id, observedLabel: "Synthetic harbour disc", identity: null,
       decisionRevision: 0, subjectRevision: 0, provenance: null,
+      cataloging: { discRecordId: id, identificationRevision: "0", actions: { start: false } },
     } });
 
     access.discInspections.clearCurrent({ opticalDriveId: original.drive.id });
@@ -200,6 +201,18 @@ it("keeps explicit decisions and keyed results on the original record through re
       discRecordId: id, identity: { kind: "tv_show", title: "Lantern Harbour", seasonNumber: 0 },
       decisionRevision: 1, subjectRevision: 1, provenance: { kind: "operator", decidedAt: expect.any(String) },
     } });
+    const cataloging = {
+      discRecordId: id, identificationRevision: "1", layoutRevision: expect.any(String),
+      draftRevision: null, completedRevisionId: null, state: "not_started",
+      actions: { start: true, resume: false, view: false, reviewMappings: false },
+    };
+    expect(await show()).toMatchObject({ exitCode: 0, result: { archive: null, cataloging } });
+    expect(await fixture.run(["disc-catalog", "show", id, "--collection", "titles"])).toMatchObject({
+      exitCode: 0, result: {
+        ...cataloging, identification: { kind: "tv_show", title: "Lantern Harbour", seasonNumber: 0 },
+        savedArchives: [], season: { number: 0 }, page: { items: [{ titleNumber: 1, durationSeconds: 2700 }] },
+      },
+    });
     expect(await write("save", "synthetic-stale", manual)).toMatchObject({ exitCode: 2, result: {
       error: { code: "DISC_IDENTIFICATION_REVISION_CHANGED", message: expect.stringMatching(/reopen/i) },
     } });

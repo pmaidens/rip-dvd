@@ -56,13 +56,19 @@ export function intakeTargetHref(
   return kind === "disc-inspections" ? inspectionHref(id, options) : archiveDetailHref(kind, id, options);
 }
 
-export function discCatalogHref(id: string, driveId?: string, view?: "dispositions") {
+export function discCatalogHref(id: string, options: {
+  drive?: string; from?: "identification"; view?: "history" | "dispositions";
+  cursor?: string; revisionId?: string; seasonNumber?: string;
+} = {}) {
   const parameters = new URLSearchParams();
-  if (driveId) parameters.set("drive", driveId);
-  if (view) parameters.set("view", view);
+  for (const [key, value] of Object.entries(options)) if (value) parameters.set(key, value);
   return `/catalog/discs/${encodeURIComponent(id)}${parameters.size ? `?${parameters}` : ""}`;
 }
 
 export function catalogReturnFocus(id: string) {
   return `cataloging:${id}`;
+}
+
+export function identificationReturnFocus(id: string) {
+  return `identification:${id}`;
 }

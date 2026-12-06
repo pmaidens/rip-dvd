@@ -13,7 +13,7 @@ import { MovieDiscCatalogTitle } from "../../../../components/movie-disc-catalog
 import { TvCatalogWorkspace } from "../../../../components/tv-catalog-workspace";
 import workspaceStyles from "../../../../components/tv-catalog-workspace.module.css";
 import { getDataAccess } from "../../../../lib/data-access";
-import { candidateHref, catalogReturnFocus, discCatalogHref } from "../../../../lib/disc-inspection-navigation";
+import { candidateHref, catalogReturnFocus, discCatalogHref, identificationReturnFocus } from "../../../../lib/disc-inspection-navigation";
 import { formatDuration } from "../../../../lib/display-value";
 
 export const dynamic = "force-dynamic";
@@ -126,20 +126,17 @@ function CatalogHistory({ page, revisionId, completedRevisionId, titleNames, tar
 
 export default async function DiscCatalogPage({ params, searchParams }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ drive?: string; view?: string; revisionId?: string; cursor?: string; seasonNumber?: string }>;
+  searchParams: Promise<{ drive?: string; from?: string; view?: string; revisionId?: string; cursor?: string; seasonNumber?: string }>;
 }) {
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const driveId = typeof query.drive === "string" ? query.drive : undefined;
+  const fromIdentification = query.from === "identification";
   const revisionId = typeof query.revisionId === "string" ? query.revisionId : undefined;
   const cursor = typeof query.cursor === "string" ? query.cursor : undefined;
   const season = typeof query.seasonNumber === "string" ? query.seasonNumber : undefined;
   const view = query.view === "history" || query.view === "dispositions" ? query.view : undefined;
-  const href = (options: { view?: "history" | "dispositions"; cursor?: string; revisionId?: string; seasonNumber?: string } = {}) => {
-    const parameters = new URLSearchParams();
-    if (driveId) parameters.set("drive", driveId);
-    for (const [key, value] of Object.entries(options)) if (value) parameters.set(key, value);
-    return discCatalogHref(id) + (parameters.size ? `?${parameters}` : "");
-  };
+  const href = (options: Omit<NonNullable<Parameters<typeof discCatalogHref>[1]>, "drive" | "from"> = {}) =>
+    discCatalogHref(id, { ...options, drive: driveId, from: fromIdentification ? "identification" : undefined });
   let catalog: Show;
   let history: History | null;
   let targetNames: TargetNames;
@@ -164,9 +161,10 @@ export default async function DiscCatalogPage({ params, searchParams }: {
   const titleNames = new Map(catalog.page.items.flatMap((item) => item.kind === "title" ? [[item.layoutTitleId, item.name]] : []));
   const editMovie = catalog.identification?.kind === "movie" && view === undefined;
   const inspectedTitles = <CatalogTitles catalog={catalog} editMovie={editMovie} href={(pageCursor) => href({ view, cursor: pageCursor })} />;
+  const returnFocus = fromIdentification ? identificationReturnFocus(id) : catalogReturnFocus(id);
   return <main className={tv ? `${styles.details} ${workspaceStyles.workspace}` : styles.details}>
     <header className={styles.header}><div>
-      <Link href={candidateHref(driveId, catalogReturnFocus(id))}>Back to Disc intake</Link>
+      <Link href={candidateHref(driveId, returnFocus)}>Back to Disc intake</Link>
       <h1>{catalog.identification?.title || catalog.observedLabel || "Unidentified disc"}</h1>
       {catalog.identification?.kind === "tv_show" && catalog.observedLabel && <p>Disc label · {catalog.observedLabel}</p>}
     </div></header>
@@ -180,6 +178,10 @@ export default async function DiscCatalogPage({ params, searchParams }: {
     </dl>
     {catalog.subjectConflict && <p>The identified Media Item is unavailable. Review Disc Identification before mapping.</p>}
     {catalog.season?.state === "conflicting" && <p>The selected Season number has conflicting Catalog entries.</p>}
+    {catalog.mappingReviewReason && <p role="status">
+      {catalog.mappingReviewReason === "season_changed" ? "The identified Season changed." : "The saved identification changed."}
+      {" Review the prior title mappings before completing Cataloging."}
+    </p>}
     <IdentifyCatalogDisc key={id} id={id} label={catalog.observedLabel} editing={catalog.identification !== null}
       afterSaveHref={catalog.identification?.kind === "tv_show" && season !== undefined ? href() : undefined} />
     <nav className={styles.controls} aria-label="Disc Catalog">

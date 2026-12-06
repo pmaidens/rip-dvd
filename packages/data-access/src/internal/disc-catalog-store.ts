@@ -358,6 +358,48 @@ export function reviewContext(
   return { carry, review };
 }
 
+function identificationBeforeReview(reader: Reader, active: DiscCatalogRevision | null, identificationRevision: string) {
+  if (!active) return null;
+  if (active.identificationRevision !== identificationRevision) return active;
+  if (!active.reviewRequiredDispositions.length || !active.previousRevisionId) return null;
+
+  // Partial saves adopt the current identification revision but can leave some
+  // dispositions for review. Follow those drafts to the last earlier context.
+  const previousContext = sql`with recursive prior as (
+    select * from ${discCatalogRevisions} where ${discCatalogRevisions.id} = ${active.previousRevisionId}
+    union all
+    select parent.* from ${discCatalogRevisions} as parent
+    join prior on parent.id = prior.previous_revision_id
+    where prior.identification_revision = ${identificationRevision}
+      and json_array_length(prior.review_required_dispositions) > 0
+  ) select id from prior where identification_revision <> ${identificationRevision}`;
+  return reader.select({
+    kind: discCatalogRevisions.kind,
+    subjectId: discCatalogRevisions.subjectId,
+    identifiedSeasonNumber: discCatalogRevisions.identifiedSeasonNumber,
+  }).from(discCatalogRevisions).where(eq(discCatalogRevisions.id, sql`(${previousContext})`)).get() ?? null;
+}
+
+function mappingReviewReason(
+  reader: Reader, active: DiscCatalogRevision | null, identification: DiscIdentificationDecision, resolvedSubjectId: MediaItemId | null,
+): DiscCatalogState["mappingReviewReason"] {
+  const prior = identificationBeforeReview(reader, active, String(identification.subjectRevision));
+  if (!prior) return null;
+  const { identity } = identification;
+  if (prior.kind !== "tv_show" || identity?.kind !== "tv_show" || prior.identifiedSeasonNumber === identity.seasonNumber) {
+    return "identification_changed";
+  }
+  const provider = identity.subject?.source === "tmdb" ? identity.subject : null;
+  const subjectId = resolvedSubjectId ?? (provider && providerSubjectId(reader, { mediaType: provider.kind, tmdbId: provider.id }));
+  if (identity.subject || subjectId) {
+    return subjectId === prior.subjectId ? "season_changed" : "identification_changed";
+  }
+  // Compare the manual label for the explanation only. Carrying mappings
+  // forward still requires the resolved Media Item in reviewContext.
+  const previous = reader.select({ title: mediaItems.title }).from(mediaItems).where(eq(mediaItems.id, prior.subjectId)).get();
+  return previous?.title === identity.title ? "season_changed" : "identification_changed";
+}
+
 export function createDiscCatalogAccess(database: Database, dependencies: {
   findIdentification: (id: DiscRecordId, reader: Reader) => DiscIdentificationDecision | null;
   insertItem: InsertCatalogItem;
@@ -402,6 +444,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       expected: { identificationRevision, layoutRevision: layout?.revision ?? null, draftRevision: draft?.id ?? null },
       reviewRequired: review.length > 0 || (!completed && migrationIssues.length > 0) || (active !== null && (active.identificationRevision !== identificationRevision ||
         active.layoutRevision !== layout?.revision)),
+      mappingReviewReason: mappingReviewReason(reader, active, identification, resolvedSubjectId),
       reviewRequiredDispositions: review,
       unresolvedLayoutTitleIds: unresolvedTitles(layout, carry),
       migrationIssues,

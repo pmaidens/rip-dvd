@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { inspectSyntheticDvd } from "../../../../../operator-cli/src/disc-record.test-support";
 import { createOperatorWorkflowFixture } from "../../../../../operator-cli/src/operator-workflow.test-support";
 import { createArtworkMediaResponse } from "../../artwork/media/[versionId]/route";
+import { readDiscCatalogRoute } from "../../disc-catalogs/[id]/route";
 import { createDiscIdentificationRoute } from "./route";
 
 it("shares poster versions with the CLI and serves the immutable provider bytes", async () => {
@@ -167,12 +168,26 @@ it("uses the CLI's persisted decision, revision guard and replay at the HTTP bou
     );
 
     access.discInspections.clearCurrent({ opticalDriveId: inspected.drive.id });
+    const replacement = inspectSyntheticDvd(access, { driveName: "http-identification", durationSeconds: 1150 });
     const response = await post(save);
     expect(response.status).toBe(200);
     const committed = await response.json();
     expect(await run("save", "--key", mutationKey, "--json", JSON.stringify(input)))
       .toMatchObject({ exitCode: 0, result: committed });
-    expect(await (await get()).json()).toMatchObject(committed);
+    const identified = await (await get(inspected.inspection.id)).json();
+    expect(identified).toEqual((await run("show", "--inspection", inspected.inspection.id)).result);
+    expect(identified).toMatchObject({ ...committed, archive: null, cataloging: {
+      discRecordId: id, identificationRevision: "1", layoutRevision: expect.any(String),
+      draftRevision: null, completedRevisionId: null, actions: { start: true, reviewMappings: false },
+    } });
+    const catalogUrl = `${origin}/api/disc-catalogs/${id}?collection=titles`;
+    const catalog = await readDiscCatalogRoute(new Request(catalogUrl), id, () => access).json();
+    expect(catalog).toEqual((await fixture.run(["disc-catalog", "show", id, "--collection", "titles"])).result);
+    expect(catalog).toMatchObject({
+      ...identified.cataloging, identification: committed.identity, savedArchives: [],
+      page: { items: [{ titleNumber: 1, durationSeconds: 2700 }] },
+    });
+    expect((await get(replacement.inspection.id)).status).toBe(404);
 
     const stale = await post({ ...save, mutationKey: "synthetic-stale-http" });
     expect(stale.status).toBe(409);
