@@ -46,7 +46,15 @@ async function capture(page: Page, name: string) {
   expect(box).not.toBeNull();
   expect(box!.width).toBeLessThanOrEqual(viewport.width);
   expect(box!.height).toBeLessThanOrEqual(viewport.height);
-  if (viewport.width < 576) expect(box!.width).toBeGreaterThan(viewport.width - 25);
+  if (viewport.width < 576) {
+    expect(box!.width).toBeGreaterThan(viewport.width - 25);
+    const closeLabelLines = await page.getByRole("dialog").getByRole("button", { name: "Close" }).evaluate((button) => {
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      return text.getClientRects().length;
+    });
+    expect(closeLabelLines).toBe(1);
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
   const directory = process.env.RIP_DVD_RELEASE_REVIEW_DIR;
   if (!directory) return;

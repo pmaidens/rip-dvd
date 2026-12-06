@@ -33,6 +33,15 @@
   gap: .75rem;
 }
 
+.header > div {
+  min-width: 0;
+}
+
+.header > button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .header h2, .dialog h3 {
   margin: 0;
 }
