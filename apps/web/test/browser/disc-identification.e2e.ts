@@ -235,11 +235,14 @@ test("opens the particular saved archive from intake before Cataloging and resto
     await expect(reviewLink).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Start Cataloging" })).toHaveCount(0);
 
+    const archivePath = resolve(browserDataRoot, "originals", `synthetic-beacon-${variant}.iso`);
+    const image = Buffer.alloc(4096);
+    image.write(`Synthetic Beacon archive ${variant}`);
+    writeFileSync(archivePath, image);
     const { originalDiscArchiveId } = access.archiveJobs.publish(claim, {
-      archivePath: resolve(browserDataRoot, "originals", `synthetic-beacon-${variant}.iso`),
-      sizeBytes: 4096,
+      archivePath, sizeBytes: image.length,
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-beacon-archive"),
-      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(image.length),
     });
     const href = `/discs/archives/${originalDiscArchiveId}/review`;
     const intakeReview = `${href}?drive=${drive.id}&from=intake`;
