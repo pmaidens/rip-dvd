@@ -8,6 +8,7 @@ import type {
   CatalogReviewProposedDiscSelectionInput,
 } from "./catalog-review-types.js";
 import { formatVolumeLabel } from "./catalog-label.js";
+import type { TvSeasonProvider } from "./tv-season-provider.js";
 
 const COMBINED_SEASON_DISC_MARKER =
   /(?:^|\s)s0*(?<season>\d{1,3})d0*(?<disc>\d{1,3})(?:\s*(?:of|\/)\s*0*(?<count>\d{1,3}))?(?=\s|$)/i;
@@ -52,6 +53,7 @@ export interface CatalogMetadataLookup {
   search(query: string): Promise<CatalogMetadataSearchCandidate[]>;
   getTvDetails(id: number): Promise<CatalogMetadataTvDetails>;
   getTvSeason(id: number, seasonNumber: number): Promise<CatalogMetadataSeason>;
+  getSeasonRoster?: TvSeasonProvider["getSeasonRoster"];
 }
 
 export interface CatalogDiscHints {
@@ -240,6 +242,21 @@ export function catalogDiscLabelHints(
     discNumber,
     discCount,
   };
+}
+
+export function hasConflictingSeasonOrDiscMarkers(formattedLabel: string): boolean {
+  const numbers = {
+    season: new Set<number>(), disc: new Set<number>(), count: new Set<number>(),
+  };
+  for (const pattern of [COMBINED_SEASON_DISC_MARKER, SEASON_MARKER, DISC_MARKER]) {
+    for (const marker of formattedLabel.matchAll(new RegExp(pattern, "gi"))) {
+      for (const key of ["season", "disc", "count"] as const) {
+        const number = markerNumber(marker, key);
+        if (number !== null) numbers[key].add(number);
+      }
+    }
+  }
+  return Object.values(numbers).some((values) => values.size > 1);
 }
 
 export function catalogDiscHints(discLabel: string, titles: readonly DvdTitle[]): CatalogDiscHints {

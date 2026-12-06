@@ -185,14 +185,35 @@ export interface DiscCatalogCompletionPreview {
 
 export interface TmdbRosterSnapshot {
   tvShowTmdbId: number;
+  tmdbSeasonId?: number;
   seasonNumber: number;
   locale: string;
   fetchedAt: string;
   expiresAt: string;
   entries: readonly {
     entryId: string; tmdbEpisodeId: number; episodeNumber: number; title: string; order: number;
+    runtimeMinutes?: number | null;
   }[];
 }
+
+export type TvPlacementEvidence =
+  | { code: "BRIEF_SILENT_CLIP" }
+  | { code: "DISC_LABEL_EPISODE_RANGE"; first: number; last: number }
+  | { code: "TMDB_DVD_ORDER"; groupId: string; discNumber: number; order: number }
+  | { code: "UNIQUE_EPISODE_RUNTIME" }
+  | { code: "INSPECTED_TITLE_ORDER"; position: number }
+  | { code: "EPISODE_RUNTIME"; inspectedSeconds: number; expectedSeconds: number }
+  | { code: "OTHER_DISC_COVERAGE"; sources: readonly EpisodeSourceCoverage[] };
+
+export type DiscCatalogProposal = DiscCatalogChanges & {
+  placementEvidence?: {
+    snapshotRef: string | null;
+    status: "proposed" | "needs_review" | "unavailable";
+    revision: string;
+    questions: readonly { code: string; message: string; layoutTitleIds: readonly string[] }[];
+    titles: Readonly<Record<string, readonly TvPlacementEvidence[]>>;
+  };
+};
 
 export interface SeasonRoster {
   season: MediaItem;
@@ -220,7 +241,7 @@ export interface DiscCatalogAccess extends DiscCatalogReadAccess {
     discRecordId: DiscRecordId; mutationKey: string; expected: DiscCatalogExpected;
     completedRevisionId: string; reason?: string;
   }): DiscCatalogState;
-  recordProposal(input: DiscCatalogChanges): string;
+  recordProposal(input: DiscCatalogProposal): string;
   recordTmdbRosterSnapshot(snapshot: TmdbRosterSnapshot): string;
 }
 

@@ -12,6 +12,7 @@ import {
   DiscIntakeEvidenceError,
   DISC_CATALOG_UNAVAILABLE,
   InvalidSeasonWorkspaceQueryError,
+  InvalidTvCatalogInputError,
   StaleSeasonWorkspaceCursorError,
   PreviousDiscsListChangedError,
   InvalidDiscIdentificationInputError,
@@ -212,11 +213,11 @@ const commandDefinitions = [
   },
   {
     name: "disc-catalog",
-    description: "Read a Disc Catalog and its TV Season workspace.",
-    usage: "rip-dvd disc-catalog show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>]",
+    description: "Read a Disc Catalog, suggest TV Episode placements or accept a TV proposal.",
+    usage: "rip-dvd disc-catalog show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>] | suggest <disc-record-id> [--season-id <id>|--season-number <number>] | save-tv <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>)",
     inputs: {
-      arguments: ["show", "disc-record-id"],
-      options: ["--season-id", "--season-number", "--collection (defaults to roster)", "--limit (defaults to 20)", "--cursor"],
+      arguments: ["show|suggest|save-tv", "disc-record-id"],
+      options: ["--season-id", "--season-number", "--collection (defaults to roster)", "--limit (defaults to 20)", "--cursor", "--key", "--json", "--stdin", "--file"],
     },
     example: "rip-dvd disc-catalog show synthetic-record --season-number 2",
   },
@@ -1881,12 +1882,35 @@ async function runArtwork(args: readonly string[], io: CommandIO) {
   }
 }
 
-function runDiscCatalogShow(args: readonly string[], io: CommandIO) {
+async function runDiscCatalog(args: readonly string[], io: CommandIO) {
   const [action, id, ...flags] = args;
-  if (action !== "show") throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog show.", 2);
-  const names = {
+  if (action !== "show" && action !== "suggest" && action !== "save-tv") {
+    throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog show, suggest or save-tv.", 2);
+  }
+  if (action === "save-tv") {
+    const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], "Invalid TV Catalog write options.");
+    const mutationKey = mutationKeyFromOptions(options);
+    try {
+      const input = readStructuredObject(options, io) as Record<string, unknown> | undefined;
+      if (!input || "mutationKey" in input) throw new InvalidTvCatalogInputError();
+      return withAccess(io.openAccess, (access) => createApplicationOperations(access).saveTvCatalog(id, { ...input, mutationKey }));
+    } catch (error) {
+      if (error instanceof InvalidTvCatalogInputError || error instanceof StructuredInputError) {
+        throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+      }
+      if (error instanceof InvalidMutationKeyError) throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);
+      if (error instanceof RecordNotFoundError) throw new CommandFailure("NOT_FOUND", error.message, 2);
+      if (error instanceof MutationKeyConflictError) throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
+      if (error instanceof DiscCatalogError) throw new CommandFailure(error.code, error.message, 2, undefined, error.details);
+      throw new CommandFailure("DISC_CATALOG_UNAVAILABLE", DISC_CATALOG_UNAVAILABLE, 1);
+    }
+  }
+  const seasonOptions = {
     "--season-id": "seasonId",
     "--season-number": "seasonNumber",
+  };
+  const names = action === "suggest" ? seasonOptions : {
+    ...seasonOptions,
     "--collection": "collection",
     "--limit": "limit",
     "--cursor": "cursor",
@@ -1898,6 +1922,11 @@ function runDiscCatalogShow(args: readonly string[], io: CommandIO) {
     if (value !== undefined) parameters.set(name, value);
   }
   try {
+    if (action === "suggest") {
+      const { getLookup = configuredTmdbCatalogLookup } = io;
+      return await withAccessAsync(io.openAccess, (access) =>
+        createApplicationOperations(access).suggestTvCatalog(id, parameters, getLookup));
+    }
     return withAccess(io.openAccess, (access) => createApplicationOperations(access).readSeasonWorkspace(id, parameters));
   } catch (error) {
     if (error instanceof InvalidSeasonWorkspaceQueryError) throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
@@ -2598,7 +2627,7 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     }
     if (name === "disc-catalog") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
-        ? help(name) : runDiscCatalogShow(rest, io));
+        ? help(name) : await runDiscCatalog(rest, io));
       return 0;
     }
     if (name === "disc-identification") {

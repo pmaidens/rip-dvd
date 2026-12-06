@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { canonicalJson } from "../canonical-json.js";
@@ -117,6 +117,16 @@ export function adoptSeasonRoster(input: {
       snapshot.seasonNumber !== roster.season.seasonNumber || Date.parse(snapshot.expiresAt) <= timestamp.getTime()) {
       throw new DiscCatalogError("STALE_CATALOG_REVISION", "Select a current TMDB roster for this Show and Season.",
         { seasonId, snapshotRef });
+    }
+    if (snapshot.tmdbSeasonId !== undefined) {
+      const adoptedSeason = sql`json_extract(${tmdbRosterSnapshots.value}, '$.tmdbSeasonId')`;
+      const conflict = transaction.select({ episodeId: episodeRosterMetadata.episodeId })
+        .from(episodeRosterMetadata)
+        .innerJoin(mediaItems, eq(mediaItems.id, episodeRosterMetadata.episodeId))
+        .innerJoin(tmdbRosterSnapshots, eq(tmdbRosterSnapshots.id, episodeRosterMetadata.snapshotRef))
+        .where(and(eq(mediaItems.parentId, seasonId), sql`${adoptedSeason} <> ${snapshot.tmdbSeasonId}`)).get();
+      if (conflict) throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT",
+        "The TMDB snapshot identifies a different Season from the adopted roster.", { seasonId, snapshotRef, episodeId: conflict.episodeId });
     }
     const byEntryId = new Map(snapshot.entries.map((entry) => [entry.entryId, entry]));
     for (const entryId of acceptedEntryIds) {

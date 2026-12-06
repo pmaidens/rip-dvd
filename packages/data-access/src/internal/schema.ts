@@ -1,4 +1,4 @@
-import type { DiscCatalogChanges, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
+import type { DiscCatalogProposal, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
 import type { DiscIdentificationLookup, DiscIdentificationLookupReason, DiscIdentificationMatchEvidence } from "../disc-identification-lookup.js";
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
@@ -1085,7 +1085,7 @@ export const discCatalogIdentificationSubjects = sqliteTable("disc_catalog_ident
 
 export const discCatalogProposals = sqliteTable("disc_catalog_proposals", {
   id: text("id").notNull().primaryKey(),
-  input: text("input", { mode: "json" }).$type<DiscCatalogChanges>().notNull(),
+  input: text("input", { mode: "json" }).$type<DiscCatalogProposal>().notNull(),
 }, (table) => [check("disc_catalog_proposals_id_not_null", sql`${table.id} is not null`)]);
 
 export const tmdbRosterSnapshots = sqliteTable("tmdb_roster_snapshots", {

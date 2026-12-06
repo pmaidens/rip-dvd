@@ -4,33 +4,20 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 import { alias } from "drizzle-orm/sqlite-core";
 
 import type {
-  DiscCatalogExpected, DiscCatalogKind, DiscCatalogState, EpisodeOverlapReview, LegacyCatalogMigrationUnit, TitleDisposition, TmdbRosterSnapshot,
+  DiscCatalogState, EpisodeOverlapReview, LegacyCatalogMigrationUnit, TitleDisposition, TmdbRosterSnapshot,
 } from "../disc-catalog.js";
 import { DiscCatalogError } from "../errors.js";
 import type { DiscRecordId, MediaItemId, OriginalDiscArchiveId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { checkProposedTvSources, evaluateAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { readSeasonRoster } from "./disc-catalog-roster.js";
-import { episodeCoverage, reviewContext } from "./disc-catalog-store.js";
+import { discCatalogProposalScope, episodeCoverage, findDiscCatalogProposal, reviewContext, type DiscCatalogProposalScope } from "./disc-catalog-store.js";
 import {
   discCatalogDispositions, discCatalogProposals, discCatalogs, discSelections, episodeRosterMetadata,
   legacyCatalogAssociation, legacyCatalogSelectionLinks, mediaItems, tmdbRosterSnapshots,
 } from "./schema.js";
 
 type Reader = Pick<ReturnType<typeof drizzle>, "select">;
-
-type ProposalScope = { discRecordId: DiscRecordId; expected: DiscCatalogExpected; kind: DiscCatalogKind };
-
-function proposalScope({ discRecordId, expected, kind }: ProposalScope) {
-  const changes = discCatalogProposals.input;
-  return and(
-    sql`json_extract(${changes}, '$.discRecordId') = ${discRecordId}`,
-    sql`json_extract(${changes}, '$.kind') = ${kind}`,
-    sql`json_extract(${changes}, '$.expected.identificationRevision') = ${expected.identificationRevision}`,
-    sql`json_extract(${changes}, '$.expected.layoutRevision') is ${expected.layoutRevision}`,
-    sql`json_extract(${changes}, '$.expected.draftRevision') is ${expected.draftRevision}`,
-  );
-}
 
 const unresolvedLegacySource = and(
   eq(discSelections.isCatalogActive, true),
@@ -142,7 +129,7 @@ export function createSeasonWorkspaceReads(
         .orderBy(asc(legacyCatalogSelectionLinks.selectionId)).all()
         .flatMap(({ discRecordId, outcome }) => outcome.status === "unresolved" ? [{ discRecordId, ...outcome }] : []);
     },
-    findProposedSeasonContext(input: Omit<ProposalScope, "kind"> & {
+    findProposedSeasonContext(input: Omit<DiscCatalogProposalScope, "kind"> & {
       knownShowId: MediaItemId | null;
       seasonId?: MediaItemId;
       seasonNumber: number | null;
@@ -162,27 +149,17 @@ export function createSeasonWorkspaceReads(
         .leftJoin(season, and(eq(season.parentId, show.id), eq(season.kind, "season"),
           eq(season.id, sql`json_extract(${changes}, '$.season.seasonId')`)))
         .where(and(
-          proposalScope({ ...input, kind: "tv_show" }),
+          discCatalogProposalScope({ ...input, kind: "tv_show" }),
           input.knownShowId ? sql`(${showChoice} is null or ${showChoice} = ${input.knownShowId})` : undefined,
           input.seasonId ? eq(season.id, input.seasonId) : input.seasonNumber === null ? undefined
             : sql`${seasonNumber} = ${input.seasonNumber}`,
           sql`${seasonNumber} is not null`,
         )).orderBy(desc(sql`${discCatalogProposals}.rowid`)).limit(1).get() ?? null;
     },
-    findCurrentProposal(input: ProposalScope & {
+    findCurrentProposal(input: DiscCatalogProposalScope & {
       season: { id: MediaItemId; rosterRevision: string } | { number: number } | null;
     }) {
-      const { kind, season } = input;
-      if (kind === "tv_show" && !season) return null;
-      const changes = discCatalogProposals.input;
-      const seasonFilter = season && ("id" in season
-        ? sql`json_extract(${changes}, '$.season.seasonId') = ${season.id}
-          and json_extract(${changes}, '$.season.expectedRosterRevision') = ${season.rosterRevision}`
-        : sql`json_extract(${changes}, '$.season.seasonNumber') = ${season.number}`);
-      return reader.select().from(discCatalogProposals).where(and(
-        proposalScope(input),
-        seasonFilter ?? undefined,
-      )).orderBy(desc(sql`rowid`)).limit(1).get() ?? null;
+      return findDiscCatalogProposal(reader, input);
     },
     findProviderEpisodes(tmdbIds: readonly number[]) {
       return reader.select({ id: episodeRosterMetadata.episodeId, tmdbId: episodeRosterMetadata.tmdbEpisodeId })
@@ -203,6 +180,7 @@ export function createSeasonWorkspaceReads(
         episodeId: episodeRosterMetadata.episodeId,
         entry,
         tvShowTmdbId: sql<number>`json_extract(${value}, '$.tvShowTmdbId')`,
+        tmdbSeasonId: sql<number | null>`json_extract(${value}, '$.tmdbSeasonId')`,
         seasonNumber: sql<number>`json_extract(${value}, '$.seasonNumber')`,
         locale: sql<string>`json_extract(${value}, '$.locale')`,
         fetchedAt: sql<string>`json_extract(${value}, '$.fetchedAt')`,

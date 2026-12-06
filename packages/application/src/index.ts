@@ -46,6 +46,9 @@ export {
 } from "./season-workspace-query.js";
 import { parseSeasonWorkspaceQuery } from "./season-workspace-query.js";
 import { readSeasonWorkspace } from "./season-workspace.js";
+import { saveTvCatalog } from "./tv-catalog-write.js";
+import { suggestTvCatalog } from "./tv-catalog-suggestion.js";
+import type { TvSeasonProvider } from "./tv-season-provider.js";
 import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
@@ -306,6 +309,7 @@ export function toEncodingProfileDto(profile: EncodingProfile) {
 }
 
 export { generateMutationKey, InvalidMutationKeyError, parseMutationKey };
+export { InvalidTvCatalogInputError } from "./tv-catalog-write.js";
 export {
   describeArchiveRequestWaitingStatus,
   type PresentedArchiveRequestWaitingStatus,
@@ -414,6 +418,9 @@ export function createApplicationOperations(
       const query = parseSeasonWorkspaceQuery(id, parameters);
       return access.readConsistentSnapshot((snapshot) => readSeasonWorkspace(snapshot, query));
     },
+    saveTvCatalog: (id: string | undefined, input: unknown) => saveTvCatalog(access, id, input),
+    suggestTvCatalog: (id: string | undefined, parameters: URLSearchParams, getProvider: () => Partial<TvSeasonProvider> | null) =>
+      suggestTvCatalog(access, id, parameters, getProvider),
     searchDiscIdentification: (
       id: string | undefined, input: { query?: string; source?: string },
       getLookup: () => Pick<CatalogMetadataLookup, "search"> | null,

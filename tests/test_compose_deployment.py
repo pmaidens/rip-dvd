@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import re
 import shlex
@@ -7,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -370,6 +372,12 @@ class ComposeDeploymentTests(unittest.TestCase):
         self.assertNotIn("depends_on", service)
         self.assertIn("TMDB_API_KEY", service["environment"])
         self.assertIn("TMDB_API_TOKEN", service["environment"])
+
+    def test_tv_catalog_locale_reaches_both_operator_adapters(self) -> None:
+        with mock.patch.dict(os.environ, {"TMDB_CATALOG_LOCALE": "fr-CA"}):
+            services = compose_config("maintenance")["services"]
+        for name in ("web", "operator-cli"):
+            self.assertEqual(services[name]["environment"]["TMDB_CATALOG_LOCALE"], "fr-CA")
 
     def test_web_builder_has_archive_worker_test_dependencies_only_at_build_time(
         self,
