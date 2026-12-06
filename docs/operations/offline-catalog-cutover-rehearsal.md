@@ -1,6 +1,6 @@
 # Rehearse the offline Disc Catalog cutover
 
-Use a disposable Docker project with synthetic media before scheduling the
+Use disposable Docker volumes with synthetic media before scheduling the
 maintenance window. Pin a staging release that still supports the legacy
 Catalog Review contract and a candidate that supports offline
 `legacy-catalog-migration plan` and `apply`. Each release needs its own
@@ -41,14 +41,16 @@ containers and volumes on exit.
    Stop and reconciliation rules for Archive Image Ownership and source
    helpers. Wait for publication and other file writers to finish. The
    rehearsal demonstrates the stop gate with a queued Encode Job and cancels
-   it before starting the workers.
+   it before starting the workers. It checks a held Archive Image Ownership
+   lock and waits for a synthetic helper to close its file descriptors.
 2. Stop web and all workers. Stop standalone CLI and maintenance writers and
    verify their exit. Check the containers and processes with access to the
    SQLite, Originals and media volumes. If a helper or open writer remains,
    postpone the cutover. Take a SQLite backup after shutdown. Verify its
    mode is `0600` and run `integrity_check` and `foreign_key_check`.
-3. Allow only the candidate's maintenance processes to mount the database.
-   Apply the candidate schema, review the migration plan, then apply the
+3. Revoke the prior release's access to the database before granting access
+   to the candidate's maintenance processes. Apply the candidate schema,
+   review the migration plan, then apply the
    reviewed units. If interrupted, keep the runtimes stopped and inspect the
    plan before resuming. Match the applied outcomes against the dry run.
    Check retained legacy rows and published file digests, SQLite integrity
@@ -57,7 +59,7 @@ containers and volumes on exit.
 4. Record a go decision only after offline verification passes. Start the
    matched web and workers and invoke the matching CLI. Check image identity,
    health, worker readiness and replacement reads before reopening operator
-   access. Remove the prior release's mount of the live database. The
+   access. Recheck that the prior release cannot mount the live database. The
    rehearsal stages the candidate in a separate database volume and inspects
    the attached containers to verify this boundary. Only the candidate and
    its maintenance tools use that volume.
