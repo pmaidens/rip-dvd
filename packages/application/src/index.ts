@@ -1201,7 +1201,13 @@ export * from "./dvd-title-damage-acceptance-withdrawal-preview-token.js";
 export * from "./archive-request-input.js";
 export type { MediaItemCommand } from "./media-item-operations.js";
 export * from "./catalog-automation.js";
-export { configuredTmdbCatalogLookup, createTmdbCatalogLookup, tmdbCredentialFromEnvironment, type TmdbCredential } from "./tmdb-catalog-adapter.js";
+export {
+  configuredTmdbCatalogLookup,
+  createTmdbCatalogLookup,
+  tmdbCredentialFromEnvironment,
+  type DiscIdentificationProvider,
+  type TmdbCredential,
+} from "./tmdb-catalog-adapter.js";
 export { suggestCatalogReview } from "./catalog-suggestion.js";
 export { executeDiscSelectionCommand, previewDiscSelection, previewDiscSelectionChange } from "./disc-selection-operations.js";
 export { InvalidEncodeJobInputError } from "./encode-jobs.js";
