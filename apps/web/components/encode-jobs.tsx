@@ -225,7 +225,8 @@ function worklistAction(
       reason: recoveryConflict.message,
     };
   }
-  const outputBlocker = blockingReasons?.find(({ code }) => code === "ENCODE_OUTPUT_PATH_UNAVAILABLE");
+  const outputBlocker = blockingReasons?.find(({ code }) =>
+    code === "ENCODE_OUTPUT_PATH_UNAVAILABLE" || code === "ENCODE_OUTPUT_PATH_RESERVED");
   if (outputBlocker) {
     return { kind: "unavailable", label: "Output unavailable", reason: outputBlocker.message };
   }

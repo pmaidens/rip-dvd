@@ -601,7 +601,7 @@ export function encodeRequeueDestinationBlocker(
 ) {
   return encodeRequeueOutputBlockingReason(job.outputPath, mediaLibraryPath) ??
     (access.encodeJobs.hasReservedOutputPathConflict(job) ? {
-      code: "INVALID_TRANSITION", message: "Encode Job output is reserved by another job.",
+      code: "ENCODE_OUTPUT_PATH_RESERVED", message: "Encode Job output is reserved by another job.",
     } : null);
 }
 

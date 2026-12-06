@@ -455,12 +455,27 @@ describe("EncodeJobsView", () => {
       }, true),
       bindingBlockingReasons: [{ code: "ENCODE_OUTPUT_PATH_UNAVAILABLE", message: "The stored output is outside the media library." }],
     };
+    const reservedSelection = {
+      ...selection("reserved", "Reserved output row", {
+        id: "reserved-job" as EncodeJobId,
+        encodingProfileId: profileId,
+        outputPath: "/media/movies/Synthetic reserved.mkv",
+        status: "failed",
+        queueAvailable: false,
+      }),
+      queueAction: {
+        eligible: false,
+        reason: "Encode Job output is reserved by another job.",
+        blockingReasons: [{ code: "ENCODE_OUTPUT_PATH_RESERVED", message: "Encode Job output is reserved by another job." }],
+      },
+    };
     const rows = [
       newSelection,
       failedSelection,
       completedSelection,
       runningSelection,
       unavailableSelection,
+      reservedSelection,
     ].map((candidate) => ({
       selection: candidate,
       outputPath: candidate.logicalJob?.outputPath ??
@@ -522,6 +537,7 @@ describe("EncodeJobsView", () => {
     expect(html).toContain("Running");
     expect(html).toContain("Output unavailable");
     expect(html).toContain("The stored output is outside the media library.");
+    expect(html).toContain("Encode Job output is reserved by another job.");
     expect(html).toContain("DVD library, version 2 · Completed");
     expect(html).toContain(
       "The existing logical Encode Job retains this output reservation.",

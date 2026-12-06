@@ -1819,6 +1819,7 @@ it("manages Encode Jobs through keyed commands and retains replay and later hist
       id: selection.id,
       queueAction: expect.objectContaining({
         name: "requeue", eligible: false,
+        blockingReasons: [expect.objectContaining({ code: "ENCODE_OUTPUT_PATH_RESERVED" })],
         alternate: expect.objectContaining(alternateAction),
       }),
     })]) });
