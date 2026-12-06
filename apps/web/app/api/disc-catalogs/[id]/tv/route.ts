@@ -1,5 +1,5 @@
 import {
-  createApplicationOperations, DISC_CATALOG_UNAVAILABLE, InvalidMutationKeyError, InvalidTvCatalogAcceptanceError,
+  createApplicationOperations, DISC_CATALOG_UNAVAILABLE, InvalidMutationKeyError, InvalidTvCatalogInputError,
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
 import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError, type DataAccess } from "@rip-dvd/data-access";
@@ -20,9 +20,9 @@ export async function saveTvCatalogRoute(
   }, async () => {
     try {
       const input: unknown = await request.json().catch(() => null);
-      return noStoreJsonResponse(createApplicationOperations(getAccess()).acceptTvCatalog(id, input));
+      return noStoreJsonResponse(createApplicationOperations(getAccess()).saveTvCatalog(id, input));
     } catch (error) {
-      if (error instanceof InvalidTvCatalogAcceptanceError) return failure("INVALID_ARGUMENTS", error.message, 400);
+      if (error instanceof InvalidTvCatalogInputError) return failure("INVALID_ARGUMENTS", error.message, 400);
       if (error instanceof InvalidMutationKeyError) return failure("INVALID_MUTATION_KEY", error.message, 400);
       if (error instanceof RecordNotFoundError) return failure("NOT_FOUND", error.message, 404);
       if (error instanceof MutationKeyConflictError) return failure("MUTATION_KEY_CONFLICT", error.message, 409);

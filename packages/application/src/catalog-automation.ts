@@ -244,6 +244,21 @@ export function catalogDiscLabelHints(
   };
 }
 
+export function hasConflictingSeasonOrDiscMarkers(formattedLabel: string): boolean {
+  const numbers = {
+    season: new Set<number>(), disc: new Set<number>(), count: new Set<number>(),
+  };
+  for (const pattern of [COMBINED_SEASON_DISC_MARKER, SEASON_MARKER, DISC_MARKER]) {
+    for (const marker of formattedLabel.matchAll(new RegExp(pattern, "gi"))) {
+      for (const key of ["season", "disc", "count"] as const) {
+        const number = markerNumber(marker, key);
+        if (number !== null) numbers[key].add(number);
+      }
+    }
+  }
+  return Object.values(numbers).some((values) => values.size > 1);
+}
+
 export function catalogDiscHints(discLabel: string, titles: readonly DvdTitle[]): CatalogDiscHints {
   const hints = catalogDiscLabelHints(discLabel);
   return { ...hints, query: hints.query || hints.formattedLabel, likelyKind: likelyDiscKind(titles) };

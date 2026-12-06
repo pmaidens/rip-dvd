@@ -12,7 +12,7 @@ import {
   DiscIntakeEvidenceError,
   DISC_CATALOG_UNAVAILABLE,
   InvalidSeasonWorkspaceQueryError,
-  InvalidTvCatalogAcceptanceError,
+  InvalidTvCatalogInputError,
   StaleSeasonWorkspaceCursorError,
   PreviousDiscsListChangedError,
   InvalidDiscIdentificationInputError,
@@ -214,7 +214,7 @@ const commandDefinitions = [
   {
     name: "disc-catalog",
     description: "Read a Disc Catalog, suggest TV Episode placements or accept a TV proposal.",
-    usage: "rip-dvd disc-catalog show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>] | suggest <disc-record-id> [--season-id <id>|--season-number <number>] | save-tv <disc-record-id> --key <key> (--json <acceptance>|--stdin|--file <path>)",
+    usage: "rip-dvd disc-catalog show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>] | suggest <disc-record-id> [--season-id <id>|--season-number <number>] | save-tv <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>)",
     inputs: {
       arguments: ["show|suggest|save-tv", "disc-record-id"],
       options: ["--season-id", "--season-number", "--collection (defaults to roster)", "--limit (defaults to 20)", "--cursor", "--key", "--json", "--stdin", "--file"],
@@ -1888,14 +1888,14 @@ async function runDiscCatalog(args: readonly string[], io: CommandIO) {
     throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog show, suggest or save-tv.", 2);
   }
   if (action === "save-tv") {
-    const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], "Invalid TV Catalog acceptance options.");
+    const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], "Invalid TV Catalog write options.");
     const mutationKey = mutationKeyFromOptions(options);
     try {
       const input = readStructuredObject(options, io) as Record<string, unknown> | undefined;
-      if (!input || "mutationKey" in input) throw new InvalidTvCatalogAcceptanceError();
-      return withAccess(io.openAccess, (access) => createApplicationOperations(access).acceptTvCatalog(id, { ...input, mutationKey }));
+      if (!input || "mutationKey" in input) throw new InvalidTvCatalogInputError();
+      return withAccess(io.openAccess, (access) => createApplicationOperations(access).saveTvCatalog(id, { ...input, mutationKey }));
     } catch (error) {
-      if (error instanceof InvalidTvCatalogAcceptanceError || error instanceof StructuredInputError) {
+      if (error instanceof InvalidTvCatalogInputError || error instanceof StructuredInputError) {
         throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
       }
       if (error instanceof InvalidMutationKeyError) throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);

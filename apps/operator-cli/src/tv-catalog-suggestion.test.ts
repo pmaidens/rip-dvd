@@ -131,6 +131,12 @@ it("uses DVD group placement for first, middle and last discs with gaps in catal
     expect(roster.episodes).toHaveLength(6);
     expect(access.discCatalog.readEpisodeCoverage(roster.episodes.map(({ id }) => id))).toHaveLength(6);
 
+    const otherEdition = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1_OF_2", [1509, 1519]);
+    expect((await suggest(fixture, otherEdition, lookup)).result).toMatchObject({
+      acceptance: null, questions: [expect.objectContaining({ code: "DVD_GROUP_DISC_COUNT_CONFLICT" })],
+      titles: [{ action: "review" }, { action: "review" }],
+    });
+
     const alternate = seedDisc(access, "SYNTHETIC_RAILWAY_S1D2_ALTERNATE", [1504, 1514]);
     expect((await suggest(fixture, alternate, lookup)).result).toMatchObject({
       status: "unavailable",
@@ -326,6 +332,10 @@ it("refuses a proposal after a successful refresh finds conflicting DVD order", 
       ]) }), expect.objectContaining({ action: "review" })],
     });
 
+    const partialOutage = provider(roster, { [groupListPath]: undefined });
+    expect((await suggest(fixture, id, partialOutage)).result).toMatchObject({
+      acceptance: null, questions: expect.arrayContaining([expect.objectContaining({ code: "PROVIDER_ORDER_UNAVAILABLE" })]),
+    });
     const expired = await fixture.run([
       "disc-catalog", "save-tv", id, "--key", "accept-superseded-placement", "--json", JSON.stringify(first.acceptance),
     ]);
@@ -340,6 +350,9 @@ it("refuses a proposal after a successful refresh finds conflicting DVD order", 
 it.each([
   { label: "SYNTHETIC_RAILWAY_S1D1_BONUS", durations: [1500, 2400], roster: [["One", 25], ["Two", 40]] as const, reason: "EXTRAS_DISC_LABEL" },
   { label: "SYNTHETIC_RAILWAY_S1D1_E1-E1", durations: [4], roster: [["One", 1]] as const, reason: "TITLE_LAYOUT_DOES_NOT_MATCH_ORDER" },
+  { label: "SYNTHETIC_RAILWAY_S1D1_E1-E2", durations: [1100, 1440, 1450], roster: [["One", 24], ["Two", 24]] as const, reason: "TITLE_LAYOUT_DOES_NOT_MATCH_ORDER" },
+  { label: "SYNTHETIC_RAILWAY_S1D1_E1-E2_E2-E3", durations: [1440, 1450], roster: [["One", 24], ["Two", 24], ["Three", 24]] as const, reason: "CONFLICTING_EPISODE_ORDER" },
+  { label: "SYNTHETIC_RAILWAY_S1D1_S2D2", durations: [1440, 1450], roster: [["One", 24], ["Two", 24]] as const, reason: "DISC_LABEL_CONTEXT_CONFLICT" },
 ])("keeps suspicious inspected titles open for $reason", async ({ label, durations, roster, reason }) => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();
@@ -383,6 +396,48 @@ it("uses reviewed extras to narrow the remaining Episode placement", async () =>
       titles: [{ action: "map", episode: { episodeNumber: 2 } }, { action: "retained" },
         { action: "map", episode: { episodeNumber: 3 } }],
     });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("saves verified local dispositions through the CLI when the metadata provider is unavailable", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const id = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1", [1440, 180]);
+    const state = access.discCatalog.read(id);
+    const result = await suggest(fixture, id, null);
+    expect(result.result).toMatchObject({ status: "unavailable", providerState: "unavailable", acceptance: null });
+    const write = {
+      kind: "tv_show", intent: "save_draft", expected: state.expected,
+      subject: { create: { title: "Verified Local Show" } }, season: { seasonNumber: 1, create: true },
+      rosterChanges: { manual: [{ clientRef: "verified-episode", episodeNumber: 1, acceptNumberedPlaceholder: true }] },
+      edits: [{
+        action: "map", role: "episode", source: { kind: "whole_title", layoutTitleId: state.layout!.titles[0]!.layoutTitleId },
+        target: { clientRef: "verified-episode" },
+      }],
+    };
+    const save = (mutationKey: string, input: object) => fixture.run([
+      "disc-catalog", "save-tv", id, "--key", mutationKey, "--json", JSON.stringify(input),
+    ]);
+    const draft = await save("save-local-draft", write);
+    expect(draft.exitCode).toBe(0);
+    expect(draft.result).toMatchObject({ schemaVersion: 1, archiveIds: [], unresolvedLayoutTitleIds: [state.layout!.titles[1]!.layoutTitleId] });
+    const current = access.discCatalog.read(id);
+    const mapping = current.draft!.dispositions.find((item) => item.action === "map");
+    const season = access.discCatalog.readRoster(mapping!.seasonId!);
+    const completed = await save("complete-local-catalog", {
+      kind: "tv_show", intent: "complete", expected: current.expected,
+      season: { seasonId: season.season.id, expectedRosterRevision: season.rosterRevision },
+      edits: [{ action: "dismiss", layoutTitleId: state.layout!.titles[1]!.layoutTitleId, reason: "Verified navigation menu" }],
+    });
+    expect(completed.exitCode).toBe(0);
+    expect(completed.result).toMatchObject({
+      schemaVersion: 1, archiveIds: [], completed: { dispositions: [{ action: "map" }, { action: "dismiss" }] },
+    });
+    expect(season.episodes).toMatchObject([{ title: "Episode 1", missingName: true }]);
   } finally {
     access.close();
     fixture.dispose();

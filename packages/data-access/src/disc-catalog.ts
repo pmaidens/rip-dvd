@@ -235,7 +235,7 @@ export interface DiscCatalogReadAccess {
 }
 
 export interface DiscCatalogAccess extends DiscCatalogReadAccess {
-  save(input: SaveDiscCatalogInput, options?: { requireSuggestedCompletion?: true }): DiscCatalogSaveResult;
+  save(input: SaveDiscCatalogInput): DiscCatalogSaveResult;
   previewCompletion(input: PreviewDiscCatalogInput): DiscCatalogCompletionPreview;
   reopen(input: {
     discRecordId: DiscRecordId; mutationKey: string; expected: DiscCatalogExpected;

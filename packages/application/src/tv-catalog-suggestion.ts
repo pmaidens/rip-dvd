@@ -32,6 +32,7 @@ const questionMessages: Readonly<Record<string, string>> = {
   PROVIDER_UNAVAILABLE: "The provider roster could not be loaded. Use the local Season Roster or enter verified details.",
   PROVIDER_ROSTER_GAPS: "Review the missing or unnamed provider Episodes before adopting their details.",
   PROVIDER_ORDER_UNAVAILABLE: "DVD Episode Group evidence could not be loaded.",
+  DVD_GROUP_DISC_COUNT_CONFLICT: "The disc label and DVD Episode Group name different numbers of discs. Verify the edition.",
   PROVIDER_IDENTITY_CONFLICT: "Review the conflicting provider or local Episode identities.",
   PROVIDER_SEASON_IDENTITY_CHANGED: "The provider returned a different Season identity. Verify the Show and Season before using the refreshed roster.",
   LABEL_NUMBER_CHANGED: "Provider Episode numbers changed since the roster was adopted. Confirm which Episode the label refers to.",
@@ -180,7 +181,6 @@ function proposeCatalog(
   const questions = [];
   if (providerState === "unavailable") questions.push(question("PROVIDER_UNAVAILABLE"));
   if (providerState === "local_only") questions.push(question("LOCAL_CATALOG_ONLY"));
-  if (provider && provider.dvdGroups === null) questions.push(question("PROVIDER_ORDER_UNAVAILABLE"));
 
   const reconciled = reconcileRoster(access, roster, provider);
   const providerHasGaps = provider && (provider.episodes.length === 0 ||
@@ -199,7 +199,9 @@ function proposeCatalog(
     return retained?.action === "map" && retained.role === "episode" && retained.seasonId === roster?.season.id;
   });
   const placement = provider && reconciled.uniqueProviderEntries && !reconciled.providerSeasonChanged
-    ? proposeEpisodePlacement({ titles: titlesForPlacement, label: context.label, seasonNumber, provider }) : null;
+    ? proposeEpisodePlacement({
+      titles: titlesForPlacement, label: context.label, showTitle: context.identity!.title, seasonNumber, provider,
+    }) : null;
   const coverage = access.discCatalog.readEpisodeCoverage(roster?.episodes.map(({ id }) => id) ?? [])
     .filter(({ discRecordId }) => discRecordId !== state.discRecordId);
   const edits: TvCatalogEdit[] = [];

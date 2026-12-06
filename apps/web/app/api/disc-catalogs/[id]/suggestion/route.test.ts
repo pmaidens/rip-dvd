@@ -43,7 +43,9 @@ it("returns the same inspected Episode proposal and argument errors as the JSON 
     const mutationKey = "synthetic-acceptance";
     const submit = (input: unknown, origin = "http://operator.example") => saveTvCatalogRoute(
       new Request(`http://operator.example/api/disc-catalogs/${id}/tv`, {
-        method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(input),
+        method: "POST",
+        headers: { "content-type": "application/json", host: "operator.example", origin, "sec-fetch-site": "same-origin" },
+        body: JSON.stringify(input),
       }), id, () => access, () => "http://operator.example",
     );
     expect((await submit({ ...payload.acceptance, mutationKey }, "http://untrusted.example")).status).toBe(403);
@@ -51,7 +53,9 @@ it("returns the same inspected Episode proposal and argument errors as the JSON 
     expect(accepted.status).toBe(200);
     const cli = await fixture.run(["disc-catalog", "save-tv", id, "--key", mutationKey, "--json", JSON.stringify(payload.acceptance)]);
     expect(cli.exitCode).toBe(0);
-    expect(await accepted.json()).toEqual(cli.result);
+    const committed = await accepted.json();
+    expect(committed).toMatchObject({ schemaVersion: 1, completed: { kind: "tv_show" } });
+    expect(committed).toEqual(cli.result);
 
     const invalid = await get(id, "seasonNumber=wrong");
     expect(invalid.status).toBe(400);
