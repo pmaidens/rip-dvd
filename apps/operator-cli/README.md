@@ -101,6 +101,24 @@ rip-dvd archive-review history <archive-id> --collection encode-jobs --history-i
 rip-dvd archive-review history <archive-id> --collection committed-outcomes --history-id <mutation-key>
 ```
 
+For a legacy saved source, use `archive-review show` for the current `expected`
+evidence and `legacySourceReview.replacementChoices`. To continue a list, pass
+`legacySourceReview.nextCursor` to `show --replacement-cursor`. Preview
+`confirm_legacy_review` with that evidence and an explicit `replacementEncodes`
+array. Send an empty array to confirm the source alone. On a reviewed source,
+`queue_replacements` takes a nonempty array. Its availability describes the
+saved source. The preview checks the selected jobs against the current evidence.
+Each selected entry contains
+`predecessorEncodeJobId`, `bindingId`, `encodingProfileId`, `outputPath` and
+optional `priority`. The output path must be an MKV inside the media library.
+
+Check the predecessor status, exact playback, profile, priority and destination
+reservation in the preview. For `archive-review commit`, repeat the same
+request with `previewToken` and `acknowledge: true` and supply `--key`. After an
+interrupted response, retry the same request with the same key to retrieve the
+committed outcome even if the configured media library has changed. Completing
+a Disc Catalog leaves this decision to Archive Review.
+
 # Archive Request commands
 
 Every preservation mutation requires a key chosen before submission. A normal

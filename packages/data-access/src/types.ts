@@ -3373,6 +3373,7 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
+  readonly archiveReviewCompletion: Pick<DataAccess["archiveReviewCompletion"], "read">;
   readonly legacyCatalogHistory: ReturnType<typeof import("./internal/legacy-catalog-history.js").createLegacyCatalogHistory>;
   readonly archivePlayback: import("./archive-playback.js").ArchivePlaybackReadAccess;
   readonly archiveReviewRearchive: Pick<import("./internal/archive-review-rearchive-store.js").ArchiveReviewRearchiveAccess, "read">;
@@ -3478,6 +3479,7 @@ export interface DvdCheckpointReadOptions {
 }
 
 export interface DataAccess {
+  readonly archiveReviewCompletion: ReturnType<typeof import("./internal/archive-review-completion-store.js").createArchiveReviewCompletionStore>;
   readonly encodeOutputKeeps: import("./encode-output-keep.js").EncodeOutputKeepAccess;
   readonly browserRenditions: import("./browser-rendition.js").BrowserRenditionAccess;
   readonly encodeOutputInspectionReceipts: import("./encode-output-inspection-receipt.js").EncodeOutputInspectionReceiptAccess;

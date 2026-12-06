@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import type { EncodeJob } from "@rip-dvd/data-access";
 import { expect, test } from "@playwright/test";
 
 import { inspectDvd } from "./disc-inspection-fixture";
@@ -418,6 +419,99 @@ test("saves the fresh-source plan before explicitly accepting a selected replace
       await region.screenshot({ path: resolve(capture, `rearchive-accepted-${info.project.name}.png`), animations: "disabled" });
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
+  } finally {
+    access.close();
+  }
+});
+
+test("confirms a legacy source with only the reviewed corrected replacement", async ({ page }, info) => {
+  const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
+  const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
+  const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  try {
+    const seed = `synthetic-replacement-${info.project.name}`;
+    const label = "Synthetic Corrected Film";
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/${seed}`, isEnabled: true, isPresent: true });
+    const { disc, inspection } = await inspectDvd(access, drive.id, seed, 2300);
+    const id = inspection.discRecordId!;
+    const movie = access.catalog.createMediaItem({ kind: "movie", title: label });
+    const oldMovie = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic Original Film" });
+    access.discIdentification.save({ discRecordId: id, mutationKey: `${seed}-identify`, expectedDecisionRevision: 0,
+      identity: { kind: "movie", title: label, seasonNumber: null } });
+    access.archiveRequests.submit({ mutationKey: `${seed}-request`, detectedDiscId: disc.id });
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-replacement-copy")!;
+    const archivePath = resolve(root, "originals", `${seed}.iso`);
+    writeArchiveFixture(archivePath, 4096);
+    const archiveId = access.archiveJobs.publish(claim, { archivePath, sizeBytes: 4096,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-clean-v1") }).originalDiscArchiveId!;
+    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: oldMovie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
+    const revision = () => access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt;
+    access.catalog.completeCatalogReview(archiveId, revision(), "reviewed_with_selections");
+    const predecessors: EncodeJob[] = [];
+    for (const version of [1, 2]) {
+      const profile = access.encodingProfiles.create({ key: `${seed}-profile-${version}`, displayName: `Synthetic DVD Profile ${version}`,
+        mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+      const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
+        outputPath: resolve(root, "media", `${seed}-${version}.mkv`) });
+      const encode = access.encodeJobs.claimNext("synthetic-replacement-encode", { jobId: job.id,
+        snapshotSource() { throw new Error("The synthetic legacy source should not require a checkpoint snapshot."); },
+      });
+      expect(encode?.id).toBe(job.id);
+      access.encodeJobs.complete(encode!);
+      predecessors.push(job);
+    }
+    access.catalog.correctDiscSelection(selection.id, { originalDiscArchiveId: archiveId, catalogRevision: revision(),
+      mediaItemId: movie.id, sourceIdentity: { kind: "dvd_title", titleNumber: 1 }, reason: "Correct the synthetic film match." });
+    const { expected, layout } = access.discCatalog.read(id);
+    access.discCatalog.save({ discRecordId: id, expected, mutationKey: `${seed}-catalog`, kind: "movie", intent: "complete",
+      subject: { mediaItemId: movie.id }, edits: [{ action: "map", role: "main_feature", target: { identifiedMovie: true },
+        source: { kind: "whole_title", layoutTitleId: layout!.titles[0]!.layoutTitleId } }] });
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    const first = predecessors[0]!;
+    const second = predecessors[1]!;
+
+    await page.goto(`/discs/archives/${archiveId}/review`);
+    const choose = page.getByRole("checkbox", { name: `Replace Encode Job ${first.id}` });
+    const omit = page.getByRole("checkbox", { name: `Replace Encode Job ${second.id}` });
+    await expect(choose).not.toBeChecked();
+    await expect(omit).not.toBeChecked();
+    await choose.check();
+    await page.getByRole("spinbutton", { name: "Priority" }).fill("9");
+    const preview = page.getByRole("button", { name: "Preview source confirmation" });
+    await preview.click();
+    const dialog = page.getByRole("dialog", { name: "Confirm legacy source review" });
+    await expect(dialog.getByText("Synthetic DVD Profile 1 v1 · Priority 9", { exact: true })).toBeVisible();
+    await expect(dialog.getByText(`Transfer reservation for ${first.outputPath}`)).toBeVisible();
+    await expect(dialog.getByText(second.id, { exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeFocused();
+    await expect(choose).toBeChecked();
+
+    await preview.click();
+    const capture = process.env.RIP_DVD_REPLACEMENT_SCREENSHOTS;
+    if (capture) {
+      mkdirSync(capture, { recursive: true });
+      await dialog.screenshot({ path: resolve(capture, `corrected-replacement-${info.project.name}.png`), animations: "disabled",
+        mask: [dialog.locator("code"), dialog.getByText(`Transfer reservation for ${first.outputPath}`)], maskColor: "#2c453a" });
+    }
+    await dialog.getByRole("button", { name: "Confirm legacy source review" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Legacy source review confirmed. 1 corrected replacement queued." })).toBeVisible();
+    await expect(choose).toHaveCount(0);
+    await expect(omit).not.toBeChecked();
+    const previewLater = page.getByRole("button", { name: "Preview corrected replacements" });
+    await expect(previewLater).toBeDisabled();
+    await omit.check();
+    await previewLater.click();
+    const later = page.getByRole("dialog", { name: "Queue corrected replacements" });
+    await expect(later.getByText(`Transfer reservation for ${second.outputPath}`)).toBeVisible();
+    await later.getByRole("button", { name: "Queue corrected replacements" }).click();
+    await expect(page.getByRole("status").filter({ hasText: /^1 corrected replacement queued\.$/ })).toBeVisible();
+    await expect(omit).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
   } finally {
     access.close();
   }

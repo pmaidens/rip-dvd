@@ -1,4 +1,5 @@
 import { saveFreshSource, seedArchiveDamageReview, seedArchivePlayback, seedReviewedMovieEncoding } from "../../../../operator-cli/src/archive-playback.test-support";
+import { seedLegacySourceCorrection } from "../../../../operator-cli/src/archive-review-completion.test-support";
 import { expect, it } from "vitest";
 
 import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "../../../../operator-cli/src/archive-evidence.test-support";
@@ -288,6 +289,58 @@ it("shares the exact Re-archive plan, acceptance guards and keyed receipts with 
     expect((await cli("commit", commit, "synthetic-http-accept-fresh")).result).toEqual(await accepted.json());
     const show = await readArchiveReviewRoute(new Request(`${base}/${freshId}`), { view: "show", id: freshId }, () => access);
     expect((await fixture.run(["archive-review", "show", freshId])).result).toEqual(await show.json());
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("previews legacy source confirmation identically through HTTP and CLI and replays the HTTP batch through CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, archive, replacementFor } = await seedLegacySourceCorrection(fixture, 2);
+  try {
+    const run = (verb: string, input: object, key?: string) => fixture.run(["archive-review", verb, archive.id,
+      "--json", JSON.stringify(input), ...(key ? ["--key", key] : [])]);
+    const post = (operation: "preview" | "commit", body: object) => archiveReviewDecisionRoute(new Request(`${base}/${archive.id}/${operation}`, {
+      method: "POST", headers: { origin, host: "operator.example", "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }), archive.id, operation, () => access, () => origin, () => fixture.mediaLibraryPath);
+    const show = await readArchiveReviewRoute(new Request(`${base}/${archive.id}`), { view: "show", id: archive.id }, () => access);
+    const { expected } = await show.json();
+    const plan = { action: "confirm_legacy_review", expected, replacementEncodes: [replacementFor(0)] };
+    const preview = await post("preview", plan);
+    expect(preview.status).toBe(200);
+    const result = await preview.json();
+    expect(result).toMatchObject({ previewToken: expect.any(String), effects: { replacementEncodes: [{
+      bindingId: replacementFor(0).bindingId, playback: { titleNumber: 1 }, reservation: "transfer",
+    }] } });
+    expect((await run("preview", plan)).result).toEqual(result);
+
+    const acknowledged = { ...plan, previewToken: result.previewToken, acknowledge: true };
+    const changed = { ...acknowledged, replacementEncodes: [{ ...replacementFor(0), priority: 18 }] };
+    const mutationKey = "synthetic-shared-archive-confirmation";
+    const rejected = await post("commit", { ...changed, mutationKey });
+    expect(rejected.status).toBe(409);
+    expect((await run("commit", changed, mutationKey)).result).toEqual(await rejected.json());
+    const committed = await post("commit", { ...acknowledged, mutationKey });
+    expect(committed.status).toBe(200);
+    const receipt = await committed.json();
+    expect(receipt.replacementEncodeJobs).toHaveLength(1);
+    expect((await run("commit", acknowledged, mutationKey)).result).toEqual(receipt);
+
+    const current = await readArchiveReviewRoute(new Request(`${base}/${archive.id}`), { view: "show", id: archive.id }, () => access);
+    const later = { action: "queue_replacements", expected: (await current.json()).expected, replacementEncodes: [replacementFor(1)] };
+    const cliPreview = await run("preview", later);
+    expect(cliPreview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    const httpPreview = await post("preview", later);
+    expect(httpPreview.status).toBe(200);
+    expect(await httpPreview.json()).toEqual(cliPreview.result);
+    const laterRequest = { ...later, previewToken: (cliPreview.result as { previewToken: string }).previewToken, acknowledge: true };
+    const laterKey = "synthetic-shared-replacement-only";
+    const cliCommit = await run("commit", laterRequest, laterKey);
+    expect(cliCommit).toMatchObject({ exitCode: 0, result: { replacementEncodeJobs: [{ predecessorEncodeJobId: replacementFor(1).predecessorEncodeJobId }] } });
+    const httpReplay = await post("commit", { ...laterRequest, mutationKey: laterKey });
+    expect(httpReplay.status).toBe(200);
+    expect(await httpReplay.json()).toEqual(cliCommit.result);
   } finally {
     access.close();
     fixture.dispose();

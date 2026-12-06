@@ -90,6 +90,10 @@
 
 .damageInputs { display: grid; gap: .5rem; min-inline-size: 0; }
 .damageInputs input { max-inline-size: 100%; }
+.attempt > .replacementFields { display: grid; gap: .6rem; min-inline-size: 0; margin-block: .5rem; }
+.attempt > .replacementFields[hidden] { display: none; }
+.replacementFields :is(label, input, select) { display: block; max-inline-size: 100%; }
+.replacementFields input[name$=":output"] { width: 100%; }
 .damageAssessment > span { display: block; margin-block: .35rem; }
 
 .damagePreview > :global(.catalog-pane) { padding: 0; border: 0; }

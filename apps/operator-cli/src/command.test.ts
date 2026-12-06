@@ -2072,6 +2072,21 @@ it("discovers commands and rejects unsupported invocations without opening SQLit
   expect(JSON.parse(stdout.pop()!)).toMatchObject({
     command: { name: "health", usage: "rip-dvd health" },
   });
+  expect(await runCommand(["help", "archive-review"], io)).toBe(0);
+  expect(JSON.parse(stdout.pop()!)).toMatchObject({ command: {
+    name: "archive-review",
+    usage: expect.stringContaining("show <archive-id> [--limit <n>] [--replacement-cursor <cursor>]"),
+    inputs: {
+      options: expect.arrayContaining(["--replacement-cursor (show)"]),
+      completion: {
+        action: ["confirm_legacy_review", "queue_replacements"],
+        replacementEncodes: {
+          requiredPerJob: ["predecessorEncodeJobId", "bindingId", "encodingProfileId", "outputPath"],
+          optionalPerJob: ["priority"],
+        },
+      },
+    },
+  } });
   expect(await runCommand(["disc-selection", "--help"], io)).toBe(0);
   expect(JSON.parse(stdout.pop()!)).toMatchObject({
     command: {
