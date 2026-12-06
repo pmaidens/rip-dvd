@@ -1,4 +1,4 @@
-import type { ConsistentReadAccess, OpticalDriveId } from "@rip-dvd/data-access";
+import type { ConsistentReadAccess, DiscRecordId, OpticalDriveId } from "@rip-dvd/data-access";
 
 import { DiscIntakeEvidenceError, evidenceBinding, pageBoundEvidence, readCursor } from "./disc-intake-pagination.js";
 
@@ -59,6 +59,7 @@ export function pagePreviousDiscs(list: ReturnType<typeof orderPreviousDiscs>, c
 type LastDiscOutcome = {
   target: DiscIntakeDetailTarget;
   attemptId: string | null;
+  discRecordId: DiscRecordId | null;
   completedAt: string;
   status: string;
   volumeLabel: string | null;
@@ -70,6 +71,7 @@ export function readLastDiscOutcome(access: ConsistentReadAccess, driveId: Optic
     const saved = job.status === "completed";
     return {
       attemptId: job.id,
+      discRecordId: job.discRecordId,
       completedAt: job.completedAt.toISOString(),
       status: saved ? "Archive saved" : job.status === "failed" ? "Archive failed" : "Archive cancelled",
       target: saved && job.originalDiscArchiveId
@@ -81,6 +83,7 @@ export function readLastDiscOutcome(access: ConsistentReadAccess, driveId: Optic
   if (!inspection) return null;
   return {
     attemptId: inspection.attemptId,
+    discRecordId: inspection.discRecordId,
     completedAt: inspection.completedAt.toISOString(),
     status: inspection.status === "completed" ? "Disc Inspection complete" : "Disc Inspection failed",
     target: { kind: "disc-inspections", id: inspection.id },

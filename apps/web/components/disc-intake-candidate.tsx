@@ -106,6 +106,12 @@ function DiscArtworkLayers({ title, poster, logo }: {
   </>;
 }
 
+function LastOutcomeThumbnail({ url }: { url: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? null : <img alt="" className={styles.lastOutcomeThumbnail} src={url}
+    width={40} height={60} onError={() => setFailed(true)} />;
+}
+
 function DiscFace({ drive, artworkRefresh, savedRevisions }: {
   drive: DiscIntakeDrive;
   artworkRefresh: number;
@@ -597,10 +603,15 @@ export function DiscIntakeCandidate() {
           </div>}
           {lastOutcome && outcomeFocus && (
             <section className={styles.lastOutcome} aria-labelledby="disc-intake-last-outcome">
-              <div>
-                <h3 id="disc-intake-last-outcome">Last outcome</h3>
-                <p><strong>{lastOutcome.label}</strong> · {lastOutcome.status}</p>
-                <time dateTime={lastOutcome.completedAt}>{new Date(lastOutcome.completedAt).toLocaleString()}</time>
+              <div className={styles.lastOutcomeSummary}>
+                {lastOutcome.artwork && <LastOutcomeThumbnail
+                  key={JSON.stringify([selected.id, outcomeFocus, lastOutcome.attemptId, lastOutcome.artwork.versionId, artworkRefresh])}
+                  url={lastOutcome.artwork.url} />}
+                <div>
+                  <h3 id="disc-intake-last-outcome">Last outcome</h3>
+                  <p><strong>{lastOutcome.label}</strong> · {lastOutcome.status}</p>
+                  <time dateTime={lastOutcome.completedAt}>{new Date(lastOutcome.completedAt).toLocaleString()}</time>
+                </div>
               </div>
               <Link href={intakeTargetHref(lastOutcome.target, {
                 driveId: selected.id, focus: outcomeFocus,

@@ -16371,6 +16371,7 @@ export function createDataAccessInternal(
         const inspection = database.select({
           id: discInspections.id,
           attemptId: discInspectionAttempts.id,
+          discRecordId: discInspections.discRecordId,
           status: discInspectionAttempts.outcome,
           completedAt: discInspectionAttempts.endedAt,
           volumeLabel: discInspections.volumeLabel,
@@ -16381,6 +16382,7 @@ export function createDataAccessInternal(
           .orderBy(desc(discInspectionAttempts.endedAt), desc(discInspectionAttempts.id)).limit(1).get();
         const legacyInspection = database.select({
           id: discInspections.id,
+          discRecordId: discInspections.discRecordId,
           status: discInspections.status,
           completedAt: discInspections.completedAt,
           volumeLabel: discInspections.volumeLabel,
@@ -16402,14 +16404,14 @@ export function createDataAccessInternal(
             and(eq(archiveJobs.status, "aborted"), eq(archiveRequests.cancelledAt, archiveJobs.completedAt))),
         );
         const newestJob = [desc(archiveJobs.completedAt), desc(archiveJobs.id)];
-        const boundJob = database.select(jobFields).from(discInspections)
+        const boundJob = database.select({ ...jobFields, discRecordId: discInspections.discRecordId }).from(discInspections)
           .innerJoin(archiveJobs, eq(archiveJobs.discInspectionId, discInspections.id))
           .innerJoin(detectedDiscs, eq(detectedDiscs.id, archiveJobs.detectedDiscId))
           .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
           .where(and(eq(discInspections.opticalDriveId, id), terminalJob))
           .orderBy(...newestJob).limit(1).get();
         // Start with this drive's discs. SQLite can otherwise start with every job whose inspection ID is null.
-        const legacyJob = database.select(jobFields).from(detectedDiscs)
+        const legacyJob = database.select({ ...jobFields, discRecordId: detectedDiscs.discRecordId }).from(detectedDiscs)
           .crossJoin(archiveJobs)
           .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
           .where(and(eq(detectedDiscs.opticalDriveId, id), eq(archiveJobs.detectedDiscId, detectedDiscs.id),

@@ -3,6 +3,7 @@ import {
   type ArtworkCacheAccess,
   type ArtworkDefaultSlot,
   type ArtworkDiscoveryResult,
+  type ArtworkVersion,
   type DataAccess,
   type DiscIdentificationSubject,
   type DiscRecordId,
@@ -96,6 +97,53 @@ async function resolveDefault(
   return preferred;
 }
 
+async function resolvePoster(
+  showPoster: ArtworkDefaultSlot, seasonNumber: number | null,
+  resolve: (slot: ArtworkDefaultSlot) => Promise<ArtworkAvailability>,
+): Promise<ArtworkAvailability> {
+  if (seasonNumber !== null) {
+    const season = await resolve({ ...showPoster, seasonNumber });
+    if (season.state === "available") return season;
+    const show = await resolve(showPoster);
+    return show.state === "available" || season.state === "no_asset" ? show : season;
+  }
+  return resolve(showPoster);
+}
+
+export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecordId: DiscRecordId) {
+  if (!tmdbArtworkPermitted()) return null;
+  try {
+    const decision = access.discIdentification.find(discRecordId);
+    const subject = readSubject(access, decision?.identity?.subject);
+    if (!decision?.identity || !subject) return null;
+    const cache = access.artworkCache;
+    async function isUsable(version: ArtworkVersion) {
+      // The media route verifies the bytes. Overview polling only needs file presence.
+      return !cache.isWithdrawn(version.providerAssetId) &&
+        await cache.hasLocalFile(version.versionId).catch(() => false) && !cache.isWithdrawn(version.providerAssetId);
+    }
+    const poster = await resolvePoster({ ...subject, kind: "poster" }, decision.identity.seasonNumber, async (slot) => {
+      // A 40 CSS pixel thumbnail can reuse existing renditions at up to 3× density.
+      for (const version of cache.findDefaultFallbacks(slot, 120)) {
+        if (await isUsable(version)) return availableArtwork(version);
+      }
+      return { state: "no_asset" };
+    });
+    let artwork = poster.state === "available" ? poster : null;
+    if (!artwork) {
+      const preview = cache.findPreview(subject)?.version;
+      if (preview && await isUsable(preview)) artwork = availableArtwork(preview);
+    }
+    if (!artwork || access.discIdentification.find(discRecordId)?.subjectRevision !== decision.subjectRevision) {
+      return null;
+    }
+    const { versionId, url } = artwork.media;
+    return { versionId, url };
+  } catch {
+    return null;
+  }
+}
+
 export async function readDefaultArtwork(
   access: DataAccess, id: string | undefined, { revision, width }: { revision?: string; width?: string } = {},
 ) {
@@ -125,18 +173,9 @@ export async function readDefaultArtwork(
   const credential = tmdbCredentialFromEnvironment();
   const discover = credential ? createTmdbDefaultArtworkLookup(subject, credential, language) : null;
   const cache = access.artworkCache;
-  const showPoster = { ...subject, kind: "poster" as const };
-  async function resolvePoster() {
-    if (identity?.seasonNumber != null) {
-      const season = await resolveDefault(cache, { ...showPoster, seasonNumber: identity.seasonNumber }, posterWidth, discover);
-      if (season.state === "available") return season;
-      const show = await resolveDefault(cache, showPoster, posterWidth, discover);
-      return show.state === "available" || season.state === "no_asset" ? show : season;
-    }
-    return resolveDefault(cache, showPoster, posterWidth, discover);
-  }
   const [poster, logo] = await Promise.all([
-    resolvePoster(), resolveDefault(cache, { ...subject, kind: "logo" }, logoWidth, discover),
+    resolvePoster({ ...subject, kind: "poster" }, identity.seasonNumber, (slot) => resolveDefault(cache, slot, posterWidth, discover)),
+    resolveDefault(cache, { ...subject, kind: "logo" }, logoWidth, discover),
   ]);
   if (access.discIdentification.find(discRecordId)?.subjectRevision !== subjectRevision) {
     throw new ArtworkSubjectChangedError();

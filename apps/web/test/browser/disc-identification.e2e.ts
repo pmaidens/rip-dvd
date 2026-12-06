@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
 import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
+
+import { cacheSyntheticOutcomePoster, identifySyntheticOutcomeDisc } from "../../../operator-cli/src/last-outcome-artwork.test-support";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 const reviewDirectory = process.env.RIP_DVD_DISC_IDENTIFICATION_REVIEW_DIR;
@@ -704,6 +706,71 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
   } finally {
     maintenance.prepare("DELETE FROM artwork_withdrawals WHERE provider_asset_id = ?").run(syntheticLogo);
     maintenance.close();
+    access.close();
+  }
+});
+
+test("shows cached Last outcome artwork on an empty drive and clears it when a replacement is observed", async ({ page }, info) => {
+  const access = await openAccess();
+  try {
+    const variant = info.project.name;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-last-outcome-${variant}`, displayName: "Synthetic Last outcome drive",
+      isEnabled: true, isPresent: true,
+    });
+    const { inspection } = await inspectDvd(access, drive.id, "Synthetic prior feature", variant === "desktop" ? 3900 : 3910);
+    const tmdbId = variant === "desktop" ? 4194 : 4294;
+    identifySyntheticOutcomeDisc(access, inspection.discRecordId!, tmdbId);
+    const posterBytes = readFileSync(resolve("test/browser/fixtures/synthetic-tern-season.png"));
+    const poster = await cacheSyntheticOutcomePoster(access, tmdbId, { bytes: posterBytes });
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+
+    const historicalArtworkPath = `/api/artwork/${inspection.discRecordId}`;
+    let historicalDiscoveries = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === historicalArtworkPath) historicalDiscoveries += 1;
+    });
+    const { identificationBaseURL } = info.config.metadata;
+    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    const outcome = page.getByRole("region", { name: "Last outcome" });
+    const thumbnail = outcome.locator("img");
+    await expect(page.getByText("No disc inserted", { exact: true })).toBeVisible();
+    await expect(page.getByRole("progressbar")).toHaveCount(0);
+    await expect(outcome.getByText("Disc Inspection complete", { exact: false })).toBeVisible();
+    await expect(outcome.locator("time")).toHaveAttribute("datetime", inspection.completedAt!.toISOString());
+    await expect(outcome.getByRole("link", { name: "View details" })).toHaveAttribute("href", new RegExp(`/discs/inspections/${inspection.id}`));
+    await expect(thumbnail).toHaveAttribute("src", `/api/artwork/media/${poster.versionId}`);
+    await expect(thumbnail).toHaveAttribute("alt", "");
+    await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await capture(page, `last-outcome-artwork-${variant}`);
+    if (variant === "desktop") {
+      await page.setViewportSize({ width: 820, height: 900 });
+      await capture(page, "last-outcome-artwork-tablet");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+    }
+
+    const mediaPath = `/api/artwork/media/${poster.versionId}`;
+    await page.route(`**${mediaPath}`, (route) => route.fulfill({ status: 404 }));
+    const failedImage = page.waitForResponse((response) => new URL(response.url()).pathname === mediaPath && response.status() === 404);
+    await page.reload();
+    await failedImage;
+    await expect(thumbnail).toHaveCount(0);
+    await expect(outcome.getByRole("link", { name: "View details" })).toBeVisible();
+    await expect(outcome.locator("time")).toBeVisible();
+    await capture(page, `last-outcome-fallback-${variant}`);
+    await page.unroute(`**${mediaPath}`);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+
+    access.discInspections.beginOrResume({
+      opticalDriveId: drive.id, mediaGeneration: "synthetic-last-outcome-replacement", mediaCapacityBytes: 4096,
+    });
+    await expect(page.getByRole("heading", { name: "Unidentified disc", exact: true })).toBeVisible();
+    await expect(outcome).toBeHidden();
+    await expect(thumbnail).toHaveCount(0);
+    expect(historicalDiscoveries).toBe(0);
+    await capture(page, `last-outcome-replacement-${variant}`);
+  } finally {
     access.close();
   }
 });

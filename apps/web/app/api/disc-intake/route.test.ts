@@ -1,10 +1,12 @@
-import { renameSync } from "node:fs";
-import { join } from "node:path";
+import { renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-support";
 import type { DiscIntakeOverview } from "@rip-dvd/application";
 
 import { inspectSyntheticDvd } from "../../../../operator-cli/src/disc-record.test-support";
+import { cacheSyntheticOutcomePoster, identifySyntheticOutcomeDisc } from "../../../../operator-cli/src/last-outcome-artwork.test-support";
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
 import { useDataAccessFixture } from "../../../test/data-access-fixture";
 import { createOperationsResponse } from "../operations/route";
@@ -80,6 +82,60 @@ it("refresh, updates and reconnection carry the same complete persisted drive me
   } finally {
     second.abort();
     await reconnected.cancel();
+  }
+});
+
+it("projects the same local Last outcome artwork and fallbacks through refresh and SSE", async () => {
+  const { access, databasePath } = fixture.createWithDatabasePath();
+  const controller = new AbortController();
+  const maintenance = new DatabaseSync(databasePath);
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-token");
+  const fetcher = vi.fn(() => { throw new Error("Last outcome must never contact the provider"); });
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const { drive, inspection } = inspectSyntheticDvd(access, { driveName: "http-outcome-artwork" });
+    const tmdbId = 3094;
+    identifySyntheticOutcomeDisc(access, inspection.discRecordId!, tmdbId);
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    const stream = (await createDiscIntakeEventRoute(eventRequest(controller.signal), () => access, 5)).body!.getReader();
+    try {
+      async function expectArtwork(artwork: { versionId: string; url: string } | null) {
+        const refresh: DiscIntakeOverview = await (await createDiscIntakeRoute(() => access)).json();
+        const current = await readChangedEvent(stream, ({ drives: [drive] }) =>
+          !!drive && "lastOutcome" in drive && drive.lastOutcome?.artwork?.url === artwork?.url);
+        expect(refresh.drives).toEqual(current.drives);
+        expect(current.drives).toMatchObject([{
+          insertion: { state: "empty" }, presentation: { metric: null, ring: "unfilled" },
+          lastOutcome: { target: { kind: "disc-inspections", id: inspection.id }, artwork },
+        }]);
+      }
+
+      await expectArtwork(null);
+      const version = await cacheSyntheticOutcomePoster(access, tmdbId);
+      const reference = { versionId: version.versionId, url: `/api/artwork/media/${version.versionId}` };
+      await expectArtwork(reference);
+      rmSync(join(dirname(databasePath), "artwork", "v1", version.versionId.slice(0, 2), version.versionId));
+      await expectArtwork(null);
+      await cacheSyntheticOutcomePoster(access, tmdbId);
+      await expectArtwork(reference);
+      maintenance.prepare("INSERT INTO artwork_withdrawals (provider_asset_id) VALUES (?)").run(version.providerAssetId);
+      await expectArtwork(null);
+
+      access.discInspections.beginOrResume({
+        opticalDriveId: drive.id, mediaGeneration: "synthetic-replacement", mediaCapacityBytes: 4096,
+      });
+      const replacement = await readChangedEvent(stream, (event) => event.drives[0]?.insertion.state === "inserted");
+      expect(replacement.drives[0]).not.toHaveProperty("lastOutcome");
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await stream.cancel();
+    }
+  } finally {
+    maintenance.close();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   }
 });
 
