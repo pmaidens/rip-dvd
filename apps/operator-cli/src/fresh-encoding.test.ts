@@ -2,7 +2,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { createCleanReadArchiveIntegrityEvidence, type DiscCatalogChanges, type DiscRecordId } from "@rip-dvd/data-access";
+import {
+  createCleanReadArchiveIntegrityEvidence, type DiscCatalogChanges, type DiscRecordId, type MediaItemId,
+} from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 import { expect, it } from "vitest";
 
@@ -273,8 +275,8 @@ it("gates two Episode sources independently and reserves distinct output paths",
       return (result.result as { completed: { id: string } }).completed.id;
     }
 
-    function reviewLegacySource(archiveId: Awaited<ReturnType<typeof saveArchive>>) {
-      const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: episode.id,
+    function reviewLegacySource(archiveId: Awaited<ReturnType<typeof saveArchive>>, mediaItemId: MediaItemId) {
+      const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId,
         sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
       const archive = access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!;
       access.catalog.completeCatalogReview(archiveId, archive.updatedAt, "reviewed_with_selections");
@@ -300,7 +302,11 @@ it("gates two Episode sources independently and reserves distinct output paths",
     } });
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
 
-    const firstSelection = reviewLegacySource(firstArchive);
+    const firstSelection = reviewLegacySource(firstArchive, episode.id);
+    expect(await archiveReview(firstArchive)).toMatchObject({ exitCode: 0, result: {
+      binding: { items: [{ proof: { kind: "original_full_copy" }, playback: { titleNumber: 1 } }] },
+      encodingReadiness: { state: "ready" },
+    } });
     const directory = join(cli.mediaLibraryPath, "Synthetic Lighthouse (2020)", "Season 04");
     const episodeStem = "Synthetic Lighthouse (2020) - S04E12 - Arrival";
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [{
@@ -314,9 +320,19 @@ it("gates two Episode sources independently and reserves distinct output paths",
       cataloging: { state: "missing", completedRevisionId: null, reasons: [{ code: "CATALOGING_INCOMPLETE" }] },
       encodingReadiness: { state: "blocked" },
     } });
-    await complete(second.id, "Disc Two", [{ episodeId: episode.id, sources: access.discCatalog.readEpisodeCoverage([episode.id]) }]);
+    const secondRevision = await complete(second.id, "Disc Two", [
+      { episodeId: episode.id, sources: access.discCatalog.readEpisodeCoverage([episode.id]) },
+    ]);
+    const unrelatedEpisode = access.catalog.createMediaItem({ kind: "episode", title: "Departure",
+      parentId: season.id, episodeNumber: 13 });
+    reviewLegacySource(secondArchive, unrelatedEpisode.id);
+    expect(await archiveReview(secondArchive)).toMatchObject({ exitCode: 0, result: {
+      cataloging: { state: "completed", completedRevisionId: secondRevision },
+      review: { outcome: "reviewed_with_selections" },
+      encodingReadiness: { state: "blocked", reasons: [{ code: "PLAYBACK_REVIEW_REQUIRED" }] },
+    } });
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [firstSelection] } });
-    const secondSelection = reviewLegacySource(secondArchive);
+    const secondSelection = reviewLegacySource(secondArchive, episode.id);
 
     const firstPath = join(directory, `${episodeStem} - Disc One ${firstSelection.id.slice(-8)}.mkv`);
     const secondPath = join(directory, `${episodeStem} - Disc Two ${secondSelection.id.slice(-8)}.mkv`);
