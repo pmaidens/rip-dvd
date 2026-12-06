@@ -278,6 +278,32 @@ it("resolves equally plausible Episodes on a later disc without losing a saved d
   }
 });
 
+it("keeps a completed Episode mapping for review after a manual Season correction", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const id = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1_E1-E1", [1440]);
+    const proposal = (await suggest(fixture, id, provider([["Arrival", 24]]))).result as Suggestion;
+    expect(proposal.acceptance).not.toBeNull();
+    const completed = access.discCatalog.save({ ...proposal.acceptance!, mutationKey: "complete-before-season-correction" }).completed!;
+    const mapping = completed.dispositions.find((item) => item.action === "map")!;
+    const identified = access.discIdentification.find(id)!;
+    expect(await fixture.run(["disc-identification", "save", id, "--key", "correct-season-manually", "--json", JSON.stringify({
+      expectedDecisionRevision: identified.decisionRevision, kind: "tv_show", title: showTitle, seasonNumber: 2,
+    })])).toMatchObject({ exitCode: 0, result: { identity: { kind: "tv_show", title: showTitle, seasonNumber: 2 } } });
+    expect(await fixture.run(["disc-identification", "show", id])).toMatchObject({ exitCode: 0, result: {
+      cataloging: { mappingReviewReason: "season_changed", completedRevisionId: completed.id },
+    } });
+    expect(await fixture.run(["disc-catalog", "show", id, "--collection", "titles"])).toMatchObject({ exitCode: 0, result: {
+      state: "needs_mapping_review", completedRevisionId: completed.id, season: { number: 2 },
+      page: { items: [{ titleNumber: 1, reviewRequiredDispositions: [{ action: "map", mediaItemId: mapping.mediaItemId }] }] },
+    } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("asks for missing identification details and leaves holes in the provider roster open", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();

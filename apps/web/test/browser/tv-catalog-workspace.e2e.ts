@@ -52,12 +52,16 @@ async function selectHarbour(page: Page, project: string, season: string) {
   return dialog;
 }
 
-async function publishDisc(access: DataAccess, fixture: Awaited<ReturnType<typeof inspectDisc>>, name: string) {
-  const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
-  const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
+function startArchive(access: DataAccess, fixture: Awaited<ReturnType<typeof inspectDisc>>, name: string) {
   access.archiveRequests.submit({ detectedDiscId: fixture.disc.id, mutationKey: `archive-${name}` });
   const job = access.archiveJobs.startForInspection(fixture.inspection.id, "synthetic-tv-cataloging");
   if (!job) throw new Error("Missing synthetic Archive Job");
+  return job;
+}
+
+async function publishDisc(access: DataAccess, job: ReturnType<typeof startArchive>, name: string) {
+  const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
+  const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
   const archivePath = resolve(root, "originals", `synthetic-${name}.iso`);
   writeFileSync(archivePath, Buffer.alloc(4096));
   const { originalDiscArchiveId } = access.archiveJobs.publish(job, {
@@ -83,6 +87,8 @@ test("identifies two discs in one Season and completes Cataloging on either side
     const first = await inspectDisc(access, "harbour", info.project.name, [2, 1440, 1500], undefined,
       "SYNTHETIC_HARBOUR_S1D1_E1-E2");
     const { id } = first;
+    const firstName = `harbour-first-${info.project.name}`;
+    const firstJob = startArchive(access, first, firstName);
     const baseUrl = info.config.metadata.identificationBaseURL;
     await page.goto(`${baseUrl}/catalog/discs/${id}`);
     await page.getByRole("button", { name: "Identify disc", exact: true }).click();
@@ -91,7 +97,9 @@ test("identifies two discs in one Season and completes Cataloging on either side
     await expect(firstIdentification).toBeHidden();
     const inbox = page.getByRole("region", { name: "Disc inbox" });
     const roster = page.getByRole("region", { name: "Season Roster" });
-    await expect(page.getByRole("region", { name: "Archive Review" })).toContainText("No saved archive");
+    const archiveReview = page.getByRole("region", { name: "Archive Review" });
+    await expect(archiveReview).toContainText("Archiving in progress");
+    await expect(archiveReview.getByRole("link", { name: "Review archive" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Season pass" })).toContainText("New Show");
     await expect(inbox.getByText("Proposed dismissal", { exact: true })).toBeVisible();
     await expect(roster.getByText("The Ferry")).toBeVisible();
@@ -131,7 +139,7 @@ test("identifies two discs in one Season and completes Cataloging on either side
     };
     await previewEpisodeChange();
     await expect(metadataReview.getByText(/0 affected archive/)).toBeVisible();
-    const archiveId = await publishDisc(access, first, `harbour-first-${info.project.name}`);
+    const archiveId = await publishDisc(access, firstJob, firstName);
     await metadataReview.getByRole("button", { name: "Save shared Episode details" }).click();
     await expect(metadataReview.getByRole("alert")).toContainText("preview again before saving");
     await page.keyboard.press("Escape");
@@ -162,7 +170,8 @@ test("identifies two discs in one Season and completes Cataloging on either side
     await correction.getByRole("button", { name: "Cancel", exact: true }).click();
 
     const later = await inspectDisc(access, "later-harbour", info.project.name, [1440], undefined, "SYNTHETIC_HARBOUR_S1D2_E1-E1");
-    const laterArchiveId = await publishDisc(access, later, `harbour-later-${info.project.name}`);
+    const laterName = `harbour-later-${info.project.name}`;
+    const laterArchiveId = await publishDisc(access, startArchive(access, later, laterName), laterName);
     await page.goto(`${baseUrl}/catalog/discs/${later.id}`);
     await page.getByRole("button", { name: "Identify disc", exact: true }).click();
     const laterIdentification = await selectHarbour(page, info.project.name, "1");
@@ -191,6 +200,9 @@ test("identifies two discs in one Season and completes Cataloging on either side
     });
 
     const laterRevision = access.discCatalog.read(later.id).completed!.id;
+    await page.getByRole("button", { name: "Correct Disc Catalog" }).click();
+    await page.getByRole("button", { name: "Open correction draft" }).click();
+    await expect(page.getByText("Correction draft open. The completed revision is still current.")).toBeVisible();
     await page.goto(`${baseUrl}/discs/candidate?drive=${later.drive.id}`);
     const editIdentification = page.getByRole("button", { name: "Edit identification", exact: true });
     await editIdentification.click();
