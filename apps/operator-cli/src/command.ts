@@ -232,10 +232,10 @@ const commandDefinitions = [
   },
   {
     name: "disc-catalog",
-    description: "Find and read Disc Catalogs, inspect completed history, open corrections and work with TV proposals.",
-    usage: "rip-dvd disc-catalog list [--state <draft|completed|needs_mapping_review>] [--query <query>] [--limit <1-100>] [--cursor <cursor>] | history <disc-record-id> [--revision-id <id>] [--legacy-selection-id <id>] [--limit <1-100>] [--cursor <cursor>] | reopen <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>) | show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>] | suggest <disc-record-id> [--season-id <id>|--season-number <number>] | preview <disc-record-id> (--json <input>|--stdin|--file <path>) | save-tv <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>)",
+    description: "Find Disc Catalogs, suggest and save Movie or TV mappings, and review completed revisions and corrections.",
+    usage: "rip-dvd disc-catalog list [--state <draft|completed|needs_mapping_review>] [--query <query>] [--limit <1-100>] [--cursor <cursor>] | history <disc-record-id> [--revision-id <id>] [--legacy-selection-id <id>] [--limit <1-100>] [--cursor <cursor>] | reopen <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>) | show <disc-record-id> [--season-id <id>|--season-number <number>] [--collection <roster|titles|dispositions>] [--limit <1-100>] [--cursor <cursor>] | suggest <disc-record-id> [--season-id <id>|--season-number <number>] | preview <disc-record-id> (--json <input>|--stdin|--file <path>) | save-movie <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>) | save-tv <disc-record-id> --key <key> (--json <input>|--stdin|--file <path>)",
     inputs: {
-      arguments: ["list|show|history|reopen|suggest|preview|save-tv", "disc-record-id (except list)"],
+      arguments: ["list|show|history|reopen|suggest|preview|save-movie|save-tv", "disc-record-id (except list)"],
       options: ["--state", "--query", "--revision-id", "--legacy-selection-id", "--season-id", "--season-number", "--collection (defaults to roster)", "--limit (defaults to 20)", "--cursor", "--key", "--json", "--stdin", "--file"],
     },
     example: "rip-dvd disc-catalog show synthetic-record --season-number 2",
@@ -1971,9 +1971,9 @@ async function runDiscCatalog(args: readonly string[], io: CommandIO) {
   const [id, ...targetFlags] = rest;
   const invalidOptions = "Invalid Disc Catalog options.";
   try {
-    if (action === "save-tv" || action === "reopen" || action === "preview") {
-      const allowed = ["--json", "--stdin", "--file", ...(action === "preview" ? [] : ["--key"])];
-      const options = parseNamedOptions(targetFlags, allowed, invalidOptions);
+    if (action === "save-tv" || action === "save-movie" || action === "reopen" || action === "preview") {
+      const structuredFlags = ["--json", "--stdin", "--file"];
+      const options = parseNamedOptions(targetFlags, action === "preview" ? structuredFlags : ["--key", ...structuredFlags], invalidOptions);
       const mutationKey = action === "preview" ? undefined : mutationKeyFromOptions(options);
       const input = readStructuredObject(options, io);
       if (!input || typeof input !== "object" || "mutationKey" in input) {
@@ -1983,8 +1983,9 @@ async function runDiscCatalog(args: readonly string[], io: CommandIO) {
       return withAccess(io.openAccess, (access) => {
         const operations = createApplicationOperations(access);
         if (action === "preview") return operations.previewDiscCatalogCorrection(id, input);
-        return action === "reopen" ? operations.reopenDiscCatalog(id, { ...input, mutationKey })
-          : operations.saveTvCatalog(id, { ...input, mutationKey });
+        const write = { ...input, mutationKey };
+        if (action === "reopen") return operations.reopenDiscCatalog(id, write);
+        return action === "save-movie" ? operations.saveMovieCatalog(id, write) : operations.saveTvCatalog(id, write);
       });
     }
     const season = { "--season-id": "seasonId", "--season-number": "seasonNumber" };
@@ -1996,7 +1997,7 @@ async function runDiscCatalog(args: readonly string[], io: CommandIO) {
       suggest: season,
     };
     if (action !== "list" && action !== "history" && action !== "show" && action !== "suggest") {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog list, show, history, reopen, suggest, preview or save-tv.", 2);
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-catalog list, show, history, reopen, suggest, preview, save-movie or save-tv.", 2);
     }
     const names = readOptions[action];
     const options = parseNamedOptions(action === "list" ? rest : targetFlags, Object.keys(names), invalidOptions);
@@ -2008,7 +2009,7 @@ async function runDiscCatalog(args: readonly string[], io: CommandIO) {
     if (action === "suggest") {
       const { getLookup = configuredTmdbCatalogLookup } = io;
       return await withAccessAsync(io.openAccess, (access) =>
-        createApplicationOperations(access).suggestTvCatalog(id, parameters, getLookup));
+        createApplicationOperations(access).suggestDiscCatalog(id, parameters, getLookup));
     }
     return withAccess(io.openAccess, (access) => {
       const operations = createApplicationOperations(access);

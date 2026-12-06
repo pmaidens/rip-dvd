@@ -7,9 +7,12 @@ import { alias } from "drizzle-orm/sqlite-core";
 import { ACTIVE_ENCODE_WORK_STATUSES } from "../archive-recovery-work.js";
 import { canonicalJson } from "../canonical-json.js";
 import { isDiscCatalogExtraTarget } from "../disc-catalog.js";
+import { matchingDiscIdentificationCandidate } from "../disc-identification-lookup.js";
+import { normalizeMediaItemSearchTitle } from "../media-item-title-search.js";
 import type {
   DiscCatalogAccess, DiscCatalogChanges, DiscCatalogCompletionPreview, DiscCatalogExpected, DiscCatalogLayout, DiscCatalogReadAccess,
-  DiscCatalogRevision, DiscCatalogState, EpisodeSourceCoverage, LegacyCatalogMigrationUnit, PreviewDiscCatalogInput, TitleDisposition,
+  DiscCatalogRevision, DiscCatalogState, EpisodeSourceCoverage, LegacyCatalogMigrationUnit, MovieCatalogCompletionTitle,
+  PreviewDiscCatalogInput, TitleDisposition,
 } from "../disc-catalog.js";
 import { decodeDvdTitleMap } from "../dvd-scan.js";
 import { DiscCatalogError, RecordNotFoundError } from "../errors.js";
@@ -36,6 +39,40 @@ type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 function catalogItem(reader: Reader, id: MediaItemId): MediaItem {
   return requireRow(reader.select().from(mediaItems).where(eq(mediaItems.id, id)).get(), "Media Item", id);
+}
+
+function findMoviesByTitle(reader: Reader, title: string) {
+  const normalized = normalizeMediaItemSearchTitle(title);
+  return reader.select().from(mediaItems).where(and(eq(mediaItems.kind, "movie"), sql`
+    ${mediaItems.parentId} is null and (
+      ${mediaItems.title} = ${title} or
+      (${normalized} <> '' and rip_dvd_normalize_media_item_title(${mediaItems.title}) = ${normalized})
+    )
+  `)).orderBy(asc(mediaItems.id)).limit(2).all();
+}
+
+function providerSubjectId(reader: Reader, identity: TmdbIdentity): MediaItemId | undefined {
+  return reader.select({ id: mediaItemTmdbIdentities.mediaItemId }).from(mediaItemTmdbIdentities)
+    .where(and(eq(mediaItemTmdbIdentities.mediaType, identity.mediaType), eq(mediaItemTmdbIdentities.tmdbId, identity.tmdbId))).get()?.id;
+}
+
+function inferredMovieSubject(reader: Reader, state: DiscCatalogState): {
+  selection: DiscCatalogChanges["subject"];
+  ambiguousIds: MediaItemId[];
+} {
+  const identity = state.identification.identity;
+  if (identity?.kind !== "movie") return { selection: undefined, ambiguousIds: [] };
+  const provider = identity.subject?.source === "tmdb" ? identity.subject : null;
+  const resolvedId = state.resolvedSubjectId ?? (provider && providerSubjectId(reader, { mediaType: provider.kind, tmdbId: provider.id }));
+  if (resolvedId) return { selection: { mediaItemId: resolvedId }, ambiguousIds: [] };
+  const matches = provider ? [] : findMoviesByTitle(reader, identity.title);
+  if (matches.length > 1) return { selection: undefined, ambiguousIds: matches.map(({ id }) => id) };
+  if (matches[0]) return { selection: { mediaItemId: matches[0].id }, ambiguousIds: [] };
+  const year = matchingDiscIdentificationCandidate(state.identification)?.year ?? null;
+  return {
+    selection: { create: { title: identity.title, ...(year !== null && year >= 1800 && year <= 9999 && Number.isSafeInteger(year) && { year }) } },
+    ambiguousIds: [],
+  };
 }
 
 export function readDiscCatalogLayout(reader: Reader, id: DiscRecordId): DiscCatalogLayout | null {
@@ -140,7 +177,7 @@ export function findDiscCatalogProposal(reader: Reader, input: DiscCatalogPropos
   )).orderBy(desc(sql`rowid`)).limit(1).get() ?? null;
 }
 
-function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
+function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput, state: DiscCatalogState) {
   const { proposalRef } = input;
   const manual = input.edits.map((edit) => ({ edit, evidence: { kind: "manual" as const } }));
   if (!proposalRef) return { changes: input, edits: manual };
@@ -153,6 +190,13 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
         (input.rosterChanges && canonicalJson(proposal.rosterChanges) !== canonicalJson(input.rosterChanges))))) {
     throw new DiscCatalogError("STALE_CATALOG_REVISION", "Review a proposal for the current Disc Catalog and Season.",
       { proposalRef });
+  }
+  if (proposal.kind === "movie" && proposal.subject) {
+    const { selection } = inferredMovieSubject(reader, state);
+    if (canonicalJson(selection) !== canonicalJson(proposal.subject)) {
+      throw new DiscCatalogError("STALE_CATALOG_REVISION", "Review the proposal for the current identified Movie.",
+        { proposalRef, current: state.expected });
+    }
   }
   const snapshotRef = proposal.placementEvidence?.snapshotRef;
   if (snapshotRef && proposal.kind === "tv_show") {
@@ -196,7 +240,8 @@ function completionEffects(
   const targets = new Set(retained.flatMap((item) => item.action === "map" ? [item.mediaItemId] : []));
   targets.add(completed.subjectId);
   if (current.resolvedSubjectId) targets.add(current.resolvedSubjectId);
-  if (changes.subject && "mediaItemId" in changes.subject) targets.add(changes.subject.mediaItemId);
+  const selectedSubject = changes.subject ?? (changes.kind === "movie" ? inferredMovieSubject(reader, current).selection : undefined);
+  if (selectedSubject && "mediaItemId" in selectedSubject) targets.add(selectedSubject.mediaItemId);
   if (changes.kind === "tv_show" && "seasonId" in changes.season) targets.add(changes.season.seasonId);
   for (const { edit } of edits) {
     if (edit.action !== "map") continue;
@@ -242,7 +287,7 @@ function completionEffects(
   return {
     completedRevisionId: completed.id, expected: current.expected, archiveIds: current.archiveIds,
     previousDispositions: completed.dispositions, affectedSources, proposedRosterEntries, affectedWork,
-    catalogChanges: { ...changes, edits: edits.map(({ edit }) => edit) } as DiscCatalogChanges,
+    catalogChanges: { ...changes, subject: selectedSubject, edits: edits.map(({ edit }) => edit) } as DiscCatalogChanges,
     mediaItems: [...media.values()].sort((a, b) => a.id.localeCompare(b.id)).map(({
       id, parentId, kind, title, year, seasonNumber, episodeNumber,
     }) => ({ id, parentId, kind, title, year, seasonNumber, episodeNumber })),
@@ -365,21 +410,29 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Save the matching Disc Identification before Cataloging.");
     }
     const provider = identity.subject?.source === "tmdb" ? identity.subject : undefined;
-    const providerItem = provider ? transaction.select({ id: mediaItemTmdbIdentities.mediaItemId })
-      .from(mediaItemTmdbIdentities).where(and(eq(mediaItemTmdbIdentities.mediaType, provider.kind),
-        eq(mediaItemTmdbIdentities.tmdbId, provider.id))).get() : undefined;
-    const selected = changes.subject;
-    const resolvedId = state.resolvedSubjectId ?? providerItem?.id;
+    const resolvedId = state.resolvedSubjectId ?? (provider && providerSubjectId(transaction, { mediaType: provider.kind, tmdbId: provider.id }));
+    const inferred = !changes.subject && !resolvedId && changes.kind === "movie" ? inferredMovieSubject(transaction, state) : null;
+    if (inferred?.ambiguousIds.length) {
+      throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Select the matching local Movie in Disc Identification.",
+        { mediaItemIds: inferred.ambiguousIds });
+    }
+    const selected = changes.subject ?? inferred?.selection;
     const selectedId = selected && "mediaItemId" in selected ? selected.mediaItemId : undefined;
     if (resolvedId && selected && selectedId !== resolvedId) {
       throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Use Disc Identification to change the selected subject.",
         { mediaItemId: resolvedId });
     }
     const itemId = resolvedId ?? selectedId;
-    const item = itemId ? catalogItem(transaction, itemId) :
-      selected && "create" in selected ? dependencies.insertItem(transaction, {
-        ...selected.create, kind: changes.kind, id: newId<MediaItemId>(),
-      }, timestamp) : null;
+    const creation = selected && "create" in selected ? selected.create : undefined;
+    const item = itemId ? catalogItem(transaction, itemId) : creation ? dependencies.insertItem(transaction, {
+      ...creation, kind: changes.kind, id: newId<MediaItemId>(),
+    }, timestamp) : null;
+    if (changes.kind === "movie" && selected && !resolvedId && item && item.title !== identity.title) {
+      const identifiedTitle = normalizeMediaItemSearchTitle(identity.title);
+      if (!identifiedTitle || normalizeMediaItemSearchTitle(item.title) !== identifiedTitle) {
+        throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Use Disc Identification to change the selected Movie.");
+      }
+    }
     if (!item || item.kind !== changes.kind || item.parentId !== null) {
       throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Confirm a local Media Item of the identified kind.");
     }
@@ -419,8 +472,6 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .where(sql`${activeRevision.id} is not null or ${exists(migrationIssue)}`)
       .orderBy(desc(updatedAt), asc(discRecords.id)).all();
   };
-  // A completed revision can carry mappings first staged in an earlier draft.
-  // Read the receipt from its ancestry, since later staging can replace live links.
   function revisionLineage(revisionId: string | SQLWrapper) {
     const ancestor = alias(discCatalogRevisions, "catalog_ancestor");
     return sql`with recursive lineage(id) as (
@@ -554,15 +605,31 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
     for (const { relativePath } of outputs) {
       if (relativePath) paths.set(relativePath, (paths.get(relativePath) ?? 0) + 1);
     }
+    const futureOutputs = outputs.map((output) => ({ ...output, requiresDistinctName: output.relativePath !== null &&
+      (paths.get(output.relativePath) ?? 0) > 1 }));
+    const completed = next.completed;
+    const titleNumbers = new Map(next.layout?.titles.map(({ layoutTitleId, number }) => [layoutTitleId, number]));
+    const outputByMappingId = new Map(mappings.map(({ mappingId }, index) => [mappingId, futureOutputs[index]!]));
+    const movieTitles: MovieCatalogCompletionTitle[] | undefined = completed?.kind === "movie" ? completed.dispositions.map((item) => {
+      const layoutTitleId = dispositionTitleId(item);
+      const titleNumber = requireRow(titleNumbers.get(layoutTitleId), "inspected title", layoutTitleId);
+      if (item.action === "dismiss") return { action: "dismiss", titleNumber, reason: item.reason };
+      const { kind, title, year } = requireRow(media.get(item.mediaItemId), "Media Item", item.mediaItemId);
+      const output = requireRow(outputByMappingId.get(item.mappingId), "planned output", item.mappingId);
+      return {
+        action: "map", titleNumber, role: item.role, label: item.label, source: item.source, target: { kind, title, year },
+        suggestedOutputName: output.relativePath, requiresDistinctName: output.requiresDistinctName,
+      };
+    }) : undefined;
     return { ...effects,
+      ...(movieTitles ? { movieTitles } : {}),
       affectedBindings: priorBindings.map(({ archiveId, before }) => ({
         archiveId, before,
         after: dependencies.readArchivePlayback(archiveId, reader).items.map(({ state, playback, proof, reasons, readinessReasons, mapping }) => ({
           state, playback, proof, reasons, readinessReasons, source: mapping.source, role: mapping.role,
         })),
       })),
-      futureOutputs: outputs.map((output) => ({ ...output, requiresDistinctName: output.relativePath !== null &&
-        (paths.get(output.relativePath) ?? 0) > 1 })),
+      futureOutputs,
     };
   }
 
@@ -590,11 +657,12 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .all().flatMap(({ outcome }) => outcome.selections);
     return [...new Map(outcomes.map((outcome) => [canonicalJson(outcome), outcome])).values()];
   };
+  const readMovieSubject = (state: DiscCatalogState) => inferredMovieSubject(database, state);
   return {
-    readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory,
+    readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory, readMovieSubject,
     readFrom: read,
     snapshot: {
-      readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory,
+      readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory, readMovieSubject,
       read: (id) => read(id, database),
       readWithCarry: (id) => readWithCarry(id, database),
       readRevision: (id, revisionId) => readRevision(database, id, revisionId),
@@ -633,7 +701,10 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         if (input.intent !== "complete" || !state.completed || !state.draft) {
           throw new DiscCatalogError("STALE_CATALOG_REVISION", "Open a correction draft before reviewing completion.");
         }
-        const { changes, edits } = resolveProposal(transaction, input);
+        if (state.identification.identity?.kind !== input.kind) {
+          throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Save the matching Disc Identification before Cataloging.");
+        }
+        const { changes, edits } = resolveProposal(transaction, input, state);
         const prior = previewEffects(transaction, state, changes, edits);
         // Use the same Cataloging transaction logic to resolve newly created
         // targets and Episode numbers, then discard its provisional writes.
@@ -663,7 +734,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       return runKeyedWrite(database, mutationKey, "disc_catalog.save", input, (transaction, timestamp) => {
         const state = read(input.discRecordId, transaction);
         requireExpected(state, input.expected);
-        const { changes, edits } = resolveProposal(transaction, write);
+        const { changes, edits } = resolveProposal(transaction, write, state);
         const complete = changes.intent === "complete";
         const prior = complete && state.completed ? previewEffects(transaction, state, changes, edits) : null;
         const preview = prior && previewToken ? transaction.select().from(mutationInvocations)

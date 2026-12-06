@@ -155,12 +155,28 @@ export type SaveDiscCatalogInput = PreviewDiscCatalogInput & {
   acknowledge?: true;
 };
 
+type MovieNamingItem = Pick<MediaItem, "kind" | "title" | "year">;
+
+export type MovieCatalogCompletionTitle = { titleNumber: number } & (
+  | { action: "dismiss"; reason: string }
+  | {
+    action: "map";
+    role: Extract<TitleDisposition, { action: "map" }>["role"];
+    source: DiscCatalogSource;
+    label: string | null;
+    target: MovieNamingItem;
+    suggestedOutputName: string | null;
+    requiresDistinctName: boolean;
+  }
+);
+
 export interface DiscCatalogCompletionPreview {
   previewToken: string;
   completedRevisionId: string;
   expected: DiscCatalogExpected;
   archiveIds: readonly OriginalDiscArchiveId[];
   previousDispositions: readonly TitleDisposition[];
+  movieTitles?: readonly MovieCatalogCompletionTitle[];
   catalogChanges: DiscCatalogChanges;
   mediaItems: readonly Pick<MediaItem, "id" | "parentId" | "kind" | "title" | "year" | "seasonNumber" | "episodeNumber">[];
   affectedSources: readonly {
@@ -240,6 +256,10 @@ export interface SeasonRoster {
 export type DiscCatalogSaveResult = DiscCatalogState & { seasonId: MediaItemId | null };
 
 export interface DiscCatalogReadAccess {
+  readMovieSubject(state: DiscCatalogState): {
+    selection: DiscCatalogChanges["subject"];
+    ambiguousIds: MediaItemId[];
+  };
   read(id: DiscRecordId): DiscCatalogState;
   readRevision(id: DiscRecordId, revisionId: string): DiscCatalogRevision | null;
   listCatalogHeads(): { id: DiscRecordId; updatedAt: Date }[];

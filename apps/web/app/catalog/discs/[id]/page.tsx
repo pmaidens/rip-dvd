@@ -8,6 +8,8 @@ import { notFound } from "next/navigation";
 
 import { IdentifyCatalogDisc, ReopenDiscCatalog } from "../../../../components/disc-catalog-controls";
 import styles from "../../../../components/disc-intake-details.module.css";
+import { MovieDiscCatalog } from "../../../../components/movie-disc-catalog";
+import { MovieDiscCatalogTitle } from "../../../../components/movie-disc-catalog-title";
 import { getDataAccess } from "../../../../lib/data-access";
 import { candidateHref, catalogReturnFocus, discCatalogHref } from "../../../../lib/disc-inspection-navigation";
 import { formatDuration } from "../../../../lib/display-value";
@@ -28,7 +30,7 @@ const stateText = {
 function Dispositions({ values }: { values: readonly DisplayDisposition[] }) {
   if (!values.length) return <p>No dispositions recorded.</p>;
   return <ul className={styles.evidenceItems}>{values.map((value) => value.action === "dismiss"
-    ? <li key={value.layoutTitleId}>Dismissed · {value.reason}</li>
+    ? <li key={value.layoutTitleId}>Dismissed · {value.reason}{value.evidence.kind === "proposal" && " · Suggested"}</li>
     : <li key={value.mappingId}>{value.label || value.targetName || value.role.replaceAll("_", " ")}
       {value.source.kind === "chapter_range" && ` · Chapters ${value.source.chapterStart}–${value.source.chapterEnd}`}
       {value.evidence.kind === "legacy" && " · Legacy mapping"}
@@ -45,7 +47,7 @@ function PageLinks({ page, href }: {
   </nav>;
 }
 
-function CatalogTitles({ catalog, href }: { catalog: Show; href: (cursor: string) => string }) {
+function CatalogTitles({ catalog, href, editMovie }: { catalog: Show; href: (cursor: string) => string; editMovie: boolean }) {
   return <section className={styles.panel} aria-labelledby="catalog-titles">
     <h2 id="catalog-titles">{catalog.page.collection === "dispositions" ? "Title Dispositions" : "Inspected titles"}</h2>
     <p>{catalog.candidateCount} candidates · {catalog.unresolvedCandidateCount} unresolved</p>
@@ -71,6 +73,10 @@ function CatalogTitles({ catalog, href }: { catalog: Show; href: (cursor: string
         {catalog.completedRevisionId && <section aria-label="Completed dispositions"><h4>Current completed revision</h4>
           <Dispositions values={item.completedDispositions} />
         </section>}
+        {editMovie && item.catalogCandidate && "chapterCount" in item && typeof item.chapterCount === "number" && <MovieDiscCatalogTitle
+          name={item.name} layoutTitleId={item.layoutTitleId} chapterCount={item.chapterCount} dispositions={item.draftDispositions?.filter((value) => !item.reviewRequiredDispositions.some((review) =>
+            value.action === "map" && review.action === "map" ? value.mappingId === review.mappingId
+              : value.action === "dismiss" && review.action === "dismiss" && value.layoutTitleId === review.layoutTitleId)) ?? []} />}
         {item.reviewRequiredDispositions.length > 0 && <section aria-label="Dispositions to review"><h4>Needs review</h4>
           <Dispositions values={item.reviewRequiredDispositions} />
         </section>}
@@ -151,6 +157,9 @@ export default async function DiscCatalogPage({ params, searchParams }: {
     </main>;
   }
   const titleNames = new Map(catalog.page.items.flatMap((item) => item.kind === "title" ? [[item.layoutTitleId, item.name]] : []));
+  const movie = catalog.identification?.kind === "movie";
+  const editMovie = movie && view === undefined;
+  const inspectedTitles = <CatalogTitles catalog={catalog} editMovie={editMovie} href={(pageCursor) => href({ view, cursor: pageCursor })} />;
   return <main className={styles.details}>
     <header className={styles.header}><div>
       <Link href={candidateHref(driveId, catalogReturnFocus(id))}>Back to Disc intake</Link>
@@ -166,7 +175,7 @@ export default async function DiscCatalogPage({ params, searchParams }: {
     </dl>
     {catalog.subjectConflict && <p>The identified Media Item is unavailable. Review Disc Identification before mapping.</p>}
     {catalog.season?.state === "conflicting" && <p>The selected Season number has conflicting Catalog entries.</p>}
-    {(!catalog.identification || catalog.subjectConflict) && <IdentifyCatalogDisc key={id} id={id}
+    {(!catalog.identification || catalog.subjectConflict || movie) && <IdentifyCatalogDisc key={id} id={id}
       label={catalog.observedLabel} editing={catalog.identification !== null} />}
     <nav className={styles.controls} aria-label="Disc Catalog">
       <Link href={href()} aria-current={view === undefined ? "page" : undefined}>Cataloging</Link>
@@ -183,7 +192,13 @@ export default async function DiscCatalogPage({ params, searchParams }: {
         completedRevisionId: catalog.completedRevisionId,
         expected: { identificationRevision: catalog.identificationRevision, layoutRevision: catalog.layoutRevision, draftRevision: catalog.draftRevision },
       } : null} />
-      <CatalogTitles catalog={catalog} href={(pageCursor) => href({ view, cursor: pageCursor })} />
+      {editMovie ? <MovieDiscCatalog key={`movie-${id}`} id={catalog.discRecordId} expected={{
+        identificationRevision: catalog.identificationRevision, layoutRevision: catalog.layoutRevision, draftRevision: catalog.draftRevision,
+      }} editing={Boolean(catalog.layoutRevision && !catalog.subjectConflict && (!catalog.completedRevisionId || catalog.draftRevision))}
+        completedRevisionId={catalog.completedRevisionId} unresolvedCount={catalog.unresolvedCandidateCount}
+        firstPageHref={cursor ? href() : null}>
+        {inspectedTitles}
+      </MovieDiscCatalog> : inspectedTitles}
     </>}
   </main>;
 }

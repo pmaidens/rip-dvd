@@ -1,10 +1,12 @@
 import {
-  DISC_CATALOG_UNAVAILABLE, InvalidDiscCatalogInputError, InvalidMutationKeyError,
+  createApplicationOperations, DISC_CATALOG_UNAVAILABLE, InvalidDiscCatalogInputError, InvalidMutationKeyError,
   InvalidSeasonWorkspaceQueryError, InvalidTvCatalogInputError, StaleDiscCatalogCursorError, StaleSeasonWorkspaceCursorError,
 } from "@rip-dvd/application";
-import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError } from "@rip-dvd/data-access";
+import { loadConfig } from "@rip-dvd/config";
+import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError, type DataAccess } from "@rip-dvd/data-access";
 
-import { noStoreJsonResponse } from "./trusted-mutation-route";
+import { getDataAccess } from "../data-access";
+import { noStoreJsonResponse, runTrustedMutationRoute } from "./trusted-mutation-route";
 
 export function discCatalogResponse(operation: () => unknown) {
   try {
@@ -23,4 +25,16 @@ export function discCatalogResponse(operation: () => unknown) {
     }
     return failure("DISC_CATALOG_UNAVAILABLE", DISC_CATALOG_UNAVAILABLE, 503);
   }
+}
+
+export function discCatalogMutationRoute(
+  request: Request, id: string, action: "saveMovieCatalog" | "previewDiscCatalogCorrection" | "saveTvCatalog" | "reopenDiscCatalog",
+  getAccess: () => DataAccess = getDataAccess, getTrustedOrigin: () => string = () => loadConfig().webTrustedOrigin,
+) {
+  return runTrustedMutationRoute(request, {
+    method: "POST", getTrustedOrigin, notFoundError: "Disc Record not found.", unavailableError: DISC_CATALOG_UNAVAILABLE,
+  }, async () => {
+    const input: unknown = await request.json().catch(() => null);
+    return discCatalogResponse(() => createApplicationOperations(getAccess())[action](id, input));
+  });
 }
