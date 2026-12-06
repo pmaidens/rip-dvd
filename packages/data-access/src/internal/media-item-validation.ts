@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import {
@@ -6,7 +6,7 @@ import {
   MEDIA_ITEM_KINDS,
 } from "../domain-values.js";
 import { DiscCatalogError, DomainInvariantError } from "../errors.js";
-import type { MediaItemId, MediaItemKind } from "../types.js";
+import type { MediaItem, MediaItemId, MediaItemKind } from "../types.js";
 import { discCatalogDispositions, discCatalogRevisions, episodeRosterMetadata, legacyCatalogMigrationReceipts, mediaItems } from "./schema.js";
 import { requireRow } from "./persistence.js";
 import { requireNonEmpty } from "./validation.js";
@@ -177,8 +177,7 @@ export function validateTvMediaItem(
     const owner = parent(parentId);
     const number = kind === "season" ? seasonNumber : episodeNumber;
     const show = kind === "season" ? owner : parent(owner?.parentId ?? null);
-    if (!owner || number === null || show?.kind !== "tv_show" || show.parentId !== null ||
-      (kind === "episode" && (owner?.kind !== "season" || owner.seasonNumber === null))) {
+    if (number === null || !hasNumberedTvParent(kind, owner, show)) {
       throw hierarchyError(kind === "season"
         ? "A Season requires an approved number and a top-level TV Show parent."
         : "An Episode requires an approved number and a numbered Season under a TV Show.");
@@ -191,7 +190,7 @@ export function validateTvMediaItem(
       throw new DiscCatalogError("TV_NUMBER_CONFLICT", `The selected parent already has a ${kind} numbered ${number}.`,
         { ...itemReference, conflictingMediaItemId: conflict.id, parentId, number });
     }
-    if (kind === "episode" && seasonNumber !== null && seasonNumber !== owner.seasonNumber) {
+    if (!matchesParentSeason(item, owner)) {
       throw hierarchyError("Use the Episode's parent Season to establish its Season number.");
     }
   }
@@ -215,6 +214,63 @@ export function validateTvMediaItem(
       throw hierarchyError("Changing this Media Item's kind or parent would invalidate its catalog links.");
     }
   }
+}
+
+function hasNumberedTvParent(
+  kind: "season" | "episode", owner: MediaItem | undefined, show: MediaItem | undefined,
+): owner is MediaItem {
+  return !!owner && show?.kind === "tv_show" && show.parentId === null &&
+    (kind === "season" || (owner.kind === "season" && owner.seasonNumber !== null));
+}
+
+function matchesParentSeason(item: ValidatedMediaItem, owner: MediaItem): boolean {
+  return item.kind !== "episode" || item.seasonNumber === null || item.seasonNumber === owner.seasonNumber;
+}
+
+export function readRetainedMediaHierarchy(
+  source: Pick<MediaItemValidationSource, "select">, ids: readonly MediaItemId[],
+) {
+  const items = new Map<MediaItemId, MediaItem>();
+  let pending = [...new Set(ids)];
+  // An Episode's hierarchy includes its Season and TV Show.
+  for (let depth = 0; depth < 3 && pending.length; depth++) {
+    const parents = new Set<MediaItemId>();
+    for (let offset = 0; offset < pending.length; offset += 1000) {
+      const rows = source.select().from(mediaItems).where(inArray(mediaItems.id, pending.slice(offset, offset + 1000))).all();
+      for (const item of rows) {
+        items.set(item.id, item);
+        if (item.parentId) parents.add(item.parentId);
+      }
+    }
+    pending = [...parents].filter((id) => !items.has(id));
+  }
+  const parentIds = [...new Set([...items.values()].flatMap(({ kind, parentId }) =>
+    parentId && (kind === "season" || kind === "episode") ? [parentId] : []))];
+  const numberExpression = sql<number | null>`case when ${mediaItems.kind} = 'season'
+    then ${mediaItems.seasonNumber} else ${mediaItems.episodeNumber} end`;
+  const duplicates = new Set<string>();
+  for (let offset = 0; offset < parentIds.length; offset += 1000) {
+    const rows = source.select({ parentId: mediaItems.parentId, kind: mediaItems.kind, number: numberExpression })
+      .from(mediaItems).where(and(
+        inArray(mediaItems.parentId, parentIds.slice(offset, offset + 1000)),
+        inArray(mediaItems.kind, ["season", "episode"]),
+      )).groupBy(mediaItems.parentId, mediaItems.kind, numberExpression).having(sql`count(*) > 1`).all();
+    for (const { parentId, kind, number } of rows) duplicates.add(JSON.stringify([parentId, kind, number]));
+  }
+  const parentOf = ({ parentId }: MediaItem) => parentId ? items.get(parentId) : undefined;
+  return {
+    item: (id: MediaItemId) => items.get(id),
+    parentOf,
+    allowsTvNumber(item: MediaItem) {
+      const { kind } = item;
+      if (kind !== "season" && kind !== "episode") return true;
+      const owner = parentOf(item);
+      const show = kind === "episode" && owner ? parentOf(owner) : owner;
+      const number = kind === "episode" ? item.episodeNumber : item.seasonNumber;
+      return number !== null && hasNumberedTvParent(kind, owner, show) && matchesParentSeason(item, owner) &&
+        !duplicates.has(JSON.stringify([owner.id, kind, number]));
+    },
+  };
 }
 
 export function validateMediaItem(

@@ -137,6 +137,7 @@ export {
 } from "./corrected-encode-readiness.js";
 export * from "./errors.js";
 export type * from "./disc-catalog.js";
+export { isDiscCatalogExtraTarget, sameEpisodeSourceCoverage } from "./disc-catalog.js";
 export * from "./dvd-scan.js";
 export {
   ARCHIVE_FAILURE_DETAIL_VERSIONS,

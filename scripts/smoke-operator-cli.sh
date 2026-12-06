@@ -223,6 +223,9 @@ printf '%s\n' "$(invoke disc-identification save "$record_id" --key synthetic-in
   assert_json_fields 'decisionRevision=3' 'identity.title=The Tern Signal' 'identity.subject.source=catalog'
 printf '%s\n' "$(invoke artwork show "$record_id" --subject-revision 3)" |
   assert_json_fields "discRecordId=$record_id" 'subjectRevision=3' 'choice.language=en' 'poster.state=permission_unavailable'
+printf '%s\n' "$(invoke disc-catalog show "$record_id" --collection titles)" | assert_json_fields \
+  'schemaVersion=1' "discRecordId=$record_id" 'identification.title=The Tern Signal' \
+  'layoutRevision=null' 'page.collection=titles' 'page.availability=unavailable' 'savedArchives.length=0'
 
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \

@@ -1,5 +1,6 @@
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
+import { alias } from "drizzle-orm/sqlite-core";
 
 import type { LegacyCatalogSelectionOutcome } from "../disc-catalog.js";
 import { createDvdMetadataFingerprint } from "../dvd-metadata-fingerprint.js";
@@ -16,6 +17,12 @@ type Reader = Pick<ReturnType<typeof drizzle>, "select">;
 type Archive = typeof originalDiscArchives.$inferSelect;
 type Selection = typeof discSelections.$inferSelect;
 type Playback = Extract<LegacyCatalogSelectionOutcome, { status: "linked" }>["playback"];
+type LegacyTitleEvidence = {
+  checkpoint: typeof dvdArchiveEvidenceHeaders.$inferSelect | null;
+  observation: typeof dvdTitleIdentityObservations.$inferSelect | null;
+  initial: typeof dvdTitleIdentityObservations.$inferSelect | null;
+  initialCopyReadable: boolean;
+};
 
 export function legacyCatalogSourceRevision(reader: Reader, archiveIds: readonly OriginalDiscArchiveId[]): string {
   const rows = reader.select({
@@ -76,12 +83,43 @@ export function legacyArchiveLayout(reader: Reader, archive: Archive) {
   };
 }
 
+export function readLegacyTitleEvidence(reader: Reader, selectionIds: readonly Selection["id"][]) {
+  const initial = alias(dvdTitleIdentityObservations, "legacy_initial_observation");
+  const query = (ids: readonly Selection["id"][]) => reader.select({
+    selectionId: discSelections.id,
+    checkpoint: dvdArchiveEvidenceHeaders,
+    observation: dvdTitleIdentityObservations,
+    initial,
+    initialCopyReadable: sql`coalesce(json_array_length(${dvdArchiveEvidenceManifests.unrecoveredSourceRanges}) = 0, 0)`
+      .mapWith(Boolean),
+  }).from(discSelections)
+    .leftJoin(dvdArchiveEvidenceHeaders, eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, discSelections.originalDiscArchiveId))
+    .leftJoin(dvdTitleIdentitySelectionBindings, and(eq(dvdTitleIdentitySelectionBindings.discSelectionId, discSelections.id),
+      eq(dvdTitleIdentitySelectionBindings.state, "mapped")))
+    .leftJoin(dvdTitleIdentityObservations, and(eq(dvdTitleIdentityObservations.id, dvdTitleIdentitySelectionBindings.lastObservationId),
+      eq(dvdTitleIdentityObservations.manifestId, dvdArchiveEvidenceHeaders.currentManifestId)))
+    .leftJoin(initial, and(eq(initial.titleIdentityId, dvdTitleIdentityObservations.titleIdentityId),
+      eq(initial.continuityResult, "initial"), isNull(initial.previousObservationId)))
+    .leftJoin(dvdArchiveEvidenceManifests, and(eq(dvdArchiveEvidenceManifests.id, initial.manifestId),
+      eq(dvdArchiveEvidenceManifests.originalDiscArchiveId, discSelections.originalDiscArchiveId),
+      eq(dvdArchiveEvidenceManifests.revision, 1)))
+    .where(inArray(discSelections.id, [...ids])).all();
+  const result = new Map<Selection["id"], LegacyTitleEvidence>();
+  for (let offset = 0; offset < selectionIds.length; offset += 1000) {
+    for (const row of query(selectionIds.slice(offset, offset + 1000))) {
+      if (!result.has(row.selectionId)) result.set(row.selectionId, row);
+    }
+  }
+  return result;
+}
+
 export function readLegacyPlayback(
   reader: Reader, archiveId: OriginalDiscArchiveId, selection: Selection,
   original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
   inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
+  prefetched?: LegacyTitleEvidence,
 ): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string } | null {
-  const checkpoint = reader.select().from(dvdArchiveEvidenceHeaders)
+  const checkpoint = prefetched ? prefetched.checkpoint : reader.select().from(dvdArchiveEvidenceHeaders)
     .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
   if (!checkpoint) {
     // The legacy exact-title path used the inspected title/range and default
@@ -102,13 +140,13 @@ export function readLegacyPlayback(
   }
   if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;
 
-  const binding = reader.select({ observation: dvdTitleIdentityObservations })
+  const boundObservation = prefetched ? prefetched.observation : reader.select({ observation: dvdTitleIdentityObservations })
     .from(dvdTitleIdentitySelectionBindings)
     .innerJoin(dvdTitleIdentityObservations,
       eq(dvdTitleIdentityObservations.id, dvdTitleIdentitySelectionBindings.lastObservationId))
     .where(and(eq(dvdTitleIdentitySelectionBindings.discSelectionId, selection.id),
       eq(dvdTitleIdentitySelectionBindings.state, "mapped"),
-      eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get();
+      eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get()?.observation;
   const claims = selection.kind === "main_feature"
     ? reader.select({ source: encodeClaimSnapshots.source }).from(encodeClaimSnapshots)
       .innerJoin(encodeJobs, eq(encodeJobs.id, encodeClaimSnapshots.encodeJobId))
@@ -125,31 +163,31 @@ export function readLegacyPlayback(
       .where(and(eq(dvdTitleIdentityObservations.id, claimed),
         eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get()
     : undefined;
-  const damage = selection.kind === "main_feature" && !binding && !fromClaim
+  const damage = selection.kind === "main_feature" && !boundObservation && !fromClaim
     ? inspectTitleDamageDecision(archiveId) : null;
   const resolution = damage && (damage.state === "accepted" || damage.state === "not_required")
     ? damage.current?.mainFeatureResolutions.find((item) => item.discSelectionId === selection.id) : undefined;
   const fromDecision = resolution ? reader.select().from(dvdTitleIdentityObservations)
     .where(and(eq(dvdTitleIdentityObservations.titleIdentityId, resolution.titleIdentityId),
       eq(dvdTitleIdentityObservations.manifestId, checkpoint.currentManifestId))).get() : undefined;
-  const evidence = binding?.observation ?? fromClaim ?? fromDecision;
+  const evidence = boundObservation ?? fromClaim ?? fromDecision;
   if (!evidence || evidence.angleNumber !== 1 ||
     (evidence.continuityResult !== "initial" && evidence.continuityResult !== "proved")) return null;
   // A matching original observation gives the inspected title number. Later
   // observations use the saved archive's own coordinates and checkpoint.
-  const initial = reader.select().from(dvdTitleIdentityObservations)
+  const initial = prefetched ? prefetched.initial : reader.select().from(dvdTitleIdentityObservations)
     .where(and(eq(dvdTitleIdentityObservations.titleIdentityId, evidence.titleIdentityId),
       eq(dvdTitleIdentityObservations.continuityResult, "initial"),
       isNull(dvdTitleIdentityObservations.previousObservationId))).get();
   if (!initial || initial.angleNumber !== 1 || initial.contentDigest !== evidence.contentDigest) return null;
-  const startingManifest = reader.select().from(dvdArchiveEvidenceManifests)
+  const initialCopyReadable = prefetched ? prefetched.initialCopyReadable : reader.select().from(dvdArchiveEvidenceManifests)
     .where(and(eq(dvdArchiveEvidenceManifests.id, initial.manifestId),
       eq(dvdArchiveEvidenceManifests.originalDiscArchiveId, archiveId),
-      eq(dvdArchiveEvidenceManifests.revision, 1))).get();
+      eq(dvdArchiveEvidenceManifests.revision, 1))).get()?.unrecoveredSourceRanges.length === 0;
   // The first archive-local observation corresponds to the optical layout
   // only when it describes the initial saved copy of that inspected source
   // and the entire first image was readable, including navigation sectors.
-  if (!startingManifest || startingManifest.unrecoveredSourceRanges.length !== 0) return null;
+  if (!initialCopyReadable) return null;
   if (selection.kind !== "main_feature" && selection.titleNumber !== initial.displayTitleNumber &&
     selection.titleNumber !== evidence.displayTitleNumber) return null;
   const chapterStart = selection.kind === "dvd_chapters" ? selection.chapterStart : 1;

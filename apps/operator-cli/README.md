@@ -968,6 +968,28 @@ observation for that drive.
 The same snapshot powers the monitoring candidate at `/discs/candidate`.
 Open `/discs` for operator actions.
 
+## Season workspace
+
+`rip-dvd disc-catalog show <disc-record-id>` reads the Season Roster for the
+identified TV Show, including Episodes without a mapping. Use `--season-id` or
+`--season-number` to view a different Season. Use `--collection titles` for
+inspection evidence and `--collection dispositions` for the title decisions.
+The same Disc Record works before and after an archive is saved.
+
+Each page defaults to 20 items and accepts a `--limit` from 1 to 100. Use the
+returned cursor with the same Disc Record, Season, and collection. If the
+workspace returns `STALE_CURSOR`, start from the first page. The roster
+reports confirmed coverage from current completed Disc Catalogs. Each Episode
+row also shows the current disc's draft mappings and the saved archives
+associated with its alternate sources. Archive Review assesses the playback
+binding separately. When a recorded proposal matches the current revisions and
+Season, the workspace shows its proposed edits and proposal reference. Proposed
+Episodes appear after the approved roster and have their own count under
+`proposal`. A retained subject with an invalid local hierarchy appears under
+`subjectConflict`. Unresolved legacy evidence is listed with the affected Episode.
+Approved local metadata and stored provider evidence remain readable during an
+outage.
+
 ## Optical Drive order
 
 Use Settings → Optical Drive order or `rip-dvd optical-drive-order get` to

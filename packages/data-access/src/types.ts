@@ -3262,6 +3262,7 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
+  readonly seasonWorkspace: import("./internal/season-workspace-read.js").SeasonWorkspaceReadAccess;
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
   readonly discCatalog: DiscCatalogReadAccess;
   readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findLookup" | "findCatalogSeason" | "findObservation" | "findArchiveAttempt">;

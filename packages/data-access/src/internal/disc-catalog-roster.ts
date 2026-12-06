@@ -23,10 +23,12 @@ export function catalogDigest(value: unknown): string {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");
 }
 
-export function readSeasonRoster(reader: Pick<Database, "select">, seasonId: MediaItemId): SeasonRoster {
+export function readSeasonRoster(
+  reader: Pick<Database, "select">, seasonId: MediaItemId, { allowUnnumbered = false }: { allowUnnumbered?: boolean } = {},
+): SeasonRoster {
   const season = requireRow(reader.select().from(mediaItems).where(eq(mediaItems.id, seasonId)).get(),
     "Season", seasonId);
-  if (season.kind !== "season" || season.seasonNumber === null) {
+  if (season.kind !== "season" || (!allowUnnumbered && season.seasonNumber === null)) {
     throw new DiscCatalogError("TV_HIERARCHY_INVALID", "Select a numbered Season.", { seasonId });
   }
   const episodes = reader.select({ item: mediaItems, metadata: episodeRosterMetadata })

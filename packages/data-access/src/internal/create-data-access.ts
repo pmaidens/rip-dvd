@@ -24,6 +24,7 @@ import {
   assertDvdEvidenceRangeTransition,
 } from "../dvd-evidence-transition.js";
 import { createNotificationAccess, createNotificationEventWriter } from "./notifications.js";
+import { createSeasonWorkspaceReads } from "./season-workspace-read.js";
 import { recordNotificationOutcome } from "../notification-policy.js";
 import {
   closeSync,
@@ -12283,7 +12284,9 @@ export function createDataAccessInternal(
     checkStagedSources: legacyCatalogMigration.stagedSourcesCurrent,
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
   });
-
+  const seasonWorkspace = createSeasonWorkspaceReads(
+    database, discCatalog.snapshot.readWithCarry, legacyCatalogMigration.stagedSourcesCurrent,
+  );
   const access: LegacySidecarDataAccess = {
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
@@ -15879,6 +15882,7 @@ export function createDataAccessInternal(
     },
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
+        seasonWorkspace,
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
         discCatalog: discCatalog.snapshot,
         discIdentification: {

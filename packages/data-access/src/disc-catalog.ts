@@ -1,3 +1,4 @@
+import { canonicalJson } from "./canonical-json.js";
 import type { DvdTitle } from "./dvd-scan.js";
 import type {
   DiscIdentificationDecision, DiscRecordId, DiscSelectionId, MediaItem, MediaItemId, OriginalDiscArchiveId,
@@ -5,6 +6,14 @@ import type {
 
 export type DiscCatalogKind = "movie" | "tv_show";
 export type CatalogExtraRole = "trailer" | "bonus_feature" | "other";
+
+export function isDiscCatalogExtraTarget(
+  item: Pick<MediaItem, "kind" | "parentId">, role: CatalogExtraRole,
+  subjectId: MediaItemId | null, seasonId: MediaItemId | null,
+) {
+  return item.kind === role && ((subjectId !== null && item.parentId === subjectId) ||
+    (seasonId !== null && item.parentId === seasonId));
+}
 
 export type DiscCatalogSource =
   | { kind: "whole_title"; layoutTitleId: string }
@@ -31,6 +40,11 @@ export interface EpisodeSourceCoverage {
 export interface EpisodeOverlapReview {
   episodeId: MediaItemId;
   sources: readonly EpisodeSourceCoverage[];
+}
+
+export function sameEpisodeSourceCoverage(left: readonly EpisodeSourceCoverage[], right: readonly EpisodeSourceCoverage[]) {
+  const ordered = (sources: readonly EpisodeSourceCoverage[]) => sources.map(canonicalJson).sort();
+  return left.length === right.length && canonicalJson(ordered(left)) === canonicalJson(ordered(right));
 }
 
 export type DiscCatalogEvidence =
