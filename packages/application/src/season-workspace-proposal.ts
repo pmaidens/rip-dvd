@@ -208,7 +208,7 @@ export function readWorkspaceProposal(
   const evidenceNeedsReview = subjectNeedsReview || snapshotNeedsReview ||
     (proposedSeason !== null && (!Number.isSafeInteger(proposedSeason) || proposedSeason < 0));
   const rosterNeedsReview = proposedEpisodes.some(({ conflicts }) => conflicts.length > 0);
-  const automationNeedsReview = changes.placementEvidence && changes.placementEvidence.status !== "ready";
+  const automationNeedsReview = changes.placementEvidence && changes.placementEvidence.status !== "proposed";
   const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || rosterNeedsReview || automationNeedsReview
     ? "needs_review" as const : "proposed" as const;
 

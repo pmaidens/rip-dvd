@@ -94,6 +94,12 @@ place outside write transactions. A proposal reference binds the intended
 subject, layout, draft and applicable local roster revisions and the exact
 proposed edits. A proposal or refresh changes no accepted values by itself.
 
+The TV suggestion adapter returns an acceptance object when the inspected
+titles and Season Roster support routine completion. Submit that object with
+a mutation key to `POST C/tv` or pass it as structured input to
+`disc-catalog save-tv`. The suggestion includes placement alternatives. The
+Season workspace shows the recorded proposal evidence and review questions.
+
 Both write variants accept `intent: save_draft | complete`, an `expected`
 object containing `draftRevision`, `identificationRevision` and
 `layoutRevision`, a list of explicit edits, and an optional accepted

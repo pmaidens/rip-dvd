@@ -132,10 +132,37 @@ function runKeyedCatalogWrite<T>(
   }, { behavior: "immediate" }).outcome;
 }
 
-function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
+export function findDiscCatalogProposal(reader: Reader, input: {
+  discRecordId: DiscRecordId;
+  expected: DiscCatalogExpected;
+  kind: DiscCatalogChanges["kind"];
+  season: { id: MediaItemId; rosterRevision: string } | { number: number } | null;
+}, providerPlacementOnly = false) {
+  const { kind, season, expected, discRecordId } = input;
+  if (kind === "tv_show" && !season) return null;
+  const changes = discCatalogProposals.input;
+  const seasonFilter = season && ("id" in season
+    ? sql`json_extract(${changes}, '$.season.seasonId') = ${season.id}
+      and json_extract(${changes}, '$.season.expectedRosterRevision') = ${season.rosterRevision}`
+    : sql`json_extract(${changes}, '$.season.seasonNumber') = ${season.number}`);
+  return reader.select().from(discCatalogProposals).where(and(
+    sql`json_extract(${changes}, '$.discRecordId') = ${discRecordId}`,
+    sql`json_extract(${changes}, '$.kind') = ${kind}`,
+    sql`json_extract(${changes}, '$.expected.identificationRevision') = ${expected.identificationRevision}`,
+    sql`json_extract(${changes}, '$.expected.layoutRevision') is ${expected.layoutRevision}`,
+    sql`json_extract(${changes}, '$.expected.draftRevision') is ${expected.draftRevision}`,
+    seasonFilter ?? undefined,
+    providerPlacementOnly ? sql`json_extract(${changes}, '$.placementEvidence.snapshotRef') is not null` : undefined,
+  )).orderBy(desc(sql`rowid`)).limit(1).get() ?? null;
+}
+
+function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput, requireSuggestedCompletion = false) {
   const { proposalRef } = input;
   const manual = input.edits.map((edit) => ({ edit, evidence: { kind: "manual" as const } }));
-  if (!proposalRef) return { changes: input, edits: manual };
+  if (!proposalRef) {
+    if (!requireSuggestedCompletion) return { changes: input, edits: manual };
+    throw new DiscCatalogError("STALE_CATALOG_REVISION", "Select a current proposal ready for one-confirmation Cataloging.");
+  }
   const proposal = reader.select().from(discCatalogProposals).where(eq(discCatalogProposals.id, proposalRef)).get()?.input;
   if (!proposal || proposal.discRecordId !== input.discRecordId || proposal.kind !== input.kind ||
     canonicalJson(proposal.expected) !== canonicalJson(input.expected) ||
@@ -146,8 +173,20 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
     throw new DiscCatalogError("STALE_CATALOG_REVISION", "Review a proposal for the current Disc Catalog and Season.",
       { proposalRef });
   }
+  if (requireSuggestedCompletion && (proposal.placementEvidence?.status !== "proposed" || proposal.intent !== "complete")) {
+    throw new DiscCatalogError("STALE_CATALOG_REVISION", "Select a current proposal ready for one-confirmation Cataloging.",
+      { proposalRef });
+  }
   const snapshotRef = proposal.placementEvidence?.snapshotRef;
-  if (snapshotRef) {
+  if (snapshotRef && proposal.kind === "tv_show") {
+    const { season: selected } = proposal;
+    const season = "seasonId" in selected ? { id: selected.seasonId, rosterRevision: selected.expectedRosterRevision }
+      : { number: selected.seasonNumber };
+    const latest = findDiscCatalogProposal(reader, { ...proposal, season }, true);
+    if (latest?.input.placementEvidence?.revision !== proposal.placementEvidence?.revision) {
+      throw new DiscCatalogError("STALE_CATALOG_REVISION", "Episode placement evidence changed. Review the current suggestion.",
+        { proposalRef });
+    }
     const snapshot = reader.select().from(tmdbRosterSnapshots).where(eq(tmdbRosterSnapshots.id, snapshotRef)).get()?.value;
     if (!snapshot || Date.parse(snapshot.expiresAt) <= Date.now()) {
       throw new DiscCatalogError("STALE_CATALOG_REVISION", "Refresh the expired Episode placement evidence.", { proposalRef });
@@ -435,12 +474,12 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         return { ...effects, previewToken };
       }, { behavior: "immediate" });
     },
-    save(input) {
+    save(input, { requireSuggestedCompletion } = {}) {
       const { mutationKey, previewToken, acknowledge, ...write } = input;
       return runKeyedCatalogWrite(database, mutationKey, "disc_catalog.save", input, (transaction, timestamp) => {
         const state = read(input.discRecordId, transaction);
         requireExpected(state, input.expected);
-        const { changes, edits } = resolveProposal(transaction, write);
+        const { changes, edits } = resolveProposal(transaction, write, requireSuggestedCompletion);
         if (edits.length > 512) throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "Submit at most 512 disposition edits per pass.");
         if (!state.layout) throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "This Disc Record needs a completed DVD inspection with title evidence.");
         const layout = state.layout;
@@ -461,6 +500,18 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
           transaction.delete(mutationInvocations).where(eq(mutationInvocations.key, preview.key)).run();
         }
         const subject = resolveSubject(state, changes, transaction, timestamp);
+        if (changes.kind === "tv_show" && "placementEvidence" in changes && changes.placementEvidence?.snapshotRef) {
+          const snapshot = transaction.select().from(tmdbRosterSnapshots)
+            .where(eq(tmdbRosterSnapshots.id, changes.placementEvidence.snapshotRef)).get()?.value;
+          const provider = transaction.select().from(mediaItemTmdbIdentities)
+            .where(eq(mediaItemTmdbIdentities.mediaItemId, subject.id)).get();
+          const seasonNumber = "seasonNumber" in changes.season ? changes.season.seasonNumber
+            : catalogItem(transaction, changes.season.seasonId).seasonNumber;
+          if (!snapshot || provider?.mediaType !== "tv_show" || provider.tmdbId !== snapshot.tvShowTmdbId ||
+            seasonNumber !== snapshot.seasonNumber) {
+            throw new DiscCatalogError("STALE_CATALOG_REVISION", "The TV Show or Season of the Episode placement evidence changed.");
+          }
+        }
         const season = changes.kind === "tv_show" ? adoptSeasonRoster({
           transaction, showId: subject.id, selection: changes.season, changes: changes.rosterChanges,
           timestamp, insertItem: dependencies.insertItem, newItemId: newId<MediaItemId>,

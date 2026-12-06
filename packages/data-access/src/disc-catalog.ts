@@ -208,7 +208,8 @@ export type TvPlacementEvidence =
 export type DiscCatalogProposal = DiscCatalogChanges & {
   placementEvidence?: {
     snapshotRef: string | null;
-    status: "ready" | "needs_review" | "manual";
+    status: "proposed" | "needs_review" | "unavailable";
+    revision: string;
     questions: readonly { code: string; message: string; layoutTitleIds: readonly string[] }[];
     titles: Readonly<Record<string, readonly TvPlacementEvidence[]>>;
   };
@@ -234,7 +235,7 @@ export interface DiscCatalogReadAccess {
 }
 
 export interface DiscCatalogAccess extends DiscCatalogReadAccess {
-  save(input: SaveDiscCatalogInput): DiscCatalogSaveResult;
+  save(input: SaveDiscCatalogInput, options?: { requireSuggestedCompletion?: true }): DiscCatalogSaveResult;
   previewCompletion(input: PreviewDiscCatalogInput): DiscCatalogCompletionPreview;
   reopen(input: {
     discRecordId: DiscRecordId; mutationKey: string; expected: DiscCatalogExpected;

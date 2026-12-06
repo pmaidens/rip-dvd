@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { inspectSyntheticDvd } from "../../../../../../operator-cli/src/disc-record.test-support";
 import { createOperatorWorkflowFixture } from "../../../../../../operator-cli/src/operator-workflow.test-support";
+import { saveTvCatalogRoute } from "../tv/route";
 import { readDiscCatalogSuggestionRoute } from "./route";
 
 it("returns the same inspected Episode proposal and argument errors as the JSON CLI", async () => {
@@ -36,8 +37,21 @@ it("returns the same inspected Episode proposal and argument errors as the JSON 
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     const payload = await response.json();
-    expect(payload).toMatchObject({ status: "ready", titles: [{ action: "map", episode: { title: "Arrival" } }] });
+    expect(payload).toMatchObject({ status: "proposed", titles: [{ action: "map", episode: { title: "Arrival" } }] });
     expect(payload).toEqual((await run(id)).result);
+
+    const mutationKey = "synthetic-acceptance";
+    const submit = (input: unknown, origin = "http://operator.example") => saveTvCatalogRoute(
+      new Request(`http://operator.example/api/disc-catalogs/${id}/tv`, {
+        method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(input),
+      }), id, () => access, () => "http://operator.example",
+    );
+    expect((await submit({ ...payload.acceptance, mutationKey }, "http://untrusted.example")).status).toBe(403);
+    const accepted = await submit({ ...payload.acceptance, mutationKey });
+    expect(accepted.status).toBe(200);
+    const cli = await fixture.run(["disc-catalog", "save-tv", id, "--key", mutationKey, "--json", JSON.stringify(payload.acceptance)]);
+    expect(cli.exitCode).toBe(0);
+    expect(await accepted.json()).toEqual(cli.result);
 
     const invalid = await get(id, "seasonNumber=wrong");
     expect(invalid.status).toBe(400);

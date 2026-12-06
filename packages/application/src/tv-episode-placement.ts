@@ -15,6 +15,7 @@ type EpisodeOrder =
   | { kind: "dvd_group"; groupId: string; discNumber: number; episodes: readonly ProviderEpisode[] };
 
 const episodeRange = /(?:^|\s)(?:e|episodes?\s+)(\d{1,4})\s*(?:-|to)\s*e?(\d{1,4})(?=\s|$)/i;
+const extrasLabel = /(?:^|\s)(?:bonus|extras?|supplements?)(?=\s|$)/i;
 const dvdDiscName = /(?:^|\s)(?:disc|disk|dvd)\s+(\d{1,3})(?=\s|$)/i;
 
 export function isBriefSilentClip(title: Title): boolean {
@@ -23,9 +24,9 @@ export function isBriefSilentClip(title: Title): boolean {
 }
 
 function matchesRuntime(title: Title, minutes: number | null) {
-  if (minutes === null || title.chapters < 1) return false;
+  if (minutes === null || title.chapters < 1 || title.durationSeconds < 60) return false;
   const seconds = minutes * 60;
-  return Math.abs(title.durationSeconds - seconds) <= Math.max(70, seconds * 0.07);
+  return Math.abs(title.durationSeconds - seconds) <= Math.min(seconds * 0.15, Math.max(70, seconds * 0.07));
 }
 
 function orderFromLabel(label: string, episodes: readonly ProviderEpisode[]): EpisodeOrder | null {
@@ -71,8 +72,12 @@ export function proposeEpisodePlacement(input: {
   const hints = catalogDiscLabelHints(label, { legacySpecials: false });
   const titles = [...input.titles].sort((left, right) => left.number - right.number)
     .filter((title) => !isBriefSilentClip(title));
-  const unresolved = (code: string) => ({ placements: [], question: code });
+  const matches = titles.map((title) => ({
+    title, episodes: provider.episodes.filter((episode) => matchesRuntime(title, episode.runtimeMinutes)),
+  }));
+  const unresolved = (code: string) => ({ placements: [], question: code, matches });
   if (!titles.length) return unresolved("NO_EPISODE_TITLES");
+  if (extrasLabel.test(label)) return unresolved("EXTRAS_DISC_LABEL");
   if ((hints.seasonNumber !== null && hints.seasonNumber !== seasonNumber) ||
     (hints.discCount !== null && (hints.discNumber ?? 0) > hints.discCount)) {
     return unresolved("DISC_LABEL_CONTEXT_CONFLICT");
@@ -81,9 +86,6 @@ export function proposeEpisodePlacement(input: {
   const labelOrder = orderFromLabel(label, provider.episodes);
   const orders = [...(labelOrder ? [labelOrder] : []), ...ordersFromDvdGroups(provider, hints.discNumber, seasonNumber)];
   const [order] = orders;
-  const matches = titles.map((title) => ({
-    title, episodes: provider.episodes.filter((episode) => matchesRuntime(title, episode.runtimeMinutes)),
-  }));
   const candidates = matches.filter(({ episodes }) => episodes.length > 0);
   const titleLayouts = candidates.map(({ title }) =>
     JSON.stringify([title.durationSeconds, title.chapters, title.audioStreams, title.subtitles]));
@@ -98,6 +100,10 @@ export function proposeEpisodePlacement(input: {
       candidates.some(({ title }, index) => !matchesRuntime(title, order.episodes[index]!.runtimeMinutes))) {
       return unresolved("TITLE_LAYOUT_DOES_NOT_MATCH_ORDER");
     }
+  } else if (candidates.length !== titles.length) {
+    return unresolved("UNCLASSIFIED_TITLES");
+  } else if (candidates.length < 2 || hints.seasonNumber !== seasonNumber || !hints.discNumber) {
+    return unresolved("DVD_ORDER_UNCONFIRMED");
   } else if (provider.episodes.some(({ number, runtimeMinutes }, index) => number !== index + 1 || runtimeMinutes === null)) {
     return unresolved("INCOMPLETE_RUNTIME_EVIDENCE");
   }
@@ -126,7 +132,7 @@ export function proposeEpisodePlacement(input: {
     return [{ title, episode, evidence }];
   });
   return {
-    placements,
+    placements, matches,
     question: possibleCombined.size ? "POSSIBLE_COMBINED_TITLE"
       : placements.length < candidates.length ? "AMBIGUOUS_EPISODE_RUNTIME"
       : placements.length < titles.length ? "UNCLASSIFIED_TITLES" : null,

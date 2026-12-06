@@ -11,7 +11,7 @@ import type { DiscRecordId, MediaItemId, OriginalDiscArchiveId } from "../types.
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { checkProposedTvSources, evaluateAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { readSeasonRoster } from "./disc-catalog-roster.js";
-import { episodeCoverage, reviewContext } from "./disc-catalog-store.js";
+import { episodeCoverage, findDiscCatalogProposal, reviewContext } from "./disc-catalog-store.js";
 import {
   discCatalogDispositions, discCatalogProposals, discCatalogs, discSelections, episodeRosterMetadata,
   legacyCatalogAssociation, legacyCatalogSelectionLinks, mediaItems, tmdbRosterSnapshots,
@@ -172,17 +172,7 @@ export function createSeasonWorkspaceReads(
     findCurrentProposal(input: ProposalScope & {
       season: { id: MediaItemId; rosterRevision: string } | { number: number } | null;
     }) {
-      const { kind, season } = input;
-      if (kind === "tv_show" && !season) return null;
-      const changes = discCatalogProposals.input;
-      const seasonFilter = season && ("id" in season
-        ? sql`json_extract(${changes}, '$.season.seasonId') = ${season.id}
-          and json_extract(${changes}, '$.season.expectedRosterRevision') = ${season.rosterRevision}`
-        : sql`json_extract(${changes}, '$.season.seasonNumber') = ${season.number}`);
-      return reader.select().from(discCatalogProposals).where(and(
-        proposalScope(input),
-        seasonFilter ?? undefined,
-      )).orderBy(desc(sql`rowid`)).limit(1).get() ?? null;
+      return findDiscCatalogProposal(reader, input);
     },
     findProviderEpisodes(tmdbIds: readonly number[]) {
       return reader.select({ id: episodeRosterMetadata.episodeId, tmdbId: episodeRosterMetadata.tmdbEpisodeId })

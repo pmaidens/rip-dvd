@@ -3,6 +3,7 @@ import {
   type PreviewDiscCatalogInput, type SeasonRoster, type TmdbRosterSnapshot, type TvCatalogEdit, type TvPlacementEvidence,
 } from "@rip-dvd/data-access";
 
+import { evidenceBinding } from "./disc-intake-pagination.js";
 import { readSubject, selectSeason } from "./season-workspace.js";
 import { InvalidSeasonWorkspaceQueryError, parseSeasonWorkspaceQuery, type SeasonWorkspaceQuery } from "./season-workspace-query.js";
 import { isBriefSilentClip, proposeEpisodePlacement } from "./tv-episode-placement.js";
@@ -41,6 +42,8 @@ const questionMessages: Readonly<Record<string, string>> = {
   TITLE_LAYOUT_DOES_NOT_MATCH_ORDER: "The DVD title count or runtimes disagree with the Episode order. Review extras and combined titles.",
   INCOMPLETE_RUNTIME_EVIDENCE: "Verify runtimes or identify the Episode order for this disc.",
   AMBIGUOUS_EPISODE_RUNTIME: "Which Episodes match the similar-length DVD titles?",
+  EXTRAS_DISC_LABEL: "The disc label indicates bonus content. Review these titles for extras.",
+  DVD_ORDER_UNCONFIRMED: "Verify the Episode order or use a disc label that identifies the Episodes.",
   DUPLICATE_TITLE_LAYOUT: "Some Episode-length titles have identical inspected layouts. Check for duplicate or alternate versions.",
   POSSIBLE_COMBINED_TITLE: "An inspected title could contain two consecutive Episodes. Check its content before placing it.",
   UNCLASSIFIED_TITLES: "Review the unmatched titles and map any Episodes or extras, or dismiss them.",
@@ -105,6 +108,7 @@ function reconcileRoster(access: ConsistentReadAccess, roster: SeasonRoster | nu
   const snapshotEntries: SnapshotEntry[] = [];
   const acceptedEntryIds: string[] = [];
   const renumberedProviderIds = new Set<number>();
+  const previousProviderByNumber = new Map(priorEvidence.map(({ entry }) => [entry.episodeNumber, entry.tmdbEpisodeId]));
   const targets = new Map<number, { target: { episodeId: MediaItemId } | { clientRef: string }; title: string; episodeNumber: number }>();
   const review = incoming.map<RosterChange>((item, index) => {
     const local = byProvider.get(item.id);
@@ -114,7 +118,10 @@ function reconcileRoster(access: ConsistentReadAccess, roster: SeasonRoster | nu
       (local.seasonNumber !== null && local.seasonNumber !== roster?.season.seasonNumber));
     const conflict = providerSeasonChanged || !uniqueProviderEntries || conflictingId !== undefined || invalidLocal || (!local && peers.length > 0);
     const before = local ? previous.get(local.id) ?? null : null;
-    if (before && before.episodeNumber !== item.number) renumberedProviderIds.add(item.id);
+    const previousOccupant = previousProviderByNumber.get(item.number);
+    if ((before && before.episodeNumber !== item.number) || (previousOccupant !== undefined && previousOccupant !== item.id)) {
+      renumberedProviderIds.add(item.id);
+    }
     const providerEntry = { ...item, order: index };
     if (!conflict && local?.episodeNumber != null) {
       targets.set(item.id, { target: { episodeId: local.id }, title: local.title, episodeNumber: local.episodeNumber });
@@ -161,12 +168,12 @@ function proposeCatalog(
   const layout = state.layout;
   const seasonNumber = context.season?.number;
   const basic = {
-    schemaVersion: 1 as const, discRecordId: state.discRecordId, expected: state.expected,
+    schemaVersion: 1 as const, kind: "tv_show" as const, discRecordId: state.discRecordId, expected: state.expected,
     observedLabel: context.label, identification: context.identity, season: context.season,
     providerState, manualPlacement: { workspace: "titles", identifyDisc: context.reason === "IDENTIFY_TV_SHOW" || context.reason === "CHOOSE_SEASON" },
   };
   if (context.reason || !layout || seasonNumber == null) return {
-    result: { ...basic, status: "manual" as const, questions: [question(context.reason ?? "CHOOSE_SEASON")], titles: [],
+    result: { ...basic, status: "unavailable" as const, questions: [question(context.reason ?? "CHOOSE_SEASON")], titles: [],
       rosterChanges: [], proposalRef: null, acceptance: null, providerSnapshotRef: null, rosterAdoption: null },
     proposal: null,
   };
@@ -182,13 +189,17 @@ function proposeCatalog(
   if (providerHasGaps) questions.push(question("PROVIDER_ROSTER_GAPS"));
   if (reconciled.providerSeasonChanged) questions.push(question("PROVIDER_SEASON_IDENTITY_CHANGED"));
   else if (reconciled.review.some(({ kind }) => kind === "identity_conflict")) questions.push(question("PROVIDER_IDENTITY_CONFLICT"));
-  const placement = provider && reconciled.uniqueProviderEntries && !reconciled.providerSeasonChanged
-    ? proposeEpisodePlacement({ titles: layout.titles, label: context.label, seasonNumber, provider }) : null;
-
   const unresolved = new Set(state.unresolvedLayoutTitleIds);
   const retainedEpisodes = new Map(carry.flatMap((item) => item.action === "map" && item.role === "episode"
     ? [[item.mediaItemId, item.source.layoutTitleId] as const] : []));
   const byTitle = new Map(carry.map((item) => [item.action === "map" ? item.source.layoutTitleId : item.layoutTitleId, item]));
+  const titlesForPlacement = layout.titles.filter(({ layoutTitleId }) => {
+    if (unresolved.has(layoutTitleId)) return true;
+    const retained = byTitle.get(layoutTitleId);
+    return retained?.action === "map" && retained.role === "episode" && retained.seasonId === roster?.season.id;
+  });
+  const placement = provider && reconciled.uniqueProviderEntries && !reconciled.providerSeasonChanged
+    ? proposeEpisodePlacement({ titles: titlesForPlacement, label: context.label, seasonNumber, provider }) : null;
   const coverage = access.discCatalog.readEpisodeCoverage(roster?.episodes.map(({ id }) => id) ?? [])
     .filter(({ discRecordId }) => discRecordId !== state.discRecordId);
   const edits: TvCatalogEdit[] = [];
@@ -214,7 +225,19 @@ function proposeCatalog(
       (episodeId && retainedEpisodes.has(episodeId) && retainedEpisodes.get(episodeId) !== title.layoutTitleId);
   });
   if (retainedConflict) questions.push(question("RETAINED_MAPPING_CONFLICT"));
-  if (placement?.question) questions.push(question(placement.question));
+  if (placement?.question) questions.push(question(placement.question,
+    placement.matches.filter(({ title }) => unresolved.has(title.layoutTitleId)).map(({ title }) => title.layoutTitleId)));
+  const alternatives = new Map(placement?.matches.map(({ title, episodes }) => [
+    title.layoutTitleId,
+    { count: episodes.length, episodes: episodes.slice(0, 20).map((episode) => {
+      const local = reconciled.targets.get(episode.id);
+      return {
+        providerEpisodeId: episode.id, providerEpisodeNumber: episode.number,
+        title: local?.title ?? episode.title, episodeNumber: local?.episodeNumber ?? null,
+        runtimeMinutes: episode.runtimeMinutes,
+      };
+    }) },
+  ]));
   if (!retainedConflict) {
     for (const { title, episode, evidence } of placement?.placements ?? []) {
       const { layoutTitleId } = title;
@@ -267,12 +290,16 @@ function proposeCatalog(
   };
   return {
     result: {
-      ...basic, status: ready ? "ready" as const : edits.length || reconciled.acceptedEntryIds.length ? "needs_review" as const : "manual" as const,
+      ...basic, status: ready ? "proposed" as const : edits.length || reconciled.acceptedEntryIds.length ? "needs_review" as const : "unavailable" as const,
       rosterChanges: reconciled.review, questions,
-      titles: layout.titles.map(({ layoutTitleId, number, durationSeconds }) => ({
-        layoutTitleId, titleNumber: number, durationSeconds,
-        ...(output.get(layoutTitleId) ?? { action: unresolved.has(layoutTitleId) ? "review" : "retained", evidence: [] }),
-      })),
+      titles: layout.titles.map(({ layoutTitleId, number, durationSeconds }) => {
+        const options = unresolved.has(layoutTitleId) ? alternatives.get(layoutTitleId) : undefined;
+        return {
+          layoutTitleId, titleNumber: number, durationSeconds,
+          ...(output.get(layoutTitleId) ?? { action: unresolved.has(layoutTitleId) ? "review" : "retained", evidence: [] }),
+          alternativeCount: options?.count ?? 0, alternatives: options?.episodes ?? [],
+        };
+      }),
     },
     proposal: { changes, titleEvidence, snapshotEntries: reconciled.snapshotEntries, acceptedEntryIds: reconciled.acceptedEntryIds },
   };
@@ -300,8 +327,8 @@ export async function suggestTvCatalog(
 
   const current = access.readConsistentSnapshot((snapshot) => {
     const context = readContext(snapshot, query);
-    const coordinates = ({ catalog, showId, providerId, season }: Context) =>
-      JSON.stringify([catalog.state.expected, showId, providerId, season]);
+    const coordinates = ({ catalog, showId, providerId, season, label }: Context) =>
+      JSON.stringify([catalog.state.expected, showId, providerId, season, label]);
     const changed = coordinates(before) !== coordinates(context);
     if (changed) {
       return proposeCatalog(snapshot, { ...context, reason: "CATALOG_CONTEXT_CHANGED" }, null, "local_only");
@@ -323,9 +350,12 @@ export async function suggestTvCatalog(
     ...(snapshotRef && acceptedEntryIds.length ? {
       rosterChanges: { snapshot: { snapshotRef, acceptedEntryIds } },
     } : {}),
-    placementEvidence: { snapshotRef, status: result.status, questions: result.questions, titles: titleEvidence },
+    placementEvidence: {
+      snapshotRef, status: result.status, questions: result.questions, titles: titleEvidence,
+      revision: evidenceBinding([provider, changes, titleEvidence, result.rosterChanges, result.questions]),
+    },
   });
-  const acceptance: PreviewDiscCatalogInput | null = result.status === "ready" ? {
+  const acceptance: PreviewDiscCatalogInput | null = result.status === "proposed" ? {
     kind: changes.kind, discRecordId: changes.discRecordId, intent: changes.intent,
     expected: changes.expected, season: changes.season, edits: [], proposalRef,
   } : null;

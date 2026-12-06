@@ -226,6 +226,8 @@ printf '%s\n' "$(invoke artwork show "$record_id" --subject-revision 3)" |
 printf '%s\n' "$(invoke disc-catalog show "$record_id" --collection titles)" | assert_json_fields \
   'schemaVersion=1' "discRecordId=$record_id" 'identification.title=The Tern Signal' \
   'layoutRevision=null' 'page.collection=titles' 'page.availability=unavailable' 'savedArchives.length=0'
+printf '%s\n' "$(invoke disc-catalog suggest "$record_id")" | assert_json_fields \
+  'schemaVersion=1' "discRecordId=$record_id" 'status=unavailable' 'questions.0.code=MOVIE_CATALOG' 'acceptance=null'
 
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \
