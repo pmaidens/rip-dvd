@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "9b418ae6-d262-4775-b66e-53b1d41bd558",
+  "id": "79320168-56d2-4273-bf46-f7fc8478cecc",
   "prevIds": [
-    "64b7a7d9-523c-4dcd-aa65-d08224b3a744"
+    "5cd1c18b-9a07-4ce5-b112-8a8faa26c7cd"
   ],
   "ddl": [
     {
@@ -88,6 +88,10 @@
     },
     {
       "name": "disc_catalogs",
+      "entityType": "tables"
+    },
+    {
+      "name": "disc_identification_lookups",
       "entityType": "tables"
     },
     {
@@ -2389,6 +2393,116 @@
       "table": "disc_catalogs"
     },
     {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "disc_record_id",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "disc_inspection_id",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "observed_label",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "is_current",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "state",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "reason",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "name": "attempt_count",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "available_at",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "claim_token",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "provider_paused_until",
+      "entityType": "columns",
+      "table": "disc_identification_lookups"
+    },
+    {
       "type": "integer",
       "notNull": false,
       "autoincrement": false,
@@ -2975,6 +3089,16 @@
       "default": "0",
       "generated": null,
       "name": "identification_decision_revision",
+      "entityType": "columns",
+      "table": "disc_records"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "identification_automatic_evidence",
       "entityType": "columns",
       "table": "disc_records"
     },
@@ -8341,6 +8465,36 @@
     },
     {
       "columns": [
+        "disc_record_id"
+      ],
+      "tableTo": "disc_records",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_identification_lookups_disc_record_id_disc_records_id_fk",
+      "entityType": "fks",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "columns": [
+        "disc_inspection_id"
+      ],
+      "tableTo": "disc_inspections",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_identification_lookups_disc_inspection_id_disc_inspections_id_fk",
+      "entityType": "fks",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "columns": [
         "disc_inspection_id"
       ],
       "tableTo": "disc_inspections",
@@ -9783,6 +9937,15 @@
         "id"
       ],
       "nameExplicit": false,
+      "name": "disc_identification_lookups_pk",
+      "table": "disc_identification_lookups",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
       "name": "disc_identification_signing_key_pk",
       "table": "disc_identification_signing_key",
       "entityType": "pks"
@@ -10760,6 +10923,66 @@
       "name": "disc_catalog_revisions_disc_idx",
       "entityType": "indexes",
       "table": "disc_catalog_revisions"
+    },
+    {
+      "columns": [
+        {
+          "value": "disc_record_id",
+          "isExpression": false
+        },
+        {
+          "value": "observed_label",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "origin": "manual",
+      "name": "disc_identification_lookups_input",
+      "entityType": "indexes",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "columns": [
+        {
+          "value": "disc_record_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"disc_identification_lookups\".\"is_current\" = 1",
+      "origin": "manual",
+      "name": "disc_identification_lookups_current",
+      "entityType": "indexes",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "columns": [
+        {
+          "value": "available_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"disc_identification_lookups\".\"is_current\" = 1 and \"disc_identification_lookups\".\"state\" in ('pending', 'searching')",
+      "origin": "manual",
+      "name": "disc_identification_lookups_ready",
+      "entityType": "indexes",
+      "table": "disc_identification_lookups"
+    },
+    {
+      "columns": [
+        {
+          "value": "provider_paused_until",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"disc_identification_lookups\".\"provider_paused_until\" is not null",
+      "origin": "manual",
+      "name": "disc_identification_lookups_paused",
+      "entityType": "indexes",
+      "table": "disc_identification_lookups"
     },
     {
       "columns": [
@@ -12575,6 +12798,12 @@
       "name": "disc_catalogs_disc_record_id_not_null",
       "entityType": "checks",
       "table": "disc_catalogs"
+    },
+    {
+      "value": "\"id\" is not null",
+      "name": "disc_identification_lookups_id_not_null",
+      "entityType": "checks",
+      "table": "disc_identification_lookups"
     },
     {
       "value": "\"id\" = 1",
