@@ -1,6 +1,8 @@
 import { acceptedRearchiveFrom, createArchiveReviewRearchiveAccess, type RearchiveReviewContext } from "./archive-review-rearchive-store.js";
 import type { ArchiveReviewRearchivePlan, RearchiveDecisionRequest, RearchiveWorkPreview } from "../archive-review-rearchive.js";
 import { DVD_RECOVERY_EVIDENCE_ENCODING } from "../dvd-recovery-evidence.js";
+import { CORRECTED_ENCODE_REPLACEMENT_LIMIT } from "../archive-review-completion.js";
+import { createArchiveReviewCompletionStore } from "./archive-review-completion-store.js";
 import { createArchivePlaybackAccess } from "./archive-playback-store.js";
 import { archiveDamageBindings, type ArchivePlaybackExpected } from "../archive-playback.js";
 import type { CatalogAccess } from "../types.js";
@@ -193,6 +195,7 @@ import {
   discSelectionSourceDescription,
   serializeDiscSelectionSourceIdentity,
   type DiscSelectionSourceIdentityColumns,
+  type DiscSelectionSourceIdentityInput,
 } from "../disc-selection-source-identity.js";
 import { createDvdMetadataFingerprint } from "../dvd-metadata-fingerprint.js";
 import { createWatchableSalvageArchiveIntegrityEvidence } from "../archive-integrity.js";
@@ -675,7 +678,6 @@ function discSelectionSourceOverlapsTracker(
 }
 const CATALOG_REVIEW_ARCHIVE_LIMIT = 100;
 const CATALOG_REVIEW_MAPPED_TITLE_SUMMARY_LIMIT = 3;
-const CORRECTED_ENCODE_REPLACEMENT_LIMIT = 100;
 const ENCODE_QUEUE_DISC_SELECTION_LIMIT = 100;
 const RETAINED_ENCODE_OUTPUT_LOOKUP_LIMIT = 400;
 const RETAINED_ENCODE_OUTPUT_PAGE_LIMIT = 100;
@@ -5631,7 +5633,7 @@ export function createDataAccessInternal(
     },
   });
 
-  const correctedEncodeReplacementPlanStatement = sqlite.prepare(`
+  const correctedEncodeLineageSql = `
     with recursive correction_lineage(
       ancestor_disc_selection_id,
       replacement_disc_selection_id
@@ -5653,6 +5655,9 @@ export function createDataAccessInternal(
         on prior_correction.replacement_disc_selection_id =
           correction_lineage.ancestor_disc_selection_id
     )
+  `;
+  const correctedEncodeReplacementPlanStatement = sqlite.prepare(`
+    ${correctedEncodeLineageSql}
     select distinct
       predecessor.id as predecessor_encode_job_id,
       active_replacement.id as replacement_disc_selection_id,
@@ -5726,25 +5731,7 @@ export function createDataAccessInternal(
     order by predecessor.created_at, predecessor.id
     limit ? offset ?
   `);
-  const releaseCorrectedFailedReservationsStatement = sqlite.prepare(`
-    with recursive correction_lineage(ancestor_disc_selection_id) as (
-      select
-        supersession.superseded_disc_selection_id
-      from disc_selection_supersessions as supersession
-      inner join disc_selections as active_replacement
-        on active_replacement.id = supersession.replacement_disc_selection_id
-      where active_replacement.original_disc_archive_id = ?
-        and active_replacement.is_catalog_active = 1
-      union
-      select
-        prior_correction.superseded_disc_selection_id
-      from correction_lineage
-      inner join disc_selection_supersessions as prior_correction
-        on prior_correction.replacement_disc_selection_id =
-          correction_lineage.ancestor_disc_selection_id
-    )
-    update encode_jobs
-    set reserves_output_path = 0, updated_at = ?
+  const releasableCorrectedFailedReservationSql = `
     where status = 'failed'
       and replace_existing_output = 0
       and reserves_output_path = 1
@@ -5757,6 +5744,18 @@ export function createDataAccessInternal(
         select correction_lineage.ancestor_disc_selection_id
         from correction_lineage
       )
+  `;
+  const correctedFailedReservationsStatement = sqlite.prepare(`
+    ${correctedEncodeLineageSql}
+    select id as encodeJobId, output_path as outputPath from encode_jobs
+    ${releasableCorrectedFailedReservationSql}
+    order by id
+  `);
+  const releaseCorrectedFailedReservationsStatement = sqlite.prepare(`
+    ${correctedEncodeLineageSql}
+    update encode_jobs
+    set reserves_output_path = 0, updated_at = ?
+    ${releasableCorrectedFailedReservationSql}
   `);
 
   interface EncodeReplacementReadinessRow {
@@ -12787,9 +12786,61 @@ export function createDataAccessInternal(
     database, discCatalog.snapshot.readWithCarry, legacyCatalogMigration.stagedSourcesCurrent,
   );
   const artworkCache = createArtworkCache(database, normalizedDatabasePath);
+  function materializeBindings(transaction: CatalogTransaction, archive: OriginalDiscArchive,
+    bindings: readonly { bindingId: string; replacementDiscSelectionId: DiscSelectionId | null;
+      mapping: import("../archive-playback.js").CatalogMapping }[],
+    sources: ReadonlyMap<string, DiscSelectionSourceIdentityInput>, timestamp: Date,
+  ) {
+    const bySource = new Map<string, DiscSelectionId>();
+    const byBinding = new Map<string, DiscSelectionId>();
+    for (const binding of bindings) {
+      const { mediaItemId, label } = binding.mapping;
+      const sourceIdentity = sources.get(binding.bindingId)!;
+      const key = JSON.stringify([mediaItemId, sourceIdentity]);
+      const selectionId = binding.replacementDiscSelectionId ?? bySource.get(key) ?? insertDiscSelection(transaction, {
+        originalDiscArchiveId: archive.id, mediaItemId, sourceIdentity, label: label ?? undefined,
+      }, newId<DiscSelectionId>(), timestamp).id;
+      bySource.set(key, selectionId);
+      byBinding.set(binding.bindingId, selectionId);
+    }
+    return byBinding;
+  }
+
+  const archiveReviewCompletion = createArchiveReviewCompletionStore(database, {
+    readSource: archivePlayback.readEncoding,
+    readCorrectionPlans: readAllCorrectedEncodeReplacementPlans,
+    validateReplacement: validateCorrectedEncodeReplacement,
+    confirm(transaction, archive, source, timestamp) {
+      materializeBindings(transaction, archive, source.bindings, source.selectionSourcesByBinding, timestamp);
+      const completed = completeCatalogReviewTransition(transaction, archive, archive.updatedAt, "reviewed_with_selections", timestamp);
+      archivePlayback.retain(transaction, archive.id, timestamp);
+      return completed;
+    },
+    queue(transaction, archive, source, candidates, timestamp) {
+      if (candidates.length === 0) return [];
+      const capability = requireDvdEvidenceReplacementEncodingAvailable(transaction, archive.id);
+      // A combined confirmation may just have created the backing selection.
+      const current = archivePlayback.readEncoding(archive.id, transaction);
+      const bindings = candidates.map(({ binding }) => ({ ...binding,
+        replacementDiscSelectionId: current.selectionIdsByBinding.get(binding.bindingId) ?? null }));
+      const selectionIds = materializeBindings(transaction, archive, bindings, source.selectionSourcesByBinding, timestamp);
+      return candidates.map(({ validated, reviewed }) => insertCorrectedEncodeReplacementJob(
+        transaction, validated, archive.id, capability, selectionIds.get(reviewed.bindingId)!, timestamp,
+        { bindingId: reviewed.bindingId, completedRevisionId: reviewed.completedRevisionId },
+      ));
+    },
+    readFailedReservations: (id) => correctedFailedReservationsStatement.all(id) as unknown as {
+      encodeJobId: EncodeJobId; outputPath: string;
+    }[],
+    releaseFailedReservations: (id, timestamp) => {
+      releaseCorrectedFailedReservationsStatement.run(id, timestamp.getTime());
+    },
+  });
+
   const access: LegacySidecarDataAccess = {
     archivePlayback: archivePlayback.access,
     archiveReviewRearchive: archiveReviewRearchive.access,
+    archiveReviewCompletion,
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
     encodeOutputInspectionReceipts: createEncodeOutputInspectionReceiptAccess(sqlite, now),
@@ -16461,6 +16512,7 @@ export function createDataAccessInternal(
         discCatalog: discCatalog.snapshot,
         archivePlayback: archivePlayback.snapshot,
         archiveReviewRearchive: archiveReviewRearchive.snapshot,
+        archiveReviewCompletion,
         discIdentification: {
           find: findDiscIdentification,
           findLookup: access.discIdentification.findLookup,

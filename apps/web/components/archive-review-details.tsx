@@ -10,6 +10,7 @@ import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
+import { ArchiveReviewCompletion } from "./archive-review-completion";
 import { ArchiveReviewDamageDecision, DamageDecisionPaths } from "./archive-review-damage-decision";
 import { ArchiveReviewRearchive } from "./archive-review-rearchive";
 import { DecisionRejection, postDecision } from "./archive-review-request";
@@ -495,6 +496,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         {review.association.catalogHref && <Link href={review.association.catalogHref}>Open Disc Catalog</Link>}
         {review.binding.items.length > 0 && <PlaybackBindings api={api} review={review} refresh={read.reload} stale={stale} />}
       </section>
+      <ArchiveReviewCompletion api={api} review={review} refresh={read.reload} stale={stale} />
       {review.evidence.format && <>
         <ArchiveReviewDamageDecision api={api} review={review} refresh={read.reload} stale={stale} />
         <div className={`${styles.panel} ${styles.damagePreview}`} id="archive-damage-preview">
@@ -502,7 +504,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         </div>
       </>}
       <ReviewHistory api={api} href={href} hasRecovery={review.recovery !== null}
-        reviewRevision={JSON.stringify([review.expected, review.binding.reviewEvidence.titleDamage])}
+        reviewRevision={JSON.stringify([review.expected, review.binding.reviewEvidence.titleDamage, review.legacySourceReview.replacementChoices])}
         playbackRevision={JSON.stringify([review.expected, review.binding.items])} />
     </>}
   </main>;

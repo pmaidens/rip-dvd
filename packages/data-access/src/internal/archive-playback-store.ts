@@ -9,7 +9,7 @@ import type {
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { canonicalJson } from "../canonical-json.js";
 import type { DiscCatalogState } from "../disc-catalog.js";
-import { createDiscSelectionSourceIdentity, discSelectionSourceDescription } from "../disc-selection-source-identity.js";
+import { createDiscSelectionSourceIdentity, discSelectionSourceDescription, type DiscSelectionSourceIdentityInput } from "../disc-selection-source-identity.js";
 import { DomainInvariantError, RecordNotFoundError } from "../errors.js";
 import { assessmentHasUnknownSourceImpact, type DvdTitleDamageAssessmentRecord } from "../dvd-title-damage-assessment.js";
 import type { DvdStructuralCheckpoint } from "../dvd-structural-assessment.js";
@@ -303,8 +303,14 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     preferred?: ReadonlyMap<string, ArchivePlaybackCandidate>;
     association?: { discRecordId: DiscRecordId | null };
     includeSelectionIds?: boolean;
-  }): ArchiveEncodingSource {
+  }): ArchiveEncodingSource & {
+    selectionSourcesByBinding: ReadonlyMap<string, DiscSelectionSourceIdentityInput>;
+    ambiguousSelectionBindings: ReadonlySet<string>;
+  } {
     const { preferred, association, includeSelectionIds } = options;
+    const selectionSourcesByBinding = new Map<string, DiscSelectionSourceIdentityInput>();
+    const ambiguousSelectionBindings = new Set<string>();
+    const source = { archiveId: id, selectionSourcesByBinding, ambiguousSelectionBindings };
     const selectionIdsByBinding = new Map<string, DiscSelectionId>();
     const archive = requireRow(reader.select().from(originalDiscArchives).where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
     const ids = association ? association.discRecordId ? [association.discRecordId] : [] : findArchiveDiscRecordIds(reader, id);
@@ -336,7 +342,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const admissionReasons = checkpointRequired ? [DVD_RECOVERY_EVIDENCE_ENCODING] : [];
     if (!catalog || !catalog.completed) {
       const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, [], expected);
-      return { archiveId: id, selectionIdsByBinding, playback: {
+      return { ...source, selectionIdsByBinding, playback: {
         expected, items: [], admissionReasons, readinessReasons: [catalogIncomplete, ...sourceReasons],
         decisionRevision: catalogDigest(reviewEvidence), reviewEvidence,
       } };
@@ -374,7 +380,15 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const matches = playback && inspectedTitle ? legacySelections.filter((selection) =>
         matchesLegacySelection(selection, mapping, playback, inspectedTitle.chapters),
       ) : [];
-      if (includeSelectionIds && matches.length === 1) selectionIdsByBinding.set(bindingId, matches[0]!.id);
+      if (includeSelectionIds && playback && inspectedTitle && playback.effectiveAngle === 1) {
+        if (matches.length === 1) selectionIdsByBinding.set(bindingId, matches[0]!.id);
+        if (matches.length > 1) ambiguousSelectionBindings.add(bindingId);
+        const { titleNumber, chapterStart, chapterEnd } = playback;
+        selectionSourcesByBinding.set(bindingId, chapterStart === null || chapterEnd === null ||
+          (chapterStart === 1 && chapterEnd === inspectedTitle.chapters)
+          ? { kind: "dvd_title", titleNumber }
+          : { kind: "dvd_chapters", titleNumber, chapterStart, chapterEnd });
+      }
       const reviewReasons = reviewedLegacy && path && matches.length !== 1
         ? [reason("PLAYBACK_REVIEW_REQUIRED", "Review this exact playback path and Media Item for this saved source.")] : [];
       return {
@@ -397,7 +411,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const ready = compatible.some((item) => item.readinessReasons.length === 0);
     const reasons = compatible.length === 0 ? [bindingUnproved, ...sourceReasons]
       : ready ? [] : [...new Map(compatible.flatMap((item) => item.readinessReasons).map((item) => [item.code, item])).values()];
-    return { archiveId: id, selectionIdsByBinding, playback: {
+    return { ...source, selectionIdsByBinding, playback: {
       expected, items, decisionRevision: catalogDigest(reviewEvidence), reviewEvidence, admissionReasons, readinessReasons: reasons,
     } };
   }

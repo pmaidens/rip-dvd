@@ -8,6 +8,7 @@ type Reader = Pick<ReturnType<typeof drizzle>, "select">;
 
 const archiveOperations = [
   "archive_review.archive_only", "archive_review.reopen",
+  "archive_review.confirm_legacy_review", "archive_review.queue_replacements",
   "catalog_review.archive_only", "catalog_review.reopen", "disc_selection.create",
   "disc_selection.update", "disc_selection.repair", "disc_selection.correct", "disc_selection.delete",
   "dvd_title_damage_acceptance.accept", "dvd_title_damage_acceptance.withdraw", "rearchive_mapping_proposal.save",

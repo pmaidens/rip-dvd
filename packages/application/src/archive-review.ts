@@ -3,6 +3,9 @@ import {
   ArchivePlaybackError,
   ArchiveReviewRearchiveError,
   type ArchiveReviewRearchiveRequest,
+  ArchiveReviewCompletionError,
+  CORRECTED_ENCODE_REPLACEMENT_LIMIT,
+  type ArchiveReviewCompletionRequest,
   type EncodeJobId,
   type EncodingProfileId,
   describeArchivePlaybackReadiness,
@@ -151,7 +154,8 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
     const { job } = source;
     const label = snapshot.catalog.listDetectedDiscVolumeLabels([archive.detectedDiscId]).get(archive.detectedDiscId) ?? null;
     const catalog = readCataloging(snapshot, id);
-    const playback = snapshot.archivePlayback.read(id);
+    const completion = snapshot.archiveReviewCompletion.read(id);
+    const { playback } = completion;
     const compatible = playback.items.filter((item) => item.state === "compatible").length;
     const binding = {
       state: compatible === 0 ? "unresolved" as const : compatible === playback.items.length ? "compatible" as const : "partial" as const,
@@ -200,7 +204,9 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       recovery: recovery && { id: recovery.id, attemptId: recovery.attemptId, status: recovery.status,
         pauseReason: recovery.pauseReason, faultCode: recovery.faultCode },
       review: { outcome: archive.catalogReviewOutcome, reviewedAt: archive.catalogReviewedAt?.toISOString() ?? null },
-      actions: [...source.actions, ...describeArchiveDamageActions(snapshot, id, playback)],
+      actions: [...source.actions, ...describeArchiveDamageActions(snapshot, id, playback), ...completion.actions],
+      legacySourceReview: { bindings: completion.bindings, replacementChoices: completion.replacementChoices,
+        profiles: completion.profiles, selectionLimit: CORRECTED_ENCODE_REPLACEMENT_LIMIT },
       expected: { ...expected, completedRevisionId: playback.expected.completedRevisionId },
       encodingReadiness: describeArchivePlaybackReadiness(playback),
     };
@@ -436,7 +442,7 @@ function parseSourceExpected(value: unknown) {
   };
 }
 
-function parseDamageExpected(value: unknown) {
+function parseBindingExpected(value: unknown) {
   const expected = parseSourceExpected(value);
   const { completedRevisionId } = value as Record<string, unknown>;
   if (completedRevisionId !== null && (typeof completedRevisionId !== "string" || !/^[A-Za-z0-9_:-]{1,256}$/.test(completedRevisionId))) {
@@ -485,7 +491,7 @@ function parseRearchive(input: unknown, committing: boolean): ArchiveReviewRearc
     ...(committing ? ["mutationKey", "previewToken", "acknowledge"] : [])]);
   const sourceArchiveId = validateArchiveId(typeof body.sourceArchiveId === "string" ? body.sourceArchiveId : undefined);
   const revisions = record(body.expected, ["prior", "fresh"]);
-  const expected = { prior: parseDamageExpected(revisions.prior), fresh: parseDamageExpected(revisions.fresh) };
+  const expected = { prior: parseBindingExpected(revisions.prior), fresh: parseBindingExpected(revisions.fresh) };
   if (action === "save_rearchive_plan") {
     if (!Array.isArray(body.bindings) || body.bindings.length === 0) {
       invalid("Select proved playback paths for the fresh Disc Catalog.");
@@ -533,6 +539,31 @@ function previewToken(id: OriginalDiscArchiveId, choice: ReturnType<typeof parse
   return evidenceBinding(["archive-review-choice-v1", id, choice]);
 }
 
+function parseCompletion(input: unknown, committing: boolean, getMediaLibraryPath?: () => string): ArchiveReviewCompletionRequest | null {
+  if (!input || typeof input !== "object" || !("action" in input) ||
+    (input.action !== "confirm_legacy_review" && input.action !== "queue_replacements")) return null;
+  const body = record(input, ["action", "expected", "replacementEncodes", ...(committing ? ["mutationKey", "acknowledge", "previewToken"] : [])]);
+  const expected = parseBindingExpected(body.expected);
+  const items: unknown = body.replacementEncodes;
+  if (!Array.isArray(items) || items.length > CORRECTED_ENCODE_REPLACEMENT_LIMIT ||
+    (input.action === "queue_replacements" && items.length === 0)) {
+    invalid(`Supply an explicit replacement list of up to ${CORRECTED_ENCODE_REPLACEMENT_LIMIT} jobs. Queue replacements requires at least one job.`);
+  }
+  const mediaLibraryPath = items.length > 0 ? getMediaLibraryPath?.() ?? "" : "";
+  const replacementEncodes = items.map((value: unknown) => {
+    const { predecessorEncodeJobId, bindingId, encodingProfileId, outputPath: requested, priority } =
+      record(value, ["predecessorEncodeJobId", "bindingId", "encodingProfileId", "outputPath", "priority"]);
+    const outputPath = mediaOutputPath(requested, mediaLibraryPath);
+    if (!validReference(predecessorEncodeJobId) || !validReference(bindingId) || !validReference(encodingProfileId) ||
+      outputPath === null || (priority !== undefined && (typeof priority !== "number" || !Number.isSafeInteger(priority)))) {
+      invalid("Provide a predecessor, playback binding, profile, MKV destination inside the media library and optional integer priority.");
+    }
+    return { predecessorEncodeJobId: predecessorEncodeJobId as EncodeJobId, bindingId,
+      encodingProfileId: encodingProfileId as EncodingProfileId, outputPath, ...(priority === undefined ? {} : { priority }) };
+  });
+  return { action: input.action, expected, replacementEncodes };
+}
+
 export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown, getMediaLibraryPath?: () => string) {
   const id = validateArchiveId(archiveId);
   const rearchive = parseRearchive(input, false);
@@ -540,8 +571,10 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
     () => validateRearchiveDestinations(rearchive, getMediaLibraryPath));
   if (input && typeof input === "object" && "action" in input && "expected" in input &&
     (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {
-    return previewArchiveDamageDecision(access, id, input.action, parseDamageExpected(input.expected), input);
+    return previewArchiveDamageDecision(access, id, input.action, parseBindingExpected(input.expected), input);
   }
+  const completion = parseCompletion(input, false, getMediaLibraryPath);
+  if (completion) return access.archiveReviewCompletion.preview(id, completion);
   const playback = parsePlayback(input, false);
   if (playback) return access.archivePlayback.preview(id, playback);
   const choice = parseChoice(input, false);
@@ -574,10 +607,18 @@ export function commitArchiveReview(access: DataAccess, archiveId: string, input
   }
   if (input && typeof input === "object" && "action" in input && "expected" in input &&
     (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {
-    return commitArchiveDamageDecision(access, id, input.action, parseDamageExpected(input.expected), input, ownership);
+    return commitArchiveDamageDecision(access, id, input.action, parseBindingExpected(input.expected), input, ownership);
+  }
+  const completion = parseCompletion(input, true, getMediaLibraryPath);
+  const body = input as Record<string, unknown>;
+  if (completion) {
+    const mutationKey = parseMutationKey(body.mutationKey);
+    if (body.acknowledge !== true || typeof body.previewToken !== "string" || !/^[a-f0-9]{64}$/.test(body.previewToken)) {
+      invalid("Confirm the preview for this Archive Review decision.");
+    }
+    return access.archiveReviewCompletion.commit(id, completion, mutationKey, body.previewToken);
   }
   const playback = parsePlayback(input, true);
-  const body = input as Record<string, unknown>;
   if (playback) {
     const mutationKey = parseMutationKey(body.mutationKey);
     if (body.acknowledge !== true || typeof body.previewToken !== "string" || !/^[a-f0-9]{64}$/.test(body.previewToken)) {
@@ -618,7 +659,8 @@ export function commitArchiveReview(access: DataAccess, archiveId: string, input
 }
 
 export function describeArchiveReviewError(error: unknown) {
-  if (error instanceof ArchiveReviewError || error instanceof ArchivePlaybackError || error instanceof ArchiveReviewRearchiveError) return { code: error.code, message: error.message, ...error.details };
+  if (error instanceof ArchiveReviewError || error instanceof ArchivePlaybackError || error instanceof ArchiveReviewRearchiveError ||
+    error instanceof ArchiveReviewCompletionError) return { code: error.code, message: error.message, ...error.details };
   if (error instanceof DiscIntakeEvidenceError) return { code: error.code, message: error.message };
   if (error instanceof InvalidMutationKeyError) return { code: "INVALID_MUTATION_KEY", message: error.message };
   if (error instanceof MutationKeyConflictError) return { code: "MUTATION_KEY_CONFLICT", message: error.message };

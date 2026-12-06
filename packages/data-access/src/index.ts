@@ -1,6 +1,7 @@
 export * from "./archive-review-rearchive.js";
 export { ReleaseError, type ReleaseSummary, type ReleaseMembership, type ReleaseSearch, type ReleaseDetails, type ReleaseSave } from "./release.js";
 export * from "./archive-playback.js";
+export * from "./archive-review-completion.js";
 export { archiveReviewSourceRevision } from "./archive-review-source.js";
 export type * from "./disc-identification-lookup.js";
 export { matchingDiscIdentificationCandidate } from "./disc-identification-lookup.js";
