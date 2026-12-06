@@ -353,7 +353,7 @@ it("projects reviewed proposals and keeps metadata confidence when a draft's sou
   const access = fixture.openAccess();
   try {
     const { inspection: earlier } = inspectSyntheticDvd(access, { driveName: "proposal-earlier" });
-    const { inspection: later } = inspectSyntheticDvd(access, { driveName: "proposal-later", titleCount: 2 });
+    const { inspection: later } = inspectSyntheticDvd(access, { driveName: "proposal-later", titleDurationsSeconds: [2700, 2700] });
     const { inspection: pending } = inspectSyntheticDvd(access, { driveName: "proposal-pending", durationSeconds: 2300 });
     const earlierId = earlier.discRecordId!;
     const id = later.discRecordId!;
@@ -750,7 +750,7 @@ it("checks pending edits against the current draft and names proposed extras", a
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();
   try {
-    const { inspection } = inspectSyntheticDvd(access, { driveName: "proposed-title-edit", titleCount: 2 });
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "proposed-title-edit", titleDurationsSeconds: [2700, 2700] });
     const id = inspection.discRecordId!;
     const title = "Synthetic Clifftop";
     const tmdbId = 254;
@@ -903,7 +903,9 @@ it("checks an earlier Season pass when a recorded proposal would complete the Di
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();
   try {
-    const first = inspectSyntheticDvd(access, { driveName: "multi-season-source", titleCount: 2 }).inspection.discRecordId!;
+    const first = inspectSyntheticDvd(access, {
+      driveName: "multi-season-source", titleDurationsSeconds: [2700, 2700],
+    }).inspection.discRecordId!;
     const alternate = inspectSyntheticDvd(access, { driveName: "multi-season-alternate" }).inspection.discRecordId!;
     const title = "Synthetic Island";
     const tmdbId = 255;

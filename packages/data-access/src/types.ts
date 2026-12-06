@@ -3243,7 +3243,6 @@ export type SnapshotCatalogAccess = Pick<
   | "findDvdSourceSampleManifest"
   | "listCatalogReviewArchives"
   | "listMediaItems"
-  | "findMediaItemByTmdbIdentity"
   | "listMediaItemMaintenance"
   | "previewMediaItemUpdate"
   | "inspectMediaItemImpact"

@@ -15953,7 +15953,6 @@ export function createDataAccessInternal(
           listCatalogReviewArchives: (options) =>
             access.catalog.listCatalogReviewArchives(options),
           listMediaItems: (options) => access.catalog.listMediaItems(options),
-          findMediaItemByTmdbIdentity: (identity) => access.catalog.findMediaItemByTmdbIdentity(identity),
           listMediaItemMaintenance: (options) =>
             access.catalog.listMediaItemMaintenance(options),
           previewMediaItemUpdate: (id, input) =>
