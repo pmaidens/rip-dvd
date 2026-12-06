@@ -1,0 +1,138 @@
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+import { inspectDvd } from "./disc-inspection-fixture";
+
+test("opens standalone Archive Review and follows saved evidence before Cataloging", async ({ page, request }, info) => {
+  const variant = info.project.name === "desktop" ? "desktop" : "mobile";
+  const recoveryResponse = await request.get(
+    `http://127.0.0.1:3100/api/operations?kind=archive-recoveries&id=browser-damage-${variant}-recovery`,
+  );
+  expect(recoveryResponse.ok()).toBeTruthy();
+  const { item: recovery } = await recoveryResponse.json();
+  const archive = `/discs/archives/${recovery.originalDiscArchiveId}`;
+  await page.goto(archive);
+  const link = page.getByRole("link", { name: "Open Archive Review" });
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`${archive}/review$`));
+  await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeFocused();
+  await expect(page.getByText("The saved source has no proved Disc Record association.")).toBeVisible();
+  await expect(page.getByText("Playback binding requires a completed Disc Catalog.")).toBeVisible();
+  await expect(page.getByText("Archive Recovery must stop or complete before choosing archive-only.")).toBeVisible();
+  await expect(page.getByText("filesystem structure · valid")).toBeVisible();
+
+  const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+  if (capture) {
+    mkdirSync(capture, { recursive: true });
+    await page.screenshot({ path: resolve(capture, `archive-review-${variant}.png`), fullPage: true, animations: "disabled" });
+  }
+
+  await page.getByText("Checkpoint history", { exact: true }).click();
+  const history = page.getByRole("group", { name: "Checkpoint history", exact: true });
+  await expect(history.getByText("Checkpoint 1")).toBeVisible();
+  await history.getByRole("link", { name: "View recorded evidence" }).click();
+  await expect(page.getByRole("heading", { name: "Source ranges" })).toBeVisible();
+  await expect(page.getByText("Recorded current checkpoint", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Source ranges" })).toBeVisible();
+  await page.getByRole("link", { name: "Close evidence" }).click();
+  await page.getByRole("link", { name: "View Title Damage Assessment" }).click();
+  await expect(page.getByText("Current evidence · checkpoint 1")).toBeVisible();
+  await expect(page.getByText("Title 1", { exact: true })).toBeVisible();
+  await expect(page.getByText("known unrecovered source sector", { exact: false }).first()).toBeVisible();
+
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+  await page.getByRole("link", { name: "Back to Original Disc Archive" }).click();
+  await expect(page).toHaveURL(new RegExp(`${archive}$`));
+});
+
+test("confirms archive-only and reopens after recovering a lost response", async ({ page, request }, info) => {
+  const variant = info.project.name === "desktop" ? "desktop" : "mobile";
+  const recoveryId = `browser-damage-${variant}-recovery`;
+  const response = await request.get(`http://127.0.0.1:3100/api/operations?kind=archive-recoveries&id=${recoveryId}`);
+  expect(response.ok()).toBeTruthy();
+  const { item: recovery } = await response.json();
+  const { DatabaseSync } = await import("node:sqlite");
+  const database = new DatabaseSync(resolve("test-results/catalog-review-browser-data/rip-dvd.sqlite"));
+  try {
+    database.prepare(`UPDATE archive_recoveries SET status = 'stopped', stop_operation_id = ?,
+      stop_requested_at = updated_at, stopped_at = updated_at WHERE id = ?`)
+      .run(`synthetic-browser-review-stop-${variant}`, recoveryId);
+    await page.goto(`/discs/archives/${recovery.originalDiscArchiveId}/review`);
+    const open = page.getByRole("button", { name: "Keep archive only" });
+    await open.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(open).toBeFocused();
+
+    const path = `**/api/archive-reviews/${recovery.originalDiscArchiveId}/decisions`;
+    await page.route(path, async (route) => {
+      const endpoint = new URL(route.request().url());
+      const host = endpoint.host;
+      endpoint.hostname = "127.0.0.1";
+      const committed = await route.fetch({ url: endpoint.href, headers: { ...route.request().headers(), host } });
+      expect(committed.ok()).toBeTruthy();
+      await route.abort();
+    }, { times: 1 });
+    await open.click();
+    await dialog.getByRole("button", { name: "Confirm decision" }).click();
+    await expect(dialog.getByText("The outcome is unconfirmed.", { exact: false })).toBeVisible();
+    await dialog.getByRole("button", { name: "Retry same decision" }).click();
+    await expect(page.getByText("Archive-only decision recorded.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reopen Archive Review" })).toBeVisible();
+
+    await page.getByText("Decision history", { exact: true }).click();
+    const history = page.getByRole("group", { name: "Decision history", exact: true });
+    await expect(history.getByText("Keep archive only", { exact: true })).toHaveCount(1);
+
+    const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+    if (capture && info.project.name === "desktop") {
+      await page.screenshot({ path: resolve(capture, "archive-review-archive-only.png"), fullPage: true, animations: "disabled" });
+    }
+
+    await page.getByRole("button", { name: "Reopen Archive Review" }).click();
+    await dialog.getByRole("button", { name: "Confirm decision" }).click();
+    await expect(page.getByText("Archive Review reopened.", { exact: true })).toBeVisible();
+    await expect(history.getByText("Keep archive only", { exact: true })).toHaveCount(1);
+    await expect(history.getByText("Reopen Archive Review", { exact: true })).toHaveCount(1);
+  } finally {
+    database.prepare(`UPDATE archive_recoveries SET status = 'running', stop_operation_id = NULL,
+      stop_requested_at = NULL, stopped_at = NULL WHERE id = ?`).run(recoveryId);
+    database.close();
+  }
+});
+
+test("opens the linked Disc Catalog from a saved archive", async ({ page }, info) => {
+  const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  try {
+    const label = `Synthetic Catalog link ${info.project.name}`;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-archive-review-link-${info.project.name}`, isEnabled: true, isPresent: true,
+    });
+    const { disc, inspection } = await inspectDvd(access, drive.id, label, 2300);
+    if (!inspection.discRecordId) throw new Error("Expected a synthetic Disc Record");
+    access.catalog.updateDetectedDiscStatus(disc.id, "approved");
+    const archive = access.catalog.createOriginalDiscArchive({
+      detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
+      archivePath: resolve(root, "originals", `synthetic-review-${info.project.name}.iso`),
+      fingerprint: disc.fingerprint,
+    });
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+
+    await page.goto(`/discs/archives/${archive.id}/review`);
+    const link = page.getByRole("link", { name: "Open Disc Catalog", exact: true });
+    await expect(link).toHaveAttribute("href", `/catalog/discs/${inspection.discRecordId}`);
+    await link.click();
+    await expect(page).toHaveURL(`/catalog/discs/${inspection.discRecordId}`);
+    await page.getByRole("link", { name: "View saved archive" }).click();
+    await expect(page).toHaveURL(`/discs/archives/${archive.id}`);
+    await expect(page.getByRole("link", { name: "Open Archive Review" })).toBeVisible();
+  } finally {
+    access.close();
+  }
+});

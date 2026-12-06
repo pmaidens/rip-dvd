@@ -58,7 +58,8 @@ export function readCatalogReviewPage(
   const { cursor, view } = options;
   const rows = access.catalog.listCatalogReviewArchives({
     ...options,
-    limit: limit === undefined ? 100 : limit + 1,
+    limit: limit ?? 100,
+    lookAhead: limit !== undefined,
   });
   const readsNewer = cursor?.direction === "newer";
   const items = limit === undefined

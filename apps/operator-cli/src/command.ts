@@ -1,3 +1,4 @@
+import { ARCHIVE_REVIEW_UNAVAILABLE, describeArchiveReviewError } from "@rip-dvd/application";
 import { InvalidArchivingReviewError } from "@rip-dvd/application";
 import { StaleArchivingReviewError } from "@rip-dvd/data-access";
 import { runBrowserRendition } from "./encode-output-rendition.js";
@@ -212,6 +213,20 @@ const commandDefinitions = [
       options: ["--collection", "--title (required for chapters, audio and subtitles)", "--limit (default 20)", "--cursor"],
     },
     example: "rip-dvd disc-intake overview",
+  },
+  {
+    name: "archive-review",
+    description: "Inspect a saved archive and its evidence, or record archive-only and reopen decisions.",
+    usage: "rip-dvd archive-review list [--view <needs_review|reviewed>] [--query <text>] [--outcome <outcome>] [--limit <n>] [--cursor <cursor>] | show <archive-id> | history|damage <archive-id> [--collection <name>] [--history-id <id>] [--limit <n>] [--cursor <cursor>] | preview|commit <archive-id> (--json <input>|--stdin|--file <path>) [--key <key>]",
+    inputs: {
+      arguments: ["list|show|history|damage|preview|commit", "archive-id (except list)"],
+      options: ["--view", "--query", "--outcome", "--collection", "--revision (history)", "--history-id", "--limit", "--cursor", "--key (commit)", "--json", "--stdin", "--file"],
+      history: ["checkpoints", "structural-assessments", "title-damage-assessments", "decisions", "recovery-passes"],
+      damage: ["title-assessments", "source-ranges"],
+      preview: ["action (archive_only or reopen)", "expected (from show)"],
+      commit: ["action", "expected", "previewToken", "acknowledge: true", "--key"],
+    },
+    example: "rip-dvd archive-review show synthetic-archive",
   },
   {
     name: "disc-catalog",
@@ -1884,6 +1899,63 @@ async function runArtwork(args: readonly string[], io: CommandIO) {
   }
 }
 
+async function runArchiveReview(args: readonly string[], io: CommandIO) {
+  const [verb, id, ...flags] = args;
+  try {
+    if (verb === "preview" || verb === "commit") {
+      const allowed = ["--json", "--stdin", "--file", ...(verb === "commit" ? ["--key"] : [])];
+      const options = parseNamedOptions(flags, allowed, "Invalid Archive Review decision options.");
+      const payload = readStructuredObject(options, io) as Record<string, unknown> | undefined;
+      if (!payload || Object.hasOwn(payload, "mutationKey")) {
+        throw new CommandFailure("INVALID_ARGUMENTS", "Pass one decision object and supply the mutation key as --key on commit.", 2);
+      }
+      return withAccess(io.openAccess, (access) => {
+        const operations = createApplicationOperations(access);
+        return verb === "preview"
+          ? operations.previewArchiveReview(id, payload)
+          : operations.commitArchiveReview(id, { ...payload, mutationKey: mutationKeyFromOptions(options) });
+      });
+    }
+
+    const page = { "--limit": "limit", "--cursor": "cursor" };
+    const evidence = { ...page, "--collection": "collection", "--history-id": "historyId" };
+    const names = {
+      list: { ...page, "--view": "view", "--query": "query", "--outcome": "outcome" },
+      show: {},
+      history: { ...evidence, "--revision": "revision" },
+      damage: evidence,
+    };
+    if (verb !== "show" && verb !== "list" && verb !== "history" && verb !== "damage") {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected archive-review list, show, history, damage, preview or commit.", 2);
+    }
+    const fields = names[verb];
+    const options = parseNamedOptions(verb === "list" ? args.slice(1) : flags, Object.keys(fields), "Invalid Archive Review read options.");
+    const params = new URLSearchParams();
+    for (const [flag, name] of Object.entries(fields)) {
+      const value = options.get(flag);
+      if (value !== undefined) params.set(name, value);
+    }
+    return await withAccessAsync(io.openAccess, async (access) => {
+      const operations = createApplicationOperations(access);
+      switch (verb) {
+        case "list": return operations.listArchiveReviews(params);
+        case "show": return operations.readArchiveReview(id, params);
+        case "history": return operations.readArchiveReviewHistory(id, params);
+        case "damage": return operations.readArchiveReviewDamage(id, params);
+      }
+    });
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof StructuredInputError) throw new CommandFailure(error.code, error.message, 2);
+    const reviewed = describeArchiveReviewError(error);
+    if (reviewed) {
+      const { code, message, ...details } = reviewed;
+      throw new CommandFailure(code, message, 2, undefined, details);
+    }
+    throw new CommandFailure("ARCHIVE_REVIEW_UNAVAILABLE", ARCHIVE_REVIEW_UNAVAILABLE, 1);
+  }
+}
+
 async function runDiscCatalog(args: readonly string[], io: CommandIO) {
   const [action, ...rest] = args;
   const [id, ...targetFlags] = rest;
@@ -2633,6 +2705,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "archiving-settings") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : runArchivingSettings(rest, io));
+      return 0;
+    }
+    if (name === "archive-review") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : await runArchiveReview(rest, io));
       return 0;
     }
     if (name === "disc-catalog") {

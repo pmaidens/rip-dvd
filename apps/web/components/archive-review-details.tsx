@@ -1,0 +1,322 @@
+"use client";
+
+import type { ArchiveReview, ArchiveReviewDamage, ArchiveReviewHistory, ArchiveReviewPreview, RecoveryHistoryPage } from "@rip-dvd/application";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+
+import { archiveIntegrityLabel } from "../lib/archive-integrity";
+import { createMutationKey } from "../lib/mutation-key";
+import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
+import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
+import { DetailHistoryPage, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
+import styles from "./disc-intake-details.module.css";
+
+const actionLabels = { archive_only: "Keep archive only", reopen: "Reopen Archive Review" };
+const outcomeLabels = { needs_review: "Open", archive_only: "Archive only", reviewed_with_selections: "Reviewed with selections" };
+
+function Reasons({ reasons }: { reasons: readonly { code: string; message: string }[] }) {
+  return reasons.length > 0 && <ul className={styles.evidenceItems}>
+    {reasons.map(({ code, message }) => <li key={`${code}:${message}`}>{message}</li>)}
+  </ul>;
+}
+
+type Decision = Pick<ArchiveReviewPreview, "action" | "expected" | "previewToken">;
+type PendingDecision = Decision & { mutationKey: string };
+class DecisionRejection extends Error {
+  constructor(message: string) { super(message); }
+}
+
+async function postDecision<T>(url: string, body: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (response.ok) return await response.json() as T;
+  if (response.status >= 400 && response.status < 500) {
+    const { error } = await response.json().catch(() => ({}));
+    const reasons = Array.isArray(error?.reasons) ? error.reasons.map(({ message }: { message: string }) => message).join(" ") : "";
+    throw new DecisionRejection(
+      typeof error === "string" ? error : reasons || error?.message || "The decision was rejected.",
+    );
+  }
+  throw new Error("Archive Review request unavailable");
+}
+
+function ReviewDecision({ api, review, refresh, stale }: {
+  api: string; review: ArchiveReview; refresh: () => void; stale: boolean;
+}) {
+  const [preview, setPreview] = useState<Decision | null>(null);
+  const [pending, setPending] = useState<PendingDecision | null>(null);
+  const [working, setWorking] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const decisionButton = useRef<HTMLButtonElement>(null);
+  const pendingButton = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const action = review.review.outcome === "archive_only" ? "reopen" : "archive_only";
+  const available = review.actions.find((item) => item.action === action);
+  const shownAction = pending?.action ?? preview?.action;
+
+  async function start() {
+    setWorking(true);
+    setFeedback("");
+    try {
+      const result = await postDecision<ArchiveReviewPreview>(`${api}/preview`, { action, expected: review.expected });
+      if (!result.previewToken) {
+        setFeedback(result.blockingReasons.map(({ message }) => message).join(" "));
+        refresh();
+        return;
+      }
+      setPreview({ action, expected: result.expected, previewToken: result.previewToken });
+      dialog.current?.showModal();
+    } catch (error) {
+      setFeedback(error instanceof DecisionRejection ? error.message : "The decision preview is unavailable. Try again.");
+      refresh();
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function commit(input: PendingDecision) {
+    setPending(input);
+    setWorking(true);
+    setFeedback("");
+    try {
+      await postDecision(`${api}/decisions`, { ...input, acknowledge: true });
+      setPending(null);
+      setPreview(null);
+      setFeedback(input.action === "archive_only" ? "Archive-only decision recorded." : "Archive Review reopened.");
+      dialog.current?.close();
+      refresh();
+    } catch (error) {
+      if (error instanceof DecisionRejection) {
+        setPending(null);
+        setPreview(null);
+        setFeedback(error.message);
+        dialog.current?.close();
+        refresh();
+      } else {
+        setFeedback("The outcome is unconfirmed. Retry the same decision to check whether it was saved.");
+      }
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <section className={styles.panel} aria-labelledby="archive-review-decision">
+    <h2 id="archive-review-decision" ref={heading} tabIndex={-1}>Review decision</h2>
+    <p>{outcomeLabels[review.review.outcome]}</p>
+    {available?.available
+      ? <button type="button" ref={decisionButton} disabled={stale || working || pending !== null} onClick={() => void start()}>{actionLabels[action]}</button>
+      : <Reasons reasons={available?.reasons ?? []} />}
+    {pending && <button type="button" ref={pendingButton} disabled={working} onClick={() => dialog.current?.showModal()}>Resolve pending decision</button>}
+    {feedback && !pending && <p role="status">{feedback}</p>}
+    <dialog ref={dialog} className={styles.sourceDialog} aria-labelledby="archive-review-confirm"
+      onCancel={(event) => { if (working) event.preventDefault(); }}
+      onClose={() => {
+        setPreview(null);
+        requestAnimationFrame(() => {
+          const target = pendingButton.current ?? decisionButton.current;
+          if (target && !target.disabled) target.focus();
+          else heading.current?.focus();
+        });
+      }}>
+      {shownAction && <>
+        <h2 id="archive-review-confirm">{actionLabels[shownAction]}</h2>
+        <p>{shownAction === "archive_only"
+          ? "Keep the saved archive and block fresh Encoding from this source. Damage acceptance requires its own review."
+          : "Open this saved source for review again. Cataloging stays as it is."}</p>
+        {feedback && pending && <p role="status">{feedback}</p>}
+        <div className={styles.controls}>
+          {pending
+            ? <>
+              <button type="button" disabled={working} onClick={() => dialog.current?.close()}>Close</button>
+              <button type="button" disabled={working} onClick={() => void commit(pending)}>Retry same decision</button>
+            </>
+            : <>
+              <button type="button" autoFocus onClick={() => dialog.current?.close()}>Cancel</button>
+              <button type="button" disabled={working || !preview} onClick={() => {
+                if (preview) void commit({ ...preview, mutationKey: createMutationKey() });
+              }}>Confirm decision</button>
+            </>}
+        </div>
+      </>}
+    </dialog>
+  </section>;
+}
+
+type RecordedHistoryPage = Exclude<ArchiveReviewHistory, RecoveryHistoryPage>;
+type RangePage = Extract<ArchiveReviewDamage, { collection: "source-ranges" }>;
+type TitleEvidencePage = Extract<ArchiveReviewDamage, { collection: "title-assessments"; scope: "recorded" }>;
+
+function ReviewHistory({ api, href, hasRecovery, reviewRevision }: {
+  api: string; href: string; hasRecovery: boolean; reviewRevision: string;
+}) {
+  const collections = [
+    { value: "checkpoints", label: "Checkpoint history", evidence: "source-ranges" },
+    { value: "structural-assessments", label: "Structural Assessment history", evidence: "structure" },
+    { value: "title-damage-assessments", label: "Title Damage Assessment history", evidence: "title-assessments" },
+    { value: "decisions", label: "Decision history", evidence: null },
+  ];
+  return <section className={styles.panel} aria-labelledby="archive-review-history">
+    <h2 id="archive-review-history">History</h2>
+    {hasRecovery && <EvidenceDisclosure label="Archive Recovery passes">
+      <DetailHistoryPage<RecoveryHistoryPage> url={`${api}/history?collection=recovery-passes`} label="Recovery passes">
+        {({ items }) => <ol className={styles.items}>
+          {items.map((item) => <li className={styles.attempt} key={item.passNumber}>
+            <strong>Pass {item.passNumber}</strong>
+            <p><time dateTime={new Date(item.completedAtMs).toISOString()}>{new Date(item.completedAtMs).toLocaleString()}</time></p>
+            <p>{item.recoveredSectorCount.toLocaleString()} sectors recovered</p>
+          </li>)}
+        </ol>}
+      </DetailHistoryPage>
+    </EvidenceDisclosure>}
+    {collections.map(({ value, label, evidence }) => <EvidenceDisclosure key={value} label={label}>
+      <DetailHistoryPage<RecordedHistoryPage> url={`${api}/history?collection=${value}`} label={label} refreshable
+        binding={value === "decisions" ? reviewRevision : undefined}>
+        {({ items }) => <ol className={styles.items}>
+          {items.map((item) => <li className={styles.attempt} key={item.id}>
+            <strong>{item.decision ? actionLabels[item.decision.choice] : `Checkpoint ${item.revision}`}</strong>
+            {item.current && <p className={styles.current}>Current</p>}
+            {item.decision && <p>Checkpoint {item.revision}</p>}
+            <p><time dateTime={item.recordedAt}>{new Date(item.recordedAt).toLocaleString()}</time></p>
+            {evidence && <Link href={`${href}?${new URLSearchParams({ evidence, historyId: item.id })}#review-evidence`}>View recorded evidence</Link>}
+          </li>)}
+        </ol>}
+      </DetailHistoryPage>
+    </EvidenceDisclosure>)}
+  </section>;
+}
+
+function StructuralFindings({ assessment }: {
+  assessment: NonNullable<ArchiveReview["evidence"]["structuralAssessment"]["assessment"]>;
+}) {
+  return <>
+    <p>{words(assessment.validity)} at checkpoint {assessment.checkpoint.manifestRevision}</p>
+    <ul className={styles.evidenceItems}>{assessment.findings.map((finding) => <li key={finding.checkKind}>
+      {words(finding.checkKind)} · {words(finding.outcome)}{finding.reason && ` · ${finding.reason.message}`}
+    </li>)}</ul>
+  </>;
+}
+
+function EvidenceDetail({ api, href, collection, historyId }: {
+  api: string; href: string; collection: string; historyId?: string;
+}) {
+  const params = new URLSearchParams({ collection: collection === "structure" ? "structural-assessments" : collection });
+  if (historyId) params.set("historyId", historyId);
+  const title = collection === "structure" ? "Recorded Structural Assessment"
+    : collection === "source-ranges" ? "Source ranges" : "Title Damage Assessment";
+  const url = `${api}/${collection === "structure" ? "history" : "damage"}?${params}`;
+  return <section id="review-evidence" className={styles.panel} aria-labelledby="review-evidence-heading">
+    <h2 id="review-evidence-heading">{title}</h2>
+    {collection === "structure" ? <DetailHistoryPage<RecordedHistoryPage> url={url} label={title}>
+      {({ assessment, items }) => assessment && <>
+        <p>{items[0]?.current ? "Current evidence" : "Historical evidence"}</p>
+        <StructuralFindings assessment={assessment} />
+      </>}
+    </DetailHistoryPage> : collection === "source-ranges" ? <DetailHistoryPage<RangePage> url={url} label={title} renderEmpty>
+      {({ items, ...page }) => <>
+        <p>{page.scope === "recorded" ? (page.current ? "Recorded current checkpoint" : "Historical checkpoint") : "Current checkpoint"}</p>
+        {items.length === 0 ? <p>No unrecovered source ranges recorded.</p> :
+          <ul className={styles.evidenceItems}>{items.map((range) => <li key={range.startLba}>
+            Sector {range.startLba.toLocaleString()} · {range.sectorCount.toLocaleString()} sectors · {words(range.classification)}
+          </li>)}</ul>}
+
+      </>}
+    </DetailHistoryPage> : <DetailHistoryPage<TitleEvidencePage> url={url} label={title} renderEmpty>
+      {({ current, assessment, items }) => <>
+        <p>{current === null ? "Recorded evidence · current assessment unavailable" : current ? "Current evidence" : "Historical evidence"} · checkpoint {assessment.checkpoint.manifestRevision}</p>
+        {assessment.unknownTitleImpact.unrecoveredSourceSectorCount > 0 && <p>
+          Unknown title impact · {assessment.unknownTitleImpact.unrecoveredSourceSectorCount.toLocaleString()} unrecovered sectors outside known title paths.
+        </p>}
+        <Reasons reasons={assessment.unknownTitleImpact.reasons} />
+        {items.length === 0 && <p>No titles were mapped in this assessment.</p>}
+        <ol className={styles.items}>{items.map((item) => <li className={styles.attempt} key={item.titleIdentityId}>
+          <strong>Title {item.displayTitleNumber}</strong>
+          <div className={styles.controls}>
+            <CatalogReviewTitleDamageAssessmentEvidence assessment={item} />
+          </div>
+        </li>)}</ol>
+      </>}
+    </DetailHistoryPage>}
+    <Link href={href}>Close evidence</Link>
+  </section>;
+}
+
+export function ArchiveReviewDetails({ id }: { id: string }) {
+  const encodedId = encodeURIComponent(id);
+  const archiveHref = `/discs/archives/${encodedId}`;
+  const href = `${archiveHref}/review`;
+  const api = `/api/archive-reviews/${encodedId}`;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const params = useSearchParams();
+  const collection = params.get("evidence");
+  const historyId = params.get("historyId") ?? undefined;
+  const read = useDiscIntakeRead<ArchiveReview>(api);
+  const review = read.value;
+  const stale = read.pending || read.error !== undefined;
+  useEffect(() => { heading.current?.focus(); }, []);
+
+  return <main className={styles.details}>
+    <header className={styles.header}>
+      <h1 ref={heading} tabIndex={-1}>Archive Review</h1>
+      <Link href={archiveHref}>Back to Original Disc Archive</Link>
+    </header>
+    <ReadStatus read={read} missing="This Original Disc Archive is unavailable."
+      unavailable={review ? "Archive Review could not refresh. Showing the last recorded state." : undefined}
+      retry={() => read.reload()} focusTarget={heading} />
+    {review && <>
+      <section className={styles.panel} aria-labelledby="archive-review-source">
+        <h2 id="archive-review-source">{review.archive.label || "Unlabelled disc"}</h2>
+        <dl className={styles.facts}>
+          <div><dt>Archive Integrity</dt><dd>{archiveIntegrityLabel(review.archive.integrity)}</dd></div>
+          <div><dt>Saved source</dt><dd>{review.archive.discKind.toUpperCase()} · {review.archive.format.toUpperCase()}</dd></div>
+          <div><dt>Saved</dt><dd><time dateTime={review.archive.savedAt}>{new Date(review.archive.savedAt).toLocaleString()}</time></dd></div>
+          <div><dt>Archive Recovery</dt><dd>{review.recovery ? words(review.recovery.status) : "Unrecorded"}</dd></div>
+          {review.source.continuityRisk && <div><dt>Source-Continuity Risk</dt><dd>Recorded</dd></div>}
+        </dl>
+        <div className={styles.controls}>
+          {review.source.archiveRequestId && <Link href={`/discs/requests/${encodeURIComponent(review.source.archiveRequestId)}`}>Archive Request</Link>}
+          {review.source.discInspectionId && <Link href={`/discs/inspections/${encodeURIComponent(review.source.discInspectionId)}`}>Disc Inspection</Link>}
+          {review.source.rearchiveSourceArchiveId && <Link href={`/discs/archives/${encodeURIComponent(review.source.rearchiveSourceArchiveId)}/review`}>Previous archive</Link>}
+        </div>
+      </section>
+
+      <ReviewDecision api={api} review={review} refresh={read.reload} stale={stale} />
+
+      <section className={styles.panel} aria-labelledby="archive-review-checkpoint">
+        <h2 id="archive-review-checkpoint">Saved evidence</h2>
+        <dl className={styles.facts}>
+          <div><dt>Checkpoint</dt><dd>{review.evidence.checkpoint ? `Revision ${review.evidence.checkpoint.revision}` : words(review.evidence.checkpointAvailability)}</dd></div>
+          <div><dt>Structural Assessment</dt><dd>{words(review.evidence.structuralAssessment.state)}</dd></div>
+          <div><dt>Title Damage Assessment</dt><dd>{words(review.evidence.titleDamage.state)}</dd></div>
+        </dl>
+        <Reasons reasons={review.evidence.structuralAssessment.unavailableReasons} />
+        <Reasons reasons={review.evidence.titleDamage.unavailableReasons} />
+        {review.evidence.structuralAssessment.assessment && <StructuralFindings assessment={review.evidence.structuralAssessment.assessment} />}
+        <div className={styles.controls}>
+          {review.evidence.checkpoint && <Link href={`${href}?evidence=source-ranges#review-evidence`}>View current source ranges</Link>}
+          {review.evidence.titleDamage.assessmentId && <Link href={`${href}?${new URLSearchParams({
+            evidence: "title-assessments", historyId: review.evidence.titleDamage.assessmentId,
+          })}#review-evidence`}>View Title Damage Assessment</Link>}
+        </div>
+      </section>
+
+      {(collection === "source-ranges" || (historyId && (collection === "structure" || collection === "title-assessments"))) &&
+        <EvidenceDetail key={`${collection}:${historyId}`} api={api} href={href} historyId={historyId} collection={collection} />}
+
+      <section className={styles.panel} aria-labelledby="archive-review-cataloging">
+        <h2 id="archive-review-cataloging">Cataloging and playback</h2>
+        <dl className={styles.facts}>
+          <div><dt>Disc Record association</dt><dd>{review.association.state}</dd></div>
+          <div><dt>Cataloging</dt><dd>{words(review.cataloging.state)}</dd></div>
+          <div><dt>Playback binding</dt><dd>{review.binding.state}</dd></div>
+        </dl>
+        <Reasons reasons={[...review.association.reasons, ...review.cataloging.reasons, ...review.binding.reasons]} />
+        {review.association.catalogHref && <Link href={review.association.catalogHref}>Open Disc Catalog</Link>}
+      </section>
+      <ReviewHistory api={api} href={href} hasRecovery={review.recovery !== null}
+        reviewRevision={review.expected.archiveReviewRevision} />
+    </>}
+  </main>;
+}
