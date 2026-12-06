@@ -758,9 +758,9 @@ test("changes automatic artwork from Settings while retaining the local title an
   const settings = await page.context().newPage();
   try {
     const variant = info.project.name;
-    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-artwork-language-${variant}`,
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-artwork-language-${variant}-${info.retry}`,
       displayName: "Synthetic language drive", isEnabled: true, isPresent: true });
-    const { inspection } = await inspectDvd(access, drive.id, "SYNTHETIC LANGUAGE DISC", variant === "desktop" ? 3870 : 3880);
+    const { inspection } = await inspectDvd(access, drive.id, `SYNTHETIC LANGUAGE DISC ${info.retry}`, variant === "desktop" ? 3870 : 3880);
     identifySyntheticOutcomeDisc(access, inspection.discRecordId!, 207);
     const { identificationBaseURL } = info.config.metadata;
     await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
@@ -771,31 +771,33 @@ test("changes automatic artwork from Settings while retaining the local title an
     await expect(page.getByText(title, { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await capture(page, `artwork-language-${variant}-english-intake`);
 
-    const artworkPath = `/api/artwork/${inspection.discRecordId}`;
-    const holdArtwork = Promise.withResolvers<void>();
-    const artworkRequested = page.waitForRequest((request) => new URL(request.url()).pathname === artworkPath);
-    await page.route((url) => url.pathname === artworkPath, async (route) => {
-      await holdArtwork.promise;
-      await route.continue();
-    });
-
     await settings.goto(new URL("/settings", identificationBaseURL).href);
+    const section = settings.getByRole("region", { name: "Artwork language", exact: true });
+    const language = section.getByLabel("Preferred language", { exact: true });
+    await expect(language).toBeEnabled();
     const sectionLink = settings.getByRole("navigation", { name: "Settings sections" })
       .getByRole("link", { name: "Artwork language", exact: true });
     await sectionLink.focus();
     await settings.keyboard.press("Enter");
     await expect(settings).toHaveURL(/\/settings#artwork-language$/);
-    const section = settings.getByRole("region", { name: "Artwork language", exact: true });
-    const language = section.getByLabel("Preferred language", { exact: true });
     await settings.keyboard.press("Tab");
     await expect(language).toBeFocused();
     await expect(language).toHaveValue("en");
+
+    const artworkPath = `/api/artwork/${inspection.discRecordId}`;
+    const holdArtwork = Promise.withResolvers<void>();
+    await page.route((url) => url.pathname === artworkPath, async (route) => {
+      await holdArtwork.promise;
+      await route.continue();
+    });
     const save = section.getByRole("button", { name: "Save Artwork language" });
-    await language.selectOption({ label: "French" });
-    await save.click();
-    await expect(section.getByRole("status")).toHaveText("Artwork language saved.");
-    await artworkRequested;
     try {
+      await language.selectOption({ label: "French" });
+      await Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === artworkPath),
+        save.click(),
+      ]);
+      await expect(section.getByRole("status")).toHaveText("Artwork language saved.");
       await expect(poster).toHaveAttribute("src", englishPoster!);
       await expect(poster).toBeVisible();
     } finally {
