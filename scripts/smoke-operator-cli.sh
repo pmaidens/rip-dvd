@@ -576,10 +576,10 @@ dispatcher_id="$(docker compose --project-name "$project_name" ps --all --quiet 
 docker compose --project-name "$project_name" logs --no-color notification-worker 2>&1 \
   | grep -F 'Notification worker received SIGTERM; stopping' >/dev/null
 
-release_review="$(invoke release search --query 'Synthetic Tern package' --exact true)"
+release_review="$(invoke release search --query 'Synthetic Tern Automatic Edition' --exact true)"
 release_token="$(printf '%s\n' "$release_review" | node -p 'JSON.parse(require("fs").readFileSync(0)).duplicateReview')"
 release_created="$(invoke release create "$automatic_record" --key synthetic-installed-release --json \
-  "{\"label\":\"Synthetic Tern package\",\"expectedDuplicateToken\":\"$release_token\",\"discNumber\":\"1\"}")"
+  "{\"label\":\"Synthetic Tern Automatic Edition\",\"expectedDuplicateToken\":\"$release_token\",\"discNumber\":\"1\"}")"
 release_id="$(printf '%s\n' "$release_created" | node -p 'JSON.parse(require("fs").readFileSync(0)).release.id')"
 invoke release put-membership "$release_id" --key synthetic-installed-membership --json \
   "{\"discRecordId\":\"$automatic_record\",\"expectedMembershipRevision\":1,\"discNumber\":\"2\",\"role\":\"Feature\"}" \
