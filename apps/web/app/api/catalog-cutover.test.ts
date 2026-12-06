@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { createOperatorWorkflowFixture, seedCatalogReviewQueue } from "../../../operator-cli/src/operator-workflow.test-support";
-import { readArchiveReviewRoute } from "./archive-reviews/http";
+import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./archive-reviews/http";
 import { GET as retiredRead, POST as retiredWrite } from "./catalog-reviews/[...retired]/route";
 import { createDashboardEventRoute } from "./dashboard/events/route";
 import { createDashboardRoute } from "./dashboard/route";
@@ -84,5 +84,38 @@ it("rejects selection-only Encoding requests before opening the database", async
     const response = await createEncodeJobsRoute(request, openAccess, config);
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
+  }
+});
+
+it("shares checkpoint-less Archive only and reopen with the public CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  try {
+    const [archive] = seedCatalogReviewQueue(fixture, 1);
+    const id = archive!.id;
+    const access = fixture.openAccess();
+    try {
+      const url = `${origin}/api/archive-reviews/${id}`;
+      for (const action of ["archive_only", "reopen"]) {
+        const shown = await readArchiveReviewRoute(new Request(url), { view: "show", id }, () => access);
+        const { expected } = await shown.json();
+        const input = { action, expected };
+        const preview = await fixture.run(["archive-review", "preview", id, "--json", JSON.stringify(input)]);
+        expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String), blockingReasons: [] } });
+        const { previewToken } = preview.result as { previewToken: string };
+        const mutationKey = `synthetic-cutover-${action}`;
+        const body = { ...input, previewToken, acknowledge: true };
+        const response = await archiveReviewDecisionRoute(new Request(`${url}/decisions`, {
+          method: "POST", headers: { Origin: origin, Host: "localhost:3000", "Content-Type": "application/json" },
+          body: JSON.stringify({ ...body, mutationKey }),
+        }), id, "commit", () => access, () => origin);
+        expect(response.status).toBe(200);
+        expect(await fixture.run(["archive-review", "commit", id, "--key", mutationKey, "--json", JSON.stringify(body)]))
+          .toMatchObject({ exitCode: 0, result: await response.json() });
+      }
+    } finally {
+      access.close();
+    }
+  } finally {
+    fixture.dispose();
   }
 });

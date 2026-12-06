@@ -492,6 +492,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         </dl>
         <ArchiveIntegrityDescription {...review.archive} />
         <ArchiveBoundaryDescription boundaryEvidence={review.archive.boundaryEvidence} />
+        {review.archive.boundaryEvidenceUnavailable && <p>Recorded archive boundary evidence is unavailable.</p>}
         <div className={styles.controls}>
           {review.source.archiveRequestId && <Link href={`/discs/requests/${encodeURIComponent(review.source.archiveRequestId)}`}>Archive Request</Link>}
           {review.source.discInspectionId && <Link href={`/discs/inspections/${encodeURIComponent(review.source.discInspectionId)}`}>Disc Inspection</Link>}

@@ -1002,9 +1002,9 @@ trusted Origin/Host mutation policy as the other dashboard actions and is
 exposed at `POST /api/filesystem-verification`; its path-free inventory is read
 from `GET /api/filesystem-verification`.
 
-Open **Cataloging** to browse Disc Catalogs. Start Cataloging on the Disc
+Open **Disc Catalogs** to browse Cataloging work. Start Cataloging on the Disc
 Record from Disc intake as soon as its inspected title layout is available.
-Open **Archive Review** to browse saved sources, inspect their evidence and
+Open **Archive Reviews** to browse saved sources, inspect their evidence and
 Recovery, and record source decisions. An Original Disc Archive ID opens
 `/discs/archives/<archive-id>/review`. Archive Review links to its Disc
 Catalog when the association is proved.

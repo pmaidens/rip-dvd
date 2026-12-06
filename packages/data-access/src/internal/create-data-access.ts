@@ -374,6 +374,7 @@ import type {
   CatalogReviewChoiceId,
   CatalogReviewCompletionPreviewDecisionInput,
   CatalogReviewEvidenceChoiceResult,
+  LegacyArchiveReviewChoiceReceipt,
   CatalogReviewEvidenceChoiceRecord,
   CatalogReviewCoverage,
   ClaimedEncodeJob,
@@ -4952,6 +4953,31 @@ export function createDataAccessInternal(
       );
     }
     return archive;
+  }
+
+  function legacyArchiveReviewChoiceBlocker(
+    archive: typeof originalDiscArchives.$inferSelect,
+    choice: "archive_only" | "reopen",
+    reader: CatalogReader,
+  ): string | null {
+    if (catalogMappingEvidenceFormat(reader, archive.id) !== null ||
+        findArchiveRecoveryRecord(reader, { originalDiscArchiveId: archive.id }) !== null) {
+      return "The current source requires committed Recovery evidence.";
+    }
+    if (archive.discKind !== "dvd" || archive.legacyCutoverPending) {
+      return "This saved DVD source is unavailable for an Archive Review decision.";
+    }
+    if (choice === "reopen") {
+      return archive.catalogReviewOutcome === "archive_only" ? null : "This archive is not Archive only.";
+    }
+    if (archive.catalogReviewOutcome !== "needs_review") return "This Archive Review is already complete.";
+    try {
+      requireArchiveOnlyReview(archive.id, reader);
+      return null;
+    } catch (error) {
+      if (!(error instanceof DomainInvariantError)) throw error;
+      return error.message;
+    }
   }
 
   function validateArchiveOnlyOutsideWriter(
@@ -16637,6 +16663,8 @@ export function createDataAccessInternal(
             access.catalog.getCatalogReviewCoverage(originalDiscArchiveId),
           getCatalogReviewActionAvailability: (originalDiscArchiveId) =>
             access.catalog.getCatalogReviewActionAvailability(originalDiscArchiveId),
+          legacyArchiveReviewChoiceBlocker: (id, choice) =>
+            access.catalog.legacyArchiveReviewChoiceBlocker(id, choice),
           listDiscSelectionSupersessions: (options) =>
             access.catalog.listDiscSelectionSupersessions(options),
           listCorrectedEncodeReplacementPlans: (options) =>
@@ -19919,6 +19947,48 @@ export function createDataAccessInternal(
                 result,
                 timestamp,
               );
+        }, { behavior: "immediate" });
+      },
+
+      legacyArchiveReviewChoiceBlocker(id, choice) {
+        const archive = requireRow(database.select().from(originalDiscArchives)
+          .where(eq(originalDiscArchives.id, id)).get(), "original disc archive", id);
+        return legacyArchiveReviewChoiceBlocker(archive, choice, database);
+      },
+
+      recordLegacyArchiveReviewChoice(input) {
+        const { originalDiscArchiveId, choice, mutationKey, catalogRevision, sourceRevision } = input;
+        const operation = `archive_review.${choice}`;
+        const semanticInput = JSON.stringify({ originalDiscArchiveId, choice, catalogRevision, sourceRevision });
+        return database.transaction((transaction) => {
+          const replay = readMutationInvocation(transaction, mutationKey, operation, semanticInput,
+            (stored) => JSON.parse(stored) as LegacyArchiveReviewChoiceReceipt);
+          if (replay !== undefined) return replay;
+          const archive = requireRow(transaction.select().from(originalDiscArchives)
+            .where(eq(originalDiscArchives.id, originalDiscArchiveId)).get(), "original disc archive", originalDiscArchiveId);
+          if (archive.updatedAt.getTime() !== catalogRevision.getTime() ||
+              archiveReviewSourceRevision(archive, null) !== sourceRevision ||
+              catalogMappingEvidenceFormat(transaction, originalDiscArchiveId) !== null) {
+            throw new StaleCatalogRevisionError("Archive Review evidence changed");
+          }
+          const blocker = legacyArchiveReviewChoiceBlocker(archive, choice, transaction);
+          if (blocker !== null) throw new DomainInvariantError(blocker);
+          const recordedAt = now();
+          if (choice === "archive_only") {
+            completeCatalogReviewTransition(transaction, archive, catalogRevision, "archive_only", recordedAt);
+          } else {
+            reopenCatalogReview(transaction, originalDiscArchiveId, recordedAt, catalogRevision, "Archive Review");
+          }
+          const updated = requireRow(transaction.select().from(originalDiscArchives)
+            .where(eq(originalDiscArchives.id, originalDiscArchiveId)).get(), "original disc archive", originalDiscArchiveId);
+          const result: LegacyArchiveReviewChoiceReceipt = {
+            schemaVersion: 1, originalDiscArchiveId,
+            decision: { id: newId<CatalogReviewChoiceId>(), action: choice, checkpoint: null, recovery: null,
+              recordedAt: recordedAt.toISOString() },
+            review: { outcome: updated.catalogReviewOutcome, revision: updated.updatedAt.toISOString() },
+            affectedIds: { originalDiscArchiveId },
+          };
+          return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, result, recordedAt);
         }, { behavior: "immediate" });
       },
 

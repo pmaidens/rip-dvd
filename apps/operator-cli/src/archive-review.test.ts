@@ -1,3 +1,4 @@
+import type { ArchiveReview } from "@rip-dvd/application";
 import { join } from "node:path";
 import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
@@ -39,21 +40,50 @@ it("opens Review by saved archive ID without Cataloging or an association", asyn
   });
 });
 
-it("reports legacy source evidence and retains its decision format guard", async () => {
+it("records and reopens Archive only on a DVD without a Recovery checkpoint", async () => {
   const cli = fixture();
   const [archive] = seedCatalogReviewQueue(cli, 1);
-  const response = await cli.run(["archive-review", "show", archive!.id]);
-  expect(response).toMatchObject({
-    exitCode: 0,
-    result: {
-      evidence: { checkpoint: null },
-      actions: expect.arrayContaining([
-        expect.objectContaining({ action: "archive_only", available: false, reasons: [
-          expect.objectContaining({ code: "UNSUPPORTED_ARCHIVE_EVIDENCE_FORMAT" }),
-        ] }),
-      ]),
-    },
+  const id = archive!.id;
+  const show = () => cli.run(["archive-review", "show", id]);
+  const initial = await show();
+  expect(initial).toMatchObject({ exitCode: 0, result: {
+    evidence: { checkpoint: null },
+    actions: expect.arrayContaining([{ action: "archive_only", available: true, reasons: [] }]),
+  } });
+  const decide = (verb: "preview" | "commit", input: unknown, key?: string) =>
+    cli.run(["archive-review", verb, id, "--json", JSON.stringify(input), ...(key ? ["--key", key] : [])]);
+  const input = { action: "archive_only", expected: (initial.result as ArchiveReview).expected };
+  const preview = (await decide("preview", input)).result as { previewToken: string };
+  const confirmed = { ...input, previewToken: preview.previewToken, acknowledge: true };
+  const archiveOnlyKey = "synthetic-legacy-archive-only";
+  const recorded = await decide("commit", confirmed, archiveOnlyKey);
+  expect(recorded).toMatchObject({ exitCode: 0, result: {
+    decision: { action: "archive_only", checkpoint: null }, review: { outcome: "archive_only" },
+  } });
+  const archiveOnly = await show();
+  const reopen = { action: "reopen", expected: (archiveOnly.result as ArchiveReview).expected };
+  const reopening = (await decide("preview", reopen)).result as { previewToken: string };
+  expect(await decide("commit", { ...reopen, previewToken: reopening.previewToken, acknowledge: true }, "synthetic-legacy-reopen"))
+    .toMatchObject({ exitCode: 0, result: { decision: { action: "reopen", checkpoint: null }, review: { outcome: "needs_review" } } });
+  expect(await decide("commit", confirmed, archiveOnlyKey)).toEqual(recorded);
+  expect(await decide("commit", confirmed, "synthetic-stale-legacy-review"))
+    .toMatchObject({ exitCode: 2, result: { error: { code: "STALE_ARCHIVE_REVIEW" } } });
+  expect(await cli.run(["archive-review", "history", id, "--collection", "committed-outcomes", "--history-id", archiveOnlyKey]))
+    .toMatchObject({ exitCode: 0, result: { items: [{ operation: "archive_review.archive_only", outcome: recorded.result }] } });
+});
+
+it("keeps Archive Review available when its stored boundary evidence is incomplete", async () => {
+  const cli = fixture();
+  const [archive] = seedCatalogReviewQueue(cli, 1);
+  const id = archive!.id;
+  withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+    db.prepare("UPDATE original_disc_archives SET boundary_reported_size_bytes = 4096 WHERE id = ?").run(id);
   });
+  expect(await cli.run(["archive-review", "show", id])).toMatchObject({ exitCode: 0, result: {
+    archive: { id, boundaryEvidence: null, boundaryEvidenceUnavailable: true },
+  } });
+  expect(await cli.run(["archive-review", "history", id, "--collection", "legacy-selections"]))
+    .toMatchObject({ exitCode: 0, result: { items: [] } });
 });
 
 it("binds decision previews to the saved checkpoint and replays a committed choice after it changes", async () => {

@@ -128,8 +128,9 @@ plus `RIP_DVD_PREVIEW_BROWSER_BASE_URL` and
 `RIP_DVD_PREVIEW_BROWSER_FIXTURE`. The manifest must match the exact row.
 
 For each row on current mobile Safari on a physical device, use the isolated
-synthetic HTTPS server and open Catalog Review, Damage decision, then inspect the
-manifest's preview request. Sign in through `/viewing-access`. Verify revision,
+synthetic HTTPS server. Open Archive Review at
+`/discs/archives/<archiveId>/review` using the manifest's archive ID, then
+inspect the manifest's preview request in the **Damage Preview** panel. Sign in through `/viewing-access`. Verify revision,
 coverage and canonical MKV relationship. For playable cases, listen to audio,
 seek near the end, confirm the partial/outdated labels remain beside playback,
 and check the selected subtitle appears and clears at its cue. Confirm the

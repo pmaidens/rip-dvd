@@ -6,8 +6,8 @@ import { usePathname } from "next/navigation";
 const destinations = [
   { href: "/", label: "Overview" },
   { href: "/discs", label: "Disc intake" },
-  { href: "/catalog", label: "Cataloging" },
-  { href: "/discs/archives", label: "Archive Review" },
+  { href: "/catalog", label: "Disc Catalogs" },
+  { href: "/discs/archives", label: "Archive Reviews" },
   { href: "/encoding", label: "Encoding" },
   { href: "/verification", label: "Verification" },
   { href: "/settings", label: "Settings" },

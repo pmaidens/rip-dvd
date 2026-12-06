@@ -46,10 +46,11 @@ async function fetchFromBrowserServer(route: Route): Promise<APIResponse> {
   });
 }
 
-async function openArchiveReview(page: Page, discLabel: string): Promise<void> {
+async function openArchiveReview(page: Page, discLabel: string): Promise<string> {
   await page.goto(`/discs/archives?${new URLSearchParams({ query: discLabel })}`);
   await page.getByRole("link", { name: discLabel, exact: true }).click();
   await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeVisible();
+  return new URL(page.url()).pathname.split("/")[3]!;
 }
 
 test("Damage Preview reviews selections and requests a planned active Recovery pause", async ({ page }, testInfo) => {
@@ -103,8 +104,9 @@ test("Damage Preview reviews selections and requests a planned active Recovery p
 
 test("Damage Preview requests, waits for and cancels reviewed work with visible provenance", async ({ page }, testInfo) => {
   let cancelled = false;
+  let archiveId = "";
   const requestId = "11111111-2222-4333-8444-555555555555";
-  const state = () => ({ schemaVersion: 1, id: requestId, status: cancelled ? "cancelled" : "queued", generationStatus: cancelled ? "cancelled" : "queued", outdated: false, outdatedReasons: [], reason: null, cancellationRequested: cancelled, progress: { completedClips: 0, totalClips: 1, percent: null }, artifacts: [], media: { state: "not_generated", token: "synthetic-media-token", retention: null, removal: null, deletion: { available: false, reasons: [] }, cleanup: { available: false, reasons: [] } }, provenance: { checkpoint: { manifestRevision: 1 } }, warning: "Failed, empty or partial media never means no damage." });
+  const state = () => ({ schemaVersion: 1, id: requestId, originalDiscArchiveId: archiveId, status: cancelled ? "cancelled" : "queued", generationStatus: cancelled ? "cancelled" : "queued", outdated: false, outdatedReasons: [], reason: null, cancellationRequested: cancelled, progress: { completedClips: 0, totalClips: 1, percent: null }, artifacts: [], media: { state: "not_generated", token: "synthetic-media-token", retention: null, removal: null, deletion: { available: false, reasons: [] }, cleanup: { available: false, reasons: [] } }, provenance: { checkpoint: { manifestRevision: 1 } }, warning: "Failed, empty or partial media never means no damage." });
   await page.route("**/api/damage-previews/*/availability", async (route) => {
     // Node requests do not inherit Chromium's test-host resolver rule.
     const response = await fetchFromBrowserServer(route);
@@ -117,7 +119,7 @@ test("Damage Preview requests, waits for and cancels reviewed work with visible 
     if (route.request().method() === "DELETE") cancelled = true;
     await route.fulfill({ json: state() });
   });
-  await openArchiveReview(page, `CATALOG_BROWSER_DAMAGE_${fixtureVariant(testInfo.project.name).toUpperCase()}`);
+  archiveId = await openArchiveReview(page, `CATALOG_BROWSER_DAMAGE_${fixtureVariant(testInfo.project.name).toUpperCase()}`);
   const preview = page.getByRole("region", { name: "Damage Preview", exact: true });
   await preview.getByRole("button", { name: "Review preview availability" }).click();
   await preview.getByLabel("Interval 1:", { exact: false }).check();
@@ -137,10 +139,11 @@ test("Damage Preview requests, waits for and cancels reviewed work with visible 
 
 test("Damage Preview media deletion keeps provenance and coverage visible", async ({ page }, testInfo) => {
   const requestId = "11111111-2222-4333-8444-666666666666";
+  let archiveId = "";
   let requested = false;
   let deleted = false;
   const state = () => ({
-    schemaVersion: 1, id: requestId, status: "partial", generationStatus: "partial", outdated: false, outdatedReasons: [],
+    schemaVersion: 1, id: requestId, originalDiscArchiveId: archiveId, status: "partial", generationStatus: "partial", outdated: false, outdatedReasons: [],
     reason: { code: "SYNTHETIC_INTERRUPTION", message: "Generation was interrupted." }, progress: { completedClips: 1, totalClips: 2, percent: null },
     media: { state: deleted ? "removed" : requested ? "removing" : "retained", token: deleted ? "synthetic-removed-token" : "synthetic-retained-token", retention: null,
       removal: requested ? { requestId: "synthetic-removal-request", cause: "explicit_deletion", state: deleted ? "complete" : "pending" } : null, deletion: { available: !requested, reasons: [] } },
@@ -159,7 +162,7 @@ test("Damage Preview media deletion keeps provenance and coverage visible", asyn
     if (requested) deleted = true;
     await route.fulfill({ json: state() });
   });
-  await openArchiveReview(page, `CATALOG_BROWSER_DAMAGE_${fixtureVariant(testInfo.project.name).toUpperCase()}`);
+  archiveId = await openArchiveReview(page, `CATALOG_BROWSER_DAMAGE_${fixtureVariant(testInfo.project.name).toUpperCase()}`);
   const preview = page.getByRole("region", { name: "Damage Preview", exact: true });
   await preview.getByLabel("Damage Preview request identity").fill(requestId);
   await preview.getByRole("button", { name: "Refresh preview status" }).click();
@@ -200,10 +203,18 @@ test("historical recreation refreshes already loaded current title and profile c
     if (!currentChoices) throw new Error("Load initial preview choices before recreation review.");
     await route.fulfill({ json: { sourceRequestId: requestId, recreationToken: "synthetic-current-recreation", exact: { available: false, reasons: [{ code: "DAMAGE_PREVIEW_OLD_SOURCE_UNAVAILABLE", message: "The old source bytes are unavailable." }] }, differences: [{ field: "checkpoint", before: { manifestRevision: 1 }, after: { manifestRevision: 2 } }], preflight: route.request().method() === "POST" ? proposedPreflight : currentChoices, warning: "Exact inputs do not promise byte-identical output or watchability." } });
   });
-  await openArchiveReview(page, `CATALOG_BROWSER_DAMAGE_${fixtureVariant(testInfo.project.name).toUpperCase()}`);
+  const archiveId = await openArchiveReview(page, `CATALOG_BROWSER_DAMAGE_${fixtureVariant(testInfo.project.name).toUpperCase()}`);
   const preview = page.getByRole("region", { name: "Damage Preview", exact: true });
   await preview.getByRole("button", { name: "Review preview availability" }).click();
+  await page.route(`**/api/damage-previews/${requestId}`, (route) => route.fulfill({ json: {
+    schemaVersion: 1, id: requestId, originalDiscArchiveId: archiveId, status: "cancelled",
+    generationStatus: "cancelled", outdated: false, outdatedReasons: [], reason: null,
+    progress: { completedClips: 0, totalClips: 1, percent: null }, artifacts: [],
+    media: { state: "not_generated", deletion: { available: false, reasons: [] } },
+    provenance: { checkpoint: { manifestRevision: 1 } }, warning: "Partial media never means no damage.",
+  } }));
   await preview.getByLabel("Damage Preview request identity").fill(requestId);
+  await preview.getByRole("button", { name: "Refresh preview status" }).click();
   await preview.getByRole("button", { name: "Review recreation", exact: true }).click();
   await expect(preview.getByLabel("Identified title")).toHaveValue("");
   await preview.getByLabel("Identified title").selectOption("synthetic-current-observation");

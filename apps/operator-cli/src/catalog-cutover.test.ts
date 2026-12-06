@@ -28,6 +28,17 @@ it("retires the archive-centric commands while keeping the saved archive availab
       exitCode: 2, result: { error: { code: "LEGACY_COMMAND_RETIRED", message: expect.stringContaining("disc-catalog") } },
     });
   }
+  const retiredInputs = [
+    ["catalog-review", "show", id, "--selection-offset", "1", "--correction-offset", "2",
+      "--correction-job-offset", "3", "--correction-output-offset", "4",
+      "--replacement-offset", "5", "--replacement-profile-offset", "6"],
+    ["catalog-review", "suggest", id, "--tmdb-id", "42", "--media-type", "movie"],
+    ["disc-selection", "create", id, "--key", "synthetic-retired-selection",
+      "--media-item-id", "synthetic-legacy-media", "--source-kind", "dvd_title", "--title-number", "1"],
+  ];
+  for (const args of retiredInputs) {
+    expect(await fixture.run(args)).toMatchObject({ exitCode: 2, result: { error: { code: "LEGACY_COMMAND_RETIRED" } } });
+  }
   for (const command of ["catalog-review", "disc-selection"]) {
     expect(await fixture.run(["help", command])).toMatchObject({
       exitCode: 2, result: { error: { code: "LEGACY_COMMAND_RETIRED" } },

@@ -182,7 +182,7 @@ rip-dvd archive-review history <archive-id> --collection committed-outcomes --hi
 Use the `expected` object from `archive-review show` with the decision inputs
 in `rip-dvd help archive-review`. Preview the decision first. Commit with the
 returned token, `acknowledge: true`, and a mutation key. Re-archive Acceptance
-requires a reviewed plan on the fresh archive. Request the fresh archive
+requires a reviewed plan on the fresh archive. Archive-only and reopen receipts for DVDs without a Recovery checkpoint appear in committed outcomes. Request the fresh archive
 with `request-rearchive`.
 
 The archive-centric `catalog-review` and `disc-selection` commands return

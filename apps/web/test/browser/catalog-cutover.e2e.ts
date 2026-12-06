@@ -8,7 +8,7 @@ test("finds the separate workflows and rejects old requests after refreshing a b
   const root = resolve("test-results/catalog-review-browser-data");
   const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
   const suffix = `synthetic-cutover-${info.project.name}`;
-  const label = "Synthetic Cutover Feature";
+  const label = `Synthetic Cutover Feature ${info.project.name}`;
   try {
     const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/${suffix}`, isPresent: true, isEnabled: true });
     const { disc, inspection } = await inspectDvd(access, drive.id, suffix, 2600);
@@ -32,14 +32,15 @@ test("finds the separate workflows and rejects old requests after refreshing a b
     const overview = page.getByRole("region", { name: "What needs action" });
     await expect(overview.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", `/catalog/discs/${record}`);
     const nav = page.getByRole("navigation", { name: "Primary navigation" });
-    await nav.getByRole("link", { name: "Cataloging", exact: true }).click();
+    await nav.getByRole("link", { name: "Disc Catalogs", exact: true }).click();
+    await page.waitForURL("/catalog");
     await page.reload();
     await expect(page.getByRole("heading", { name: "Disc Catalogs" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Review catalog" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", `/catalog/discs/${record}`);
     await page.screenshot({ path: info.outputPath("disc-catalogs.png"), animations: "disabled" });
 
-    await nav.getByRole("link", { name: "Archive Review", exact: true }).click();
+    await nav.getByRole("link", { name: "Archive Reviews", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Archive Reviews" })).toBeVisible();
     await page.getByRole("textbox", { name: "Find archives" }).fill(suffix);
     await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -111,7 +112,7 @@ test("finds the separate workflows and rejects old requests after refreshing a b
     expect(request?.status).toBe("pending");
     access.archiveRequests.cancelWithReplay({ mutationKey: `${suffix}-cancel`, id: request!.id });
 
-    await nav.getByRole("link", { name: "Archive Review", exact: true }).click();
+    await nav.getByRole("link", { name: "Archive Reviews", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Archive Reviews" })).toBeVisible();
     await reviewLink.click();
     const replay = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/rearchive-requests"));
