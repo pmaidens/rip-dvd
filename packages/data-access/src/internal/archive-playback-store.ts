@@ -14,7 +14,7 @@ import { assessmentHasUnknownSourceImpact, type DvdTitleDamageAssessmentRecord }
 import type { DvdStructuralCheckpoint } from "../dvd-structural-assessment.js";
 import { DVD_RECOVERY_EVIDENCE_ENCODING, DVD_RECOVERY_EVIDENCE_FORMAT } from "../dvd-recovery-evidence.js";
 import type {
-  DiscRecordId, DvdArchiveEvidenceHeader, DvdTitleIdentityObservation, DvdTitleDamageDecisionInspection, OriginalDiscArchiveId,
+  DiscRecordId, DvdArchiveEvidenceHeader, DvdTitleIdentityObservation, DvdTitleDamageDecision, DvdTitleDamageDecisionInspection, OriginalDiscArchiveId,
 } from "../types.js";
 import { findArchiveDiscRecordIds } from "./disc-catalog-archive-links.js";
 import { catalogLayout } from "./disc-catalog-layout.js";
@@ -177,6 +177,13 @@ function archiveReadiness(archive: Archive, checkpointRequired: boolean): Archiv
   return reasons;
 }
 
+function excludedByDamageDecision(binding: ArchivePlaybackBinding, decision: DvdTitleDamageDecision | null | undefined): boolean {
+  const { playback, proof } = binding;
+  return Boolean(playback && proof?.kind === "title_identity" && decision?.snapshot.exclusions.some((excluded) =>
+    excluded.titleIdentityObservationId === proof.id && excluded.titleIdentityId === playback.titleIdentityId &&
+    excluded.displayTitleNumber === playback.titleNumber && excluded.angleNumber === playback.effectiveAngle));
+}
+
 function playbackReviewEvidence(
   outcome: Archive["catalogReviewOutcome"],
   checkpointRequired: boolean,
@@ -193,10 +200,11 @@ function playbackReviewEvidence(
     return playbackKey(path.displayTitleNumber, path.angleNumber, isChapterRange ? path.chapterStart : null,
       isChapterRange ? path.chapterEnd : null, content.titleIdentityObservationId, mapping.mediaItem.id, mapping.label);
   })) ?? [];
-  const current = items.flatMap(({ playback, proof, mapping }) => playback && proof?.kind === "title_identity"
+  const included = items.filter((item) => !excludedByDamageDecision(item, decision));
+  const current = included.flatMap(({ playback, proof, mapping }) => playback && proof?.kind === "title_identity"
     ? [playbackKey(playback.titleNumber, playback.effectiveAngle, playback.chapterStart, playback.chapterEnd,
       proof.id, mapping.mediaItemId, mapping.label)] : []);
-  const applicable = Boolean(items.length && current.length === items.length && reviewed.length === current.length &&
+  const applicable = Boolean(included.length && current.length === included.length && reviewed.length === current.length &&
     canonicalJson(current.sort()) === canonicalJson(reviewed.sort()));
   return {
     outcome,
@@ -213,13 +221,13 @@ function playbackReviewEvidence(
 }
 
 function titleDamageReadiness(
-  decision: ArchivePlaybackReviewEvidence["titleDamage"],
+  accepted: boolean,
   assessment: DvdTitleDamageAssessmentRecord | null,
   recoveryQuiescent: boolean,
   binding: ArchivePlaybackBinding,
   observations: ReadonlyMap<string, DvdTitleIdentityObservation>,
 ) {
-  if (!decision || !binding.playback || binding.proof?.kind !== "title_identity") return [];
+  if (!binding.playback || binding.proof?.kind !== "title_identity") return [];
   if (!recoveryQuiescent) {
     return [reason("RECOVERY_NOT_QUIESCENT", "Archive Recovery must stop or complete before the source is ready for Encoding.")];
   }
@@ -235,7 +243,7 @@ function titleDamageReadiness(
   const requiresAcceptance = assessmentHasUnknownSourceImpact(assessment) ||
     (assessment.unattributedSourceContinuityRisk?.sourceSectorCount ?? 0) > 0 ||
     item.mappingCoverage.state !== "complete" || item.unrecoveredUniqueSourceSectorCount > 0 || item.sourceContinuityRiskSectorCount > 0;
-  return !requiresAcceptance || decision.state === "accepted" ? [] :
+  return !requiresAcceptance || accepted ? [] :
     [reason("TITLE_DAMAGE_REVIEW_REQUIRED", "Review damage for the current playback bindings and saved checkpoint.")];
 }
 
@@ -332,7 +340,8 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, paths);
     const observationsById = new Map<string, DvdTitleIdentityObservation>(observations.map((item) => [item.id, item]));
     const items = paths.map((item) => ({ ...item, readinessReasons: [...item.readinessReasons,
-      ...titleDamageReadiness(reviewEvidence.titleDamage, assessment, recoveryQuiescent, item, observationsById),
+      ...titleDamageReadiness(reviewEvidence.titleDamage?.state === "accepted" && !excludedByDamageDecision(item, damageDecision?.current),
+        assessment, recoveryQuiescent, item, observationsById),
     ] }));
     const compatible = items.filter((item) => item.state === "compatible");
     const ready = compatible.some((item) => item.readinessReasons.length === 0);

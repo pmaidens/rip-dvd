@@ -27,11 +27,24 @@ export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflo
   return { access, movie, saveArchive };
 }
 
-export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
+export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>, withExtra = false) {
   const { access, movie, saveArchive } = seedArchivePlayback(cli);
   try {
     const archive = await saveArchive();
-    const completed = movie.complete("complete", "synthetic-checkpoint-catalog").completed!;
+    const extra = withExtra ? access.catalog.createMediaItem({
+      kind: "bonus_feature", title: "Synthetic Second Title", parentId: movie.movie.id,
+    }) : null;
+    const catalog = access.discCatalog.read(movie.id);
+    const [first, second] = catalog.layout!.titles;
+    const completed = (extra ? access.discCatalog.save({
+      discRecordId: movie.id, kind: "movie", intent: "complete", expected: catalog.expected,
+      mutationKey: "synthetic-checkpoint-catalog", subject: { mediaItemId: movie.movie.id }, edits: [
+        { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: first!.layoutTitleId },
+          target: { identifiedMovie: true } },
+        { action: "map", role: "bonus_feature", source: { kind: "whole_title", layoutTitleId: second!.layoutTitleId },
+          target: { mediaItemId: extra.id } },
+      ],
+    }) : movie.complete("complete", "synthetic-checkpoint-catalog")).completed!;
     const ownership = createArchiveImageOwnership({ authorityRootPath: cli.originalsLibraryPath });
     const { manifest } = await writeCommittedArchiveEvidence(cli, {
       archive, ownership, corrected: false, ranges: [{ startLba: 1, sectorCount: 1, classification: "skipped_untested" }],
@@ -57,7 +70,7 @@ export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperat
       displayTitleNumber, selectedPath: [{ programNumber: 1, cellNumber: 1, vobId: 1, cellId }],
       navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: 1, programChainNumber: 1 },
       angleNumber: 1, angleCount: 1, chapterStart: 1, chapterEnd: 2, chapterCount: 2,
-      sourceExtents: [{ startLba: 0, sectorCount: 1 }],
+      sourceExtents: [{ startLba: 0, sectorCount: withExtra ? 2 : 1 }],
     });
     const recordStructure = () => access.assessDvdStructure(archive.id, ownership, async () => ({
       outcome: "completed",
@@ -66,15 +79,19 @@ export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperat
         outcome: "valid", reason: null, evidenceReference: "synthetic-navigation-sector",
       })),
     }));
-    const recordDamage = (observed: DvdTitleIdentityObservation) => access.assessDvdTitleDamage(archive.id, ownership, async () => [{
-      titleIdentityObservationId: observed.id,
-      sourceReferences: [{ kind: "navigation", startLba: 0, sectorCount: 1 }],
-      mappingCoverage: { state: "complete", policyVersion: "synthetic-title-map-v1", unknownReasons: [] },
-      timingEvidence: { policyVersion: "dvd-title-damage-timing-v1", occurrences: [{
-        playbackOccurrence: 1, spans: [], unknownReasons: [{ code: "TIMING_UNAVAILABLE", message: "No synthetic playback timing." }],
-      }] },
-    }]);
-    return { access, archive, completed, manifest, movie, recordDamage, recordStructure, recordObservations, observation };
+    const recordDamage = (...observations: DvdTitleIdentityObservation[]) =>
+      access.assessDvdTitleDamage(archive.id, ownership, async () => observations.map((observed) => ({
+          titleIdentityObservationId: observed.id,
+          sourceReferences: [
+            { kind: "navigation", startLba: 0, sectorCount: 1 },
+            ...(withExtra ? [{ kind: "multiplexed_content" as const, startLba: 1, sectorCount: 1 }] : []),
+          ],
+          mappingCoverage: { state: "complete", policyVersion: "synthetic-title-map-v1", unknownReasons: [] },
+          timingEvidence: { policyVersion: "dvd-title-damage-timing-v1", occurrences: [{
+            playbackOccurrence: 1, spans: [], unknownReasons: [{ code: "TIMING_UNAVAILABLE", message: "No synthetic playback timing." }],
+          }] },
+      })));
+    return { access, archive, completed, manifest, movie, extra, recordDamage, recordStructure, recordObservations, observation };
   } catch (error) {
     access.close();
     throw error;

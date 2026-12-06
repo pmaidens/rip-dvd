@@ -1974,14 +1974,15 @@ async function runDiscCatalog(args: readonly string[], io: CommandIO) {
     if (action === "save-tv" || action === "reopen" || action === "preview") {
       const allowed = ["--json", "--stdin", "--file", ...(action === "preview" ? [] : ["--key"])];
       const options = parseNamedOptions(targetFlags, allowed, invalidOptions);
+      const mutationKey = action === "preview" ? undefined : mutationKeyFromOptions(options);
       const input = readStructuredObject(options, io);
       if (!input || typeof input !== "object" || "mutationKey" in input) {
-        throw new InvalidDiscCatalogInputError("Provide Disc Catalog input as JSON and supply the mutation key through --key.");
+        throw new InvalidDiscCatalogInputError(action === "preview" ? "Provide one Disc Catalog correction as structured input."
+          : "Provide Disc Catalog input as JSON and supply the mutation key through --key.");
       }
       return withAccess(io.openAccess, (access) => {
         const operations = createApplicationOperations(access);
         if (action === "preview") return operations.previewDiscCatalogCorrection(id, input);
-        const mutationKey = mutationKeyFromOptions(options);
         return action === "reopen" ? operations.reopenDiscCatalog(id, { ...input, mutationKey })
           : operations.saveTvCatalog(id, { ...input, mutationKey });
       });

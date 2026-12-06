@@ -272,19 +272,23 @@ it("flags duplicate future names for distinct chapter selections mapped to one e
 
 it("keeps a source decision current only for its exact binding set and preserves its earlier evidence", async () => {
   const cli = createOperatorWorkflowFixture();
-  const { access, archive, completed, movie, observation, recordObservations, recordStructure, recordDamage } = await seedCheckpointPlayback(cli);
+  const { access, archive, completed, movie, extra, observation, recordObservations, recordStructure, recordDamage } = await seedCheckpointPlayback(cli, true);
   try {
-    const { items: [observed] } = recordObservations([observation(1)]);
+    const { items } = recordObservations([observation(1), observation(2, 2)]);
+    const excludedTitle = items.find((item) => item.observation.displayTitleNumber === 2)!.observation;
     access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id,
       sourceIdentity: { kind: "dvd_title", titleNumber: 1 }, mediaItemId: movie.movie.id });
+    access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 2 }, mediaItemId: extra!.id });
     await recordStructure();
     withEvidenceGuardsDisabled(cli.databasePath, (db) => {
       db.prepare(`UPDATE archive_recoveries SET status = 'stopped', stop_operation_id = 'synthetic-stop',
         stop_requested_at = updated_at, stopped_at = updated_at WHERE original_disc_archive_id = ?`).run(archive.id);
     });
-    const assessment = await recordDamage(observed!.observation);
+    const assessment = await recordDamage(...items.map((item) => item.observation));
     expect(assessment).not.toBeNull();
-    const preview = await cli.run(["catalog-review", "preview-damage-acceptance", archive.id]);
+    const preview = await cli.run(["catalog-review", "preview-damage-acceptance", archive.id,
+      "--exclude-title-identity", excludedTitle.titleIdentityId]);
     expect(preview).toMatchObject({ exitCode: 0, result: { available: true, previewToken: expect.any(String) } });
     const plan = preview.result as {
       previewToken: string; assessmentIdentity: string; reviewSetIdentity: string; catalogMappingProjectionId: string;
@@ -295,14 +299,17 @@ it("keeps a source decision current only for its exact binding set and preserves
         operator: "Synthetic operator", previewToken: plan.previewToken, checkpointRevision: plan.current.checkpoint.revision,
         checkpointDigest: plan.current.checkpoint.manifestDigest, assessmentIdentity: plan.assessmentIdentity,
         reviewSetIdentity: plan.reviewSetIdentity, catalogMappingProjectionId: plan.catalogMappingProjectionId,
-        reviewedContentIdentity: plan.reviewedContentIdentity, excludedTitleIdentityIds: [], mainFeatureResolutions: [],
+        reviewedContentIdentity: plan.reviewedContentIdentity, excludedTitleIdentityIds: [excludedTitle.titleIdentityId], mainFeatureResolutions: [],
         damageAcknowledgement: true,
       })]);
     expect(result.exitCode).toBe(0);
     const show = () => cli.run(["archive-review", "show", archive.id]);
     const original = await show();
     expect(original).toMatchObject({ exitCode: 0, result: { binding: { reviewEvidence: { titleDamage: { state: "accepted",
-      currentDecisionId: expect.any(String) } } }, encodingReadiness: { sourceReady: true, admissionAvailable: false } } });
+      currentDecisionId: expect.any(String) } }, items: [
+        { playback: { titleNumber: 1 }, readinessReasons: [] },
+        { playback: { titleNumber: 2 }, readinessReasons: [{ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }] },
+      ] }, encodingReadiness: { sourceReady: true, admissionAvailable: false } } });
     const old = (original.result as ArchiveReview).binding.reviewEvidence.titleDamage!;
     const current = access.discCatalog.read(movie.id);
     const draft = access.discCatalog.reopen({
@@ -323,7 +330,10 @@ it("keeps a source decision current only for its exact binding set and preserves
       encodingReadiness: { sourceReady: false, admissionAvailable: false, reasons: [{ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }] },
     } });
     expect(await cli.run(["archive-review", "history", archive.id, "--collection", "bindings"])).toMatchObject({
-      exitCode: 0, result: { items: [{ current: false, reviewEvidence: { titleDamage: { currentDecisionId: old.currentDecisionId } } }] },
+      exitCode: 0, result: { count: 2, items: [
+        { current: false, reviewEvidence: { titleDamage: { currentDecisionId: old.currentDecisionId } } },
+        { current: false, reviewEvidence: { titleDamage: { currentDecisionId: old.currentDecisionId } } },
+      ] },
     });
   } finally {
     access.close();
