@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "31183330-2f3d-4750-a86f-6865ff144345",
+  "id": "9b418ae6-d262-4775-b66e-53b1d41bd558",
   "prevIds": [
-    "34dce6dc-cfcc-4a9d-8cd9-e13705bed888"
+    "64b7a7d9-523c-4dcd-aa65-d08224b3a744"
   ],
   "ddl": [
     {
@@ -68,6 +68,26 @@
     },
     {
       "name": "detected_discs",
+      "entityType": "tables"
+    },
+    {
+      "name": "disc_catalog_dispositions",
+      "entityType": "tables"
+    },
+    {
+      "name": "disc_catalog_identification_subjects",
+      "entityType": "tables"
+    },
+    {
+      "name": "disc_catalog_proposals",
+      "entityType": "tables"
+    },
+    {
+      "name": "disc_catalog_revisions",
+      "entityType": "tables"
+    },
+    {
+      "name": "disc_catalogs",
       "entityType": "tables"
     },
     {
@@ -191,11 +211,35 @@
       "entityType": "tables"
     },
     {
+      "name": "episode_roster_metadata",
+      "entityType": "tables"
+    },
+    {
       "name": "filesystem_verification_runs",
       "entityType": "tables"
     },
     {
       "name": "kept_failed_encode_outputs",
+      "entityType": "tables"
+    },
+    {
+      "name": "legacy_catalog_associations",
+      "entityType": "tables"
+    },
+    {
+      "name": "legacy_catalog_association_epoch",
+      "entityType": "tables"
+    },
+    {
+      "name": "legacy_catalog_layouts",
+      "entityType": "tables"
+    },
+    {
+      "name": "legacy_catalog_migration_receipts",
+      "entityType": "tables"
+    },
+    {
+      "name": "legacy_catalog_selection_links",
       "entityType": "tables"
     },
     {
@@ -260,6 +304,10 @@
     },
     {
       "name": "retained_encode_outputs",
+      "entityType": "tables"
+    },
+    {
+      "name": "tmdb_roster_snapshots",
       "entityType": "tables"
     },
     {
@@ -2079,6 +2127,266 @@
       "name": "updated_at",
       "entityType": "columns",
       "table": "detected_discs"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "ordinal",
+      "entityType": "columns",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "episode_id",
+      "entityType": "columns",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "season_id",
+      "entityType": "columns",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "value",
+      "entityType": "columns",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "disc_record_id",
+      "entityType": "columns",
+      "table": "disc_catalog_identification_subjects"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "subject_revision",
+      "entityType": "columns",
+      "table": "disc_catalog_identification_subjects"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "media_item_id",
+      "entityType": "columns",
+      "table": "disc_catalog_identification_subjects"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "disc_catalog_proposals"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "input",
+      "entityType": "columns",
+      "table": "disc_catalog_proposals"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "disc_record_id",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "previous_revision_id",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "kind",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "subject_id",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "identification_revision",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "identified_season_number",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "layout_revision",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "review_required_dispositions",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "completed",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "reason",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "disc_record_id",
+      "entityType": "columns",
+      "table": "disc_catalogs"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "draft_revision",
+      "entityType": "columns",
+      "table": "disc_catalogs"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "completed_revision_id",
+      "entityType": "columns",
+      "table": "disc_catalogs"
     },
     {
       "type": "integer",
@@ -5656,6 +5964,46 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
+      "name": "episode_id",
+      "entityType": "columns",
+      "table": "episode_roster_metadata"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "name": "missing_name",
+      "entityType": "columns",
+      "table": "episode_roster_metadata"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "tmdb_episode_id",
+      "entityType": "columns",
+      "table": "episode_roster_metadata"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "snapshot_ref",
+      "entityType": "columns",
+      "table": "episode_roster_metadata"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
       "name": "id",
       "entityType": "columns",
       "table": "filesystem_verification_runs"
@@ -5829,6 +6177,146 @@
       "name": "created_at",
       "entityType": "columns",
       "table": "kept_failed_encode_outputs"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "archive_id",
+      "entityType": "columns",
+      "table": "legacy_catalog_associations"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "disc_record_id",
+      "entityType": "columns",
+      "table": "legacy_catalog_associations"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "legacy_catalog_association_epoch"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "name": "revision",
+      "entityType": "columns",
+      "table": "legacy_catalog_association_epoch"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "disc_record_id",
+      "entityType": "columns",
+      "table": "legacy_catalog_layouts"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "value",
+      "entityType": "columns",
+      "table": "legacy_catalog_layouts"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "unit_key",
+      "entityType": "columns",
+      "table": "legacy_catalog_migration_receipts"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "revision",
+      "entityType": "columns",
+      "table": "legacy_catalog_migration_receipts"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "staged_draft_revision",
+      "entityType": "columns",
+      "table": "legacy_catalog_migration_receipts"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "outcome",
+      "entityType": "columns",
+      "table": "legacy_catalog_migration_receipts"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "selection_id",
+      "entityType": "columns",
+      "table": "legacy_catalog_selection_links"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "archive_id",
+      "entityType": "columns",
+      "table": "legacy_catalog_selection_links"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "catalog_revision_id",
+      "entityType": "columns",
+      "table": "legacy_catalog_selection_links"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "outcome",
+      "entityType": "columns",
+      "table": "legacy_catalog_selection_links"
     },
     {
       "type": "text",
@@ -7228,6 +7716,26 @@
       "generated": null,
       "name": "id",
       "entityType": "columns",
+      "table": "tmdb_roster_snapshots"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "value",
+      "entityType": "columns",
+      "table": "tmdb_roster_snapshots"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
       "table": "validation_failed_encode_outputs"
     },
     {
@@ -7710,6 +8218,126 @@
       "name": "fk_detected_discs_optical_drive_id_optical_drives_id_fk",
       "entityType": "fks",
       "table": "detected_discs"
+    },
+    {
+      "columns": [
+        "revision_id"
+      ],
+      "tableTo": "disc_catalog_revisions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalog_dispositions_revision_id_disc_catalog_revisions_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "tableTo": "disc_records",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalog_identification_subjects_disc_record_id_disc_records_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalog_identification_subjects"
+    },
+    {
+      "columns": [
+        "media_item_id"
+      ],
+      "tableTo": "media_items",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalog_identification_subjects_media_item_id_media_items_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalog_identification_subjects"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "tableTo": "disc_records",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalog_revisions_disc_record_id_disc_records_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "columns": [
+        "previous_revision_id"
+      ],
+      "tableTo": "disc_catalog_revisions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalog_revisions_previous_revision_id_disc_catalog_revisions_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "tableTo": "disc_records",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalogs_disc_record_id_disc_records_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalogs"
+    },
+    {
+      "columns": [
+        "draft_revision"
+      ],
+      "tableTo": "disc_catalog_revisions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalogs_draft_revision_disc_catalog_revisions_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalogs"
+    },
+    {
+      "columns": [
+        "completed_revision_id"
+      ],
+      "tableTo": "disc_catalog_revisions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_disc_catalogs_completed_revision_id_disc_catalog_revisions_id_fk",
+      "entityType": "fks",
+      "table": "disc_catalogs"
     },
     {
       "columns": [
@@ -8570,6 +9198,36 @@
     },
     {
       "columns": [
+        "episode_id"
+      ],
+      "tableTo": "media_items",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_episode_roster_metadata_episode_id_media_items_id_fk",
+      "entityType": "fks",
+      "table": "episode_roster_metadata"
+    },
+    {
+      "columns": [
+        "snapshot_ref"
+      ],
+      "tableTo": "tmdb_roster_snapshots",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_episode_roster_metadata_snapshot_ref_tmdb_roster_snapshots_id_fk",
+      "entityType": "fks",
+      "table": "episode_roster_metadata"
+    },
+    {
+      "columns": [
         "failed_output_id"
       ],
       "tableTo": "validation_failed_encode_outputs",
@@ -8582,6 +9240,96 @@
       "name": "fk_kept_failed_encode_outputs_failed_output_id_validation_failed_encode_outputs_id_fk",
       "entityType": "fks",
       "table": "kept_failed_encode_outputs"
+    },
+    {
+      "columns": [
+        "archive_id"
+      ],
+      "tableTo": "original_disc_archives",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_legacy_catalog_associations_archive_id_original_disc_archives_id_fk",
+      "entityType": "fks",
+      "table": "legacy_catalog_associations"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "tableTo": "disc_records",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_legacy_catalog_associations_disc_record_id_disc_records_id_fk",
+      "entityType": "fks",
+      "table": "legacy_catalog_associations"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "tableTo": "disc_records",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_legacy_catalog_layouts_disc_record_id_disc_records_id_fk",
+      "entityType": "fks",
+      "table": "legacy_catalog_layouts"
+    },
+    {
+      "columns": [
+        "staged_draft_revision"
+      ],
+      "tableTo": "disc_catalog_revisions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_legacy_catalog_migration_receipts_staged_draft_revision_disc_catalog_revisions_id_fk",
+      "entityType": "fks",
+      "table": "legacy_catalog_migration_receipts"
+    },
+    {
+      "columns": [
+        "archive_id"
+      ],
+      "tableTo": "legacy_catalog_associations",
+      "columnsTo": [
+        "archive_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_legacy_catalog_selection_links_archive_id_legacy_catalog_associations_archive_id_fk",
+      "entityType": "fks",
+      "table": "legacy_catalog_selection_links"
+    },
+    {
+      "columns": [
+        "catalog_revision_id"
+      ],
+      "tableTo": "disc_catalog_revisions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "nameExplicit": false,
+      "name": "fk_legacy_catalog_selection_links_catalog_revision_id_disc_catalog_revisions_id_fk",
+      "entityType": "fks",
+      "table": "legacy_catalog_selection_links"
     },
     {
       "columns": [
@@ -8829,6 +9577,16 @@
     },
     {
       "columns": [
+        "revision_id",
+        "ordinal"
+      ],
+      "nameExplicit": false,
+      "name": "disc_catalog_dispositions_pk",
+      "entityType": "pks",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "columns": [
         "title_identity_id",
         "disc_selection_id"
       ],
@@ -8836,6 +9594,16 @@
       "name": "dvd_title_identity_selection_bindings_pk",
       "entityType": "pks",
       "table": "dvd_title_identity_selection_bindings"
+    },
+    {
+      "columns": [
+        "unit_key",
+        "revision"
+      ],
+      "nameExplicit": false,
+      "name": "legacy_catalog_migration_receipts_pk",
+      "entityType": "pks",
+      "table": "legacy_catalog_migration_receipts"
     },
     {
       "columns": [
@@ -8972,6 +9740,42 @@
       "nameExplicit": false,
       "name": "detected_discs_pk",
       "table": "detected_discs",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "nameExplicit": false,
+      "name": "disc_catalog_identification_subjects_pk",
+      "table": "disc_catalog_identification_subjects",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "disc_catalog_proposals_pk",
+      "table": "disc_catalog_proposals",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "disc_catalog_revisions_pk",
+      "table": "disc_catalog_revisions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "nameExplicit": false,
+      "name": "disc_catalogs_pk",
+      "table": "disc_catalogs",
       "entityType": "pks"
     },
     {
@@ -9237,6 +10041,15 @@
     },
     {
       "columns": [
+        "episode_id"
+      ],
+      "nameExplicit": false,
+      "name": "episode_roster_metadata_pk",
+      "table": "episode_roster_metadata",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
         "id"
       ],
       "nameExplicit": false,
@@ -9251,6 +10064,42 @@
       "nameExplicit": false,
       "name": "kept_failed_encode_outputs_pk",
       "table": "kept_failed_encode_outputs",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "archive_id"
+      ],
+      "nameExplicit": false,
+      "name": "legacy_catalog_associations_pk",
+      "table": "legacy_catalog_associations",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "legacy_catalog_association_epoch_pk",
+      "table": "legacy_catalog_association_epoch",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "disc_record_id"
+      ],
+      "nameExplicit": false,
+      "name": "legacy_catalog_layouts_pk",
+      "table": "legacy_catalog_layouts",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "selection_id"
+      ],
+      "nameExplicit": false,
+      "name": "legacy_catalog_selection_links_pk",
+      "table": "legacy_catalog_selection_links",
       "entityType": "pks"
     },
     {
@@ -9377,6 +10226,15 @@
       "nameExplicit": false,
       "name": "retained_encode_outputs_pk",
       "table": "retained_encode_outputs",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "tmdb_roster_snapshots_pk",
+      "table": "tmdb_roster_snapshots",
       "entityType": "pks"
     },
     {
@@ -9838,6 +10696,70 @@
       "name": "detected_discs_status_idx",
       "entityType": "indexes",
       "table": "detected_discs"
+    },
+    {
+      "columns": [
+        {
+          "value": "episode_id",
+          "isExpression": false
+        },
+        {
+          "value": "revision_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "disc_catalog_dispositions_episode_idx",
+      "entityType": "indexes",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "columns": [
+        {
+          "value": "target_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "disc_catalog_dispositions_target_idx",
+      "entityType": "indexes",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "columns": [
+        {
+          "value": "season_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "disc_catalog_dispositions_season_idx",
+      "entityType": "indexes",
+      "table": "disc_catalog_dispositions"
+    },
+    {
+      "columns": [
+        {
+          "value": "disc_record_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "disc_catalog_revisions_disc_idx",
+      "entityType": "indexes",
+      "table": "disc_catalog_revisions"
     },
     {
       "columns": [
@@ -10754,6 +11676,48 @@
     {
       "columns": [
         {
+          "value": "disc_record_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "legacy_catalog_associations_disc_idx",
+      "entityType": "indexes",
+      "table": "legacy_catalog_associations"
+    },
+    {
+      "columns": [
+        {
+          "value": "archive_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "legacy_catalog_selection_links_archive_idx",
+      "entityType": "indexes",
+      "table": "legacy_catalog_selection_links"
+    },
+    {
+      "columns": [
+        {
+          "value": "catalog_revision_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "legacy_catalog_selection_links_revision_idx",
+      "entityType": "indexes",
+      "table": "legacy_catalog_selection_links"
+    },
+    {
+      "columns": [
+        {
           "value": "originals_library_path",
           "isExpression": false
         }
@@ -11197,6 +12161,15 @@
     },
     {
       "columns": [
+        "tmdb_episode_id"
+      ],
+      "nameExplicit": false,
+      "name": "episode_roster_metadata_tmdb_episode_id_unique",
+      "entityType": "uniques",
+      "table": "episode_roster_metadata"
+    },
+    {
+      "columns": [
         "source_event_id"
       ],
       "nameExplicit": false,
@@ -11578,6 +12551,30 @@
       "name": "detected_discs_status_check",
       "entityType": "checks",
       "table": "detected_discs"
+    },
+    {
+      "value": "\"disc_record_id\" is not null",
+      "name": "disc_catalog_identification_subjects_disc_record_id_not_null",
+      "entityType": "checks",
+      "table": "disc_catalog_identification_subjects"
+    },
+    {
+      "value": "\"id\" is not null",
+      "name": "disc_catalog_proposals_id_not_null",
+      "entityType": "checks",
+      "table": "disc_catalog_proposals"
+    },
+    {
+      "value": "\"id\" is not null",
+      "name": "disc_catalog_revisions_id_not_null",
+      "entityType": "checks",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "value": "\"disc_record_id\" is not null",
+      "name": "disc_catalogs_disc_record_id_not_null",
+      "entityType": "checks",
+      "table": "disc_catalogs"
     },
     {
       "value": "\"id\" = 1",
@@ -12378,6 +13375,12 @@
       "table": "encoding_profiles"
     },
     {
+      "value": "\"episode_id\" is not null",
+      "name": "episode_roster_metadata_episode_id_not_null",
+      "entityType": "checks",
+      "table": "episode_roster_metadata"
+    },
+    {
       "value": "\"id\" is not null",
       "name": "filesystem_verification_runs_id_not_null",
       "entityType": "checks",
@@ -12436,6 +13439,30 @@
       "name": "kept_failed_outputs_record_check",
       "entityType": "checks",
       "table": "kept_failed_encode_outputs"
+    },
+    {
+      "value": "\"archive_id\" is not null",
+      "name": "legacy_catalog_associations_archive_id_not_null",
+      "entityType": "checks",
+      "table": "legacy_catalog_associations"
+    },
+    {
+      "value": "\"id\" = 1",
+      "name": "legacy_catalog_association_epoch_singleton",
+      "entityType": "checks",
+      "table": "legacy_catalog_association_epoch"
+    },
+    {
+      "value": "\"disc_record_id\" is not null",
+      "name": "legacy_catalog_layouts_disc_record_id_not_null",
+      "entityType": "checks",
+      "table": "legacy_catalog_layouts"
+    },
+    {
+      "value": "\"selection_id\" is not null",
+      "name": "legacy_catalog_selection_links_selection_id_not_null",
+      "entityType": "checks",
+      "table": "legacy_catalog_selection_links"
     },
     {
       "value": "\"media_item_id\" is not null",
@@ -12700,6 +13727,12 @@
       "name": "retained_encode_outputs_validation_shape_check",
       "entityType": "checks",
       "table": "retained_encode_outputs"
+    },
+    {
+      "value": "\"id\" is not null",
+      "name": "tmdb_roster_snapshots_id_not_null",
+      "entityType": "checks",
+      "table": "tmdb_roster_snapshots"
     },
     {
       "value": "\"id\" is not null",
