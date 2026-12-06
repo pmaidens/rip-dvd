@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "c7ac0826-ee7a-4b84-9e50-c3cdcc840a18",
+  "id": "23c7d0a8-dd29-44b9-8d96-2676b2fc08e4",
   "prevIds": [
     "1e070de4-90db-4a94-8e9a-932c21566bd8"
   ],
@@ -13122,6 +13122,12 @@
       "name": "archive_requests_terminal_fields_check",
       "entityType": "checks",
       "table": "archive_requests"
+    },
+    {
+      "value": "\"fresh_archive_id\" is not null",
+      "name": "archive_review_rearchive_plans_fresh_archive_id_not_null",
+      "entityType": "checks",
+      "table": "archive_review_rearchive_plans"
     },
     {
       "value": "\"id\" is not null",

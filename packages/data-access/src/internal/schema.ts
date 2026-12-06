@@ -1182,6 +1182,7 @@ export const archiveReviewRearchivePlans = sqliteTable("archive_review_rearchive
   plan: text("plan", { mode: "json" }).$type<ArchiveReviewRearchivePlan>().notNull(),
   decision: text("decision", { mode: "json" }).$type<ArchiveReviewRearchiveDecision>(),
 }, (table) => [
+  check("archive_review_rearchive_plans_fresh_archive_id_not_null", sql`${table.freshArchiveId} is not null`),
   uniqueIndex("archive_review_rearchive_accepted_source_idx").on(table.sourceArchiveId)
     .where(sql`${table.decision} is not null`),
 ]);

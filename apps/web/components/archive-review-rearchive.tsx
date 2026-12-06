@@ -170,11 +170,12 @@ export function ArchiveReviewRearchive({ api, review, stale, refresh }: {
               const id = job.predecessorEncodeJobId;
               const replacement = selected.find((value) => value.predecessorEncodeJobId === id);
               return <div className={styles.attempt} key={id}>
-                <label><input type="checkbox" disabled={!job.ready} checked={replacement !== undefined}
+                <label><input type="checkbox" checked={replacement !== undefined}
                   onChange={(event) => updateReplacement(id, event.target.checked ? {
                     predecessorEncodeJobId: id, bindingId: job.bindingIds[0]!,
                     encodingProfileId: job.encodingProfileId, outputPath: job.outputPath,
                   } : null)} />{job.outputPath} · {job.status}</label>
+                {!job.ready && <p>The replacement will wait for the previous Encode Job to settle.</p>}
                 {replacement && <>
                   {job.bindingIds.length > 1 && <label>Fresh playback path
                     <select value={replacement.bindingId} onChange={(event) => updateReplacement(id,

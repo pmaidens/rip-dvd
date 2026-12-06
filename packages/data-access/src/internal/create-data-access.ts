@@ -12666,8 +12666,8 @@ export function createDataAccessInternal(
     const paths = new Set<string>();
     const replacementEncodes = replacements.map((replacement) => {
       const selected = byId.get(replacement.predecessorEncodeJobId);
-      if (!selected || !selected.bindingIds.includes(replacement.bindingId) || !isEncodeJobSafelyTerminal(selected.job)) {
-        throw new DomainInvariantError("A replacement must use an eligible predecessor and its proved fresh binding after the predecessor settles.");
+      if (!selected || !selected.bindingIds.includes(replacement.bindingId)) {
+        throw new DomainInvariantError("A replacement must use an eligible predecessor and its proved fresh binding.");
       }
       if (replacement.encodingProfileId !== selected.job.encodingProfileId &&
         !activeProfiles.has(replacement.encodingProfileId)) {

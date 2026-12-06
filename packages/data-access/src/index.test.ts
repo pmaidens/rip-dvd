@@ -1346,6 +1346,7 @@ describe("data-access facade", () => {
         "archive_audit_runs",
         "archive_playback_history",
         "archive_recoveries",
+        "archive_review_rearchive_plans",
         "archive_recovery_work",
         "archive_requests",
         "archiving_settings",
@@ -1408,10 +1409,11 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(82);
+    expect(identifierTables).toHaveLength(83);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
       ["archive_playback_history", "`id` text NOT NULL UNIQUE"],
+      ["archive_review_rearchive_plans", "archive_review_rearchive_plans_fresh_archive_id_not_null"],
       ["artwork_default_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`, `season_number`, `kind`, `preferred_language`, `minimum_width`, `maximum_width`)"],
       ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],
       ["artwork_versions", "`version_id` text PRIMARY KEY"],
@@ -1451,6 +1453,8 @@ describe("data-access facade", () => {
         expect(sql, name).toContain(identityClauses.get(name) ?? `${name}_id_not_null`);
       }
     }
+    expect(() => sqlite.exec("INSERT INTO archive_review_rearchive_plans (fresh_archive_id, source_archive_id, plan) VALUES (NULL, 'synthetic-source', '{}')"))
+      .toThrow(/archive_review_rearchive_plans_fresh_archive_id_not_null/);
     expect(() => sqlite.exec("INSERT INTO disc_catalog_proposals (id, input) VALUES (NULL, '{}')"))
       .toThrow(/disc_catalog_proposals_id_not_null/);
     const insertRendition = sqlite.prepare("INSERT INTO browser_renditions (id, source_identity, status, record, created_at) VALUES (?, ?, ?, ?, ?)");
