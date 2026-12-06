@@ -313,9 +313,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
           <div><dt>Playback binding</dt><dd>{review.binding.state}</dd></div>
         </dl>
         <Reasons reasons={[...review.association.reasons, ...review.cataloging.reasons, ...review.binding.reasons]} />
-        {review.association.discRecordId && <Link href={`/api/disc-catalogs/${encodeURIComponent(review.association.discRecordId)}?collection=titles`}>
-          View Disc Catalog data
-        </Link>}
+        {review.association.catalogHref && <Link href={review.association.catalogHref}>Open Disc Catalog</Link>}
       </section>
       <ReviewHistory api={api} href={href} hasRecovery={review.recovery !== null}
         reviewRevision={review.expected.archiveReviewRevision} />

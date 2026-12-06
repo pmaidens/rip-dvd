@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 
+import { inspectDvd } from "./disc-inspection-fixture";
+
 test("opens standalone Archive Review and follows saved evidence before Cataloging", async ({ page, request }, info) => {
   const variant = info.project.name === "desktop" ? "desktop" : "mobile";
   const recoveryResponse = await request.get(
@@ -100,5 +102,37 @@ test("confirms archive-only and reopens after recovering a lost response", async
     database.prepare(`UPDATE archive_recoveries SET status = 'running', stop_operation_id = NULL,
       stop_requested_at = NULL, stopped_at = NULL WHERE id = ?`).run(recoveryId);
     database.close();
+  }
+});
+
+test("opens the linked Disc Catalog from a saved archive", async ({ page }, info) => {
+  const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  try {
+    const label = `Synthetic Catalog link ${info.project.name}`;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-archive-review-link-${info.project.name}`, isEnabled: true, isPresent: true,
+    });
+    const { disc, inspection } = await inspectDvd(access, drive.id, label, 2300);
+    if (!inspection.discRecordId) throw new Error("Expected a synthetic Disc Record");
+    access.catalog.updateDetectedDiscStatus(disc.id, "approved");
+    const archive = access.catalog.createOriginalDiscArchive({
+      detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
+      archivePath: resolve(root, "originals", `synthetic-review-${info.project.name}.iso`),
+      fingerprint: disc.fingerprint,
+    });
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+
+    await page.goto(`/discs/archives/${archive.id}/review`);
+    const link = page.getByRole("link", { name: "Open Disc Catalog", exact: true });
+    await expect(link).toHaveAttribute("href", `/catalog/discs/${inspection.discRecordId}`);
+    await link.click();
+    await expect(page).toHaveURL(`/catalog/discs/${inspection.discRecordId}`);
+    await page.getByRole("link", { name: "View saved archive" }).click();
+    await expect(page).toHaveURL(`/discs/archives/${archive.id}`);
+    await expect(page.getByRole("link", { name: "Open Archive Review" })).toBeVisible();
+  } finally {
+    access.close();
   }
 });
