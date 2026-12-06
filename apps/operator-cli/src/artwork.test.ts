@@ -157,11 +157,14 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     vi.useFakeTimers({ toFake: ["Date"] });
     const month = 31 * 24 * 60 * 60 * 1000;
     vi.setSystemTime(Date.now() + month);
-    posters = [image("/synthetic-portuguese.png", "pt")];
+    posters = [image("/english.png", "es"), image("/synthetic-portuguese.png", "pt")];
     const portuguese = await show();
     expect(portuguese).toMatchObject({ exitCode: 0, result: { poster: { provenance: { language: "pt" } } } });
     const missing = (portuguese.result as { rendered: { posterVersionId: string } }).rendered.posterVersionId;
     rmSync(join(dirname(fixture.databasePath), "artwork", "v1", missing.slice(0, 2), missing));
+    expect(await show()).toMatchObject({ result: {
+      poster: { state: "missing_file" }, rendered: { posterVersionId: null },
+    } });
     vi.setSystemTime(Date.now() + month);
     posters = [image("/english.png", "es"), ...onlyFrench, image(withdrawnAsset, "pt")];
     for (let read = 0; read < 2; read += 1) {

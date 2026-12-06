@@ -39,7 +39,7 @@ Promise<ArtworkAvailability | null> {
 function cachedWidthAvailability(
   discovery: ReturnType<ArtworkCacheAccess["findDefault"]>, artwork: ArtworkAvailability | null,
 ): ArtworkWidthAvailability | null {
-  if (!discovery || !artwork || discovery.result === "available" || artwork.state === "available") return artwork;
+  if (!discovery || !artwork || artwork.state === "available") return artwork;
   return { checked: artwork, approvedAsset: discovery.version?.providerAssetId };
 }
 
