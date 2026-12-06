@@ -49,6 +49,7 @@ async function inspectDisc(name) {
 
 try {
   const { drive, disc, inspection } = await inspectDisc("legacy-feature");
+  const [featureTitle] = access.discCatalog.read(inspection.discRecordId).layout.titles;
   access.archiveRequests.submit({ detectedDiscId: disc.id, mutationKey: "synthetic-archive-feature" });
   const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-archive-worker");
   const boundaryEvidence = createNormalDvdArchiveBoundaryEvidence({
@@ -114,7 +115,8 @@ try {
   }
 
   console.log(JSON.stringify({
-    archiveId, selectionId: selection.id, unprovedId: unproved.id, publishedJobId: published.id,
+    archiveId, featureLayoutTitleId: featureTitle.layoutTitleId,
+    selectionId: selection.id, unprovedId: unproved.id, publishedJobId: published.id,
     queuedJobId: queued.id, catalogIds,
   }));
 } finally {

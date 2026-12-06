@@ -153,32 +153,36 @@ function assertSettled(stack) {
   assert.deepEqual(readActiveWork(stack), [], "Deployment Readiness still reports unsettled work.");
 }
 
+function inspectOwnership(stack, archiveId) {
+  return JSON.parse(docker(["exec", stack.running["archive-worker"], "node", "--input-type=module", "-e",
+    ownershipProbe, "inspect", archiveId]).stdout);
+}
+
+function assertInactiveOwnership(stack, archiveId) {
+  const { writer, workerClaim, stableRead } = inspectOwnership(stack, archiveId);
+  assert.equal(writer.state, "inactive", "Archive Image Ownership writer has not settled.");
+  assert.equal(workerClaim.state, "none");
+  assert.equal(stableRead.available, true);
+}
+
 async function settleImageWriter(images, stack, libraries, archiveId) {
-  const image = images["archive-worker"];
-  const run = (mode) => ["node", "--input-type=module", "-e", ownershipProbe, mode, archiveId];
   const { stdout } = docker(["run", "--detach",
     ...containerArgs("archive-worker", stack.data, libraries, { writeLibraries: true }),
-    "--entrypoint", "node", image, ...run("hold").slice(1)]);
+    "--entrypoint", "node", images["archive-worker"], "--input-type=module", "-e", ownershipProbe, "hold", archiveId]);
   const holder = stdout.trim();
   await waitForReady(holder, () => docker(["logs", holder]).stdout.includes("Synthetic source and file helper ready"));
-  const inspectOwnership = () => JSON.parse(docker(["exec", stack.running["archive-worker"], ...run("inspect")]).stdout);
-  const assertInactive = () => {
-    const { writer, workerClaim, stableRead } = inspectOwnership();
-    assert.equal(writer.state, "inactive", "Archive Image Ownership writer has not settled.");
-    assert.equal(workerClaim.state, "none");
-    assert.equal(stableRead.available, true);
-  };
-  assert.equal(inspectOwnership().workerClaim.state, "active");
-  assert.throws(assertInactive, /Archive Image Ownership writer has not settled/u);
+  assert.equal(inspectOwnership(stack, archiveId).workerClaim.state, "active");
+  assert.throws(() => assertInactiveOwnership(stack, archiveId), /Archive Image Ownership writer has not settled/u);
   docker(["stop", "--timeout", "10", holder]);
   assert.equal(inspect(holder).State.ExitCode, 0);
-  assertInactive();
+  docker(["container", "rm", holder]);
+  assertInactiveOwnership(stack, archiveId);
 }
 
 function assertOffline(...volumeNames) {
   for (const name of volumeNames) {
-    assert.equal(docker(["ps", "-q", "--filter", `volume=${name}`]).stdout.trim(), "",
-      `A running container still has access to ${name}.`);
+    assert.equal(docker(["ps", "-aq", "--filter", `volume=${name}`]).stdout.trim(), "",
+      `A container still has access to ${name}.`);
   }
 }
 
@@ -201,11 +205,11 @@ function stop(images, stack, libraries) {
     assert.ok(state.ExitCode === 0 || (role === "web" && state.ExitCode === 143),
       `${role} did not stop cleanly (exit ${state.ExitCode}).`);
   }
-  // These private volumes are the only access to the file set. The stopped
-  // container PID namespaces also ended any inherited helpers and open handles.
+  // Stopping the namespaces closes inherited helper handles. Removing the
+  // containers revokes their attachments before the next release uses the data.
+  docker(["container", "rm", ...ids]);
   assertOffline(stack.data, libraries.originals, libraries.movies);
   stack.running = {};
-  return ids;
 }
 
 function readSql(images, data, libraries, file, statement, options) {
@@ -243,8 +247,21 @@ function restore(images, data, libraries, snapshot) {
   const options = { backupMount: mount(snapshot.store, "/backups", true) };
   const source = immutableBackup(snapshot.file);
   verifyDatabase(images, data, libraries, source, options);
-  tools(images, data, libraries, "sh", ["-ec", 'test ! -e "$1"; sqlite3 -batch -bail "$1" ".restore $2"',
-    "restore", database, source], options);
+  const staged = "/data/restored.sqlite";
+  tools(images, data, libraries, "sqlite3", ["-batch", "-bail", staged, `.restore ${source}`,
+    "PRAGMA journal_mode=DELETE"], options);
+  verifyDatabase(images, data, libraries, staged);
+  // Replace only the SQLite file set. Original Disc Archives and the
+  // inode-bound ownership namespace beside the database stay in place.
+  tools(images, data, libraries, "sh", ["-ec", `
+    if [ -e "$1" ]; then
+      mkdir /data/rejected-database
+      for suffix in '' -wal -shm -journal; do
+        if [ -e "$1$suffix" ]; then mv "$1$suffix" /data/rejected-database/; fi
+      done
+    fi
+    mv "$2" "$1"
+  `, "restore", database, staged]);
   verifyDatabase(images, data, libraries);
 }
 
@@ -258,8 +275,7 @@ function legacyRows(images, data, libraries) {
     readSql(images, data, libraries, database, `SELECT * FROM ${table} ORDER BY id`));
 }
 
-function stage(candidate, stack, libraries, snapshot, { interrupt = false } = {}) {
-  restore(candidate, stack.data, libraries, snapshot);
+function stage(candidate, stack, libraries, { interrupt = false } = {}) {
   assertOffline(stack.data, libraries.originals, libraries.movies);
   tools(candidate, stack.data, libraries, "node", ["scripts/migrate-database.mjs"]);
   const plan = cli(candidate, stack.data, libraries, ["legacy-catalog-migration", "plan"]);
@@ -274,7 +290,7 @@ function stage(candidate, stack, libraries, snapshot, { interrupt = false } = {}
   return plan;
 }
 
-function verifyCandidate(candidate, stack, libraries, plan, baseline, selectionId, unprovedId) {
+function verifyCandidate(candidate, stack, libraries, plan, baseline, { selectionId, unprovedId, featureLayoutTitleId }) {
   assertOffline(stack.data, libraries.originals, libraries.movies);
   verifyDatabase(candidate, stack.data, libraries);
   assert.deepEqual(legacyRows(candidate, stack.data, libraries), baseline.rows);
@@ -288,7 +304,7 @@ function verifyCandidate(candidate, stack, libraries, plan, baseline, selectionI
   assert.equal(selections.find((selection) => selection.selectionId === unprovedId)?.reason, "unproved_main_feature");
   const links = readSql(candidate, stack.data, libraries, database, `
     SELECT selection_id, catalog_revision_id, outcome, catalogs.draft_revision,
-           catalogs.completed_revision_id, dispositions.target_id
+           catalogs.completed_revision_id, dispositions.value AS disposition
     FROM legacy_catalog_selection_links AS links
     LEFT JOIN disc_catalog_revisions AS revisions ON revisions.id = links.catalog_revision_id
     LEFT JOIN disc_catalogs AS catalogs ON catalogs.disc_record_id = revisions.disc_record_id
@@ -303,7 +319,14 @@ function verifyCandidate(candidate, stack, libraries, plan, baseline, selectionI
       assert.ok(link.catalog_revision_id);
       assert.equal(link.catalog_revision_id, link.draft_revision);
       assert.equal(link.completed_revision_id, null);
-      assert.equal(link.target_id, selection.mediaItemId);
+      const disposition = JSON.parse(link.disposition);
+      assert.equal(disposition.action, "map");
+      assert.equal(disposition.mediaItemId, selection.mediaItemId);
+      assert.equal(disposition.mappingId, selection.mappingId);
+      assert.equal(disposition.source.kind, "chapter_range");
+      assert.equal(disposition.source.layoutTitleId, featureLayoutTitleId);
+      assert.equal(disposition.source.chapterStart, chapterStart);
+      assert.equal(disposition.source.chapterEnd, chapterEnd);
     } else {
       assert.equal(link.catalog_revision_id, null);
     }
@@ -346,6 +369,7 @@ async function repairForward(candidate, stack, libraries, fixtureIds, index, bas
   assert.ok(outcome.completed?.id);
 
   await start(candidate, stack, libraries);
+  assertInactiveOwnership(stack, fixtureIds.archiveId);
   const afterRestart = cli(candidate, stack.data, libraries, show);
   assert.equal(afterRestart.completed?.id, outcome.completed.id);
   assert.deepEqual(webJson(stack.running.web, `/api/disc-catalogs/${discId}`), afterRestart);
@@ -367,7 +391,7 @@ async function rehearse(prior, candidate) {
   const legacy = { data: volume("legacy"), running: {} };
   // Fresh named volumes are initialized as root, then all operations run as the image user.
   docker(["run", "--rm", ...containerArgs("deployment-tools", legacy.data, libraries, { writeLibraries: true }),
-    "--user", "0:0", "--entrypoint", "chown", prior["deployment-tools"], "1000:1000", "/media/originals", "/media/movies"]);
+    "--user", "0:0", "--entrypoint", "chown", prior["deployment-tools"], "1000:1000", "/data", "/media/originals", "/media/movies"]);
   const ids = JSON.parse(tools(prior, legacy.data, libraries, "node", ["--input-type=module"],
     { input: fixture, writeLibraries: true }));
   await start(prior, legacy, libraries, ["web"]);
@@ -384,40 +408,40 @@ async function rehearse(prior, candidate) {
   assert.equal(settings.automaticallyArchiveInsertedDvds, true);
   const legacyJob = ["inspect", "encode-jobs", ids.publishedJobId];
   const job = cli(prior, legacy.data, libraries, legacyJob).item;
-  const priorContainers = stop(prior, legacy, libraries);
+  stop(prior, legacy, libraries);
   const snapshot = backup(prior, legacy.data, libraries, "legacy-backup");
   const baseline = { rows: legacyRows(prior, legacy.data, libraries), digests: libraryDigests(prior, legacy.data, libraries) };
   console.log("Settled legacy work, stopped every runtime and verified the mode-0600 backup.");
 
-  const rejected = { data: volume("rejected"), running: {} };
-  const failedPlan = stage(candidate, rejected, libraries, snapshot);
-  assert.throws(() => verifyCandidate(candidate, rejected, libraries, failedPlan, baseline, "synthetic-missing-selection", ids.unprovedId),
+  const failedPlan = stage(candidate, legacy, libraries);
+  assert.throws(() => verifyCandidate(candidate, legacy, libraries, failedPlan, baseline,
+    { ...ids, selectionId: "synthetic-missing-selection" }),
     /Expected the proved legacy selection to be linked/u);
-  assertOffline(rejected.data);
-  const restored = { data: volume("restored"), running: {} };
-  restore(prior, restored.data, libraries, snapshot);
-  assert.deepEqual(legacyRows(prior, restored.data, libraries), baseline.rows);
-  await start(prior, restored, libraries);
-  assert.deepEqual(cli(prior, restored.data, libraries, legacyReview), review);
-  assert.deepEqual(cli(prior, restored.data, libraries, ["archiving-settings", "get"]), settings);
-  assert.deepEqual(cli(prior, restored.data, libraries, legacyJob).item, job);
-  assert.equal(libraryDigests(prior, restored.data, libraries), baseline.digests);
-  priorContainers.push(...stop(prior, restored, libraries));
+  restore(prior, legacy.data, libraries, snapshot);
+  assert.deepEqual(legacyRows(prior, legacy.data, libraries), baseline.rows);
+  await start(prior, legacy, libraries);
+  assertInactiveOwnership(legacy, ids.archiveId);
+  assert.deepEqual(cli(prior, legacy.data, libraries, legacyReview), review);
+  assert.deepEqual(cli(prior, legacy.data, libraries, ["archiving-settings", "get"]), settings);
+  assert.deepEqual(cli(prior, legacy.data, libraries, legacyJob).item, job);
+  assert.equal(libraryDigests(prior, legacy.data, libraries), baseline.digests);
+  stop(prior, legacy, libraries);
   console.log("Candidate migration passed. Injected offline verification failed. No-go restored the matched prior release.");
 
-  const live = { data: volume("candidate"), running: {} };
-  const plan = stage(candidate, live, libraries, snapshot, { interrupt: true });
+  const priorCopy = volume("prior-copy");
+  restore(prior, priorCopy, libraries, snapshot);
+  const live = { data: legacy.data, running: {} };
+  const plan = stage(candidate, live, libraries, { interrupt: true });
   assert.deepEqual(plan, failedPlan, "The dry run changed on a fresh copy of the same backup.");
-  verifyCandidate(candidate, live, libraries, plan, baseline, ids.selectionId, ids.unprovedId);
+  verifyCandidate(candidate, live, libraries, plan, baseline, ids);
   console.log("Candidate migration and offline verification passed. Go starts the matched replacement release.");
   await start(candidate, live, libraries);
+  assertInactiveOwnership(live, ids.archiveId);
   assertSettled(live);
-  const liveHolders = docker(["ps", "-q", "--no-trunc", "--filter", `volume=${live.data}`]).stdout.trim().split("\n");
+  const liveHolders = docker(["ps", "-aq", "--no-trunc", "--filter", `volume=${live.data}`]).stdout.trim().split("\n");
   assert.deepEqual(liveHolders.sort(), Object.values(live.running).sort());
-  for (const id of priorContainers) {
-    assert.ok(inspect(id).Mounts.every(({ Name }) => Name !== live.data), "A prior runtime can mount the live database.");
-  }
-  docker(["run", "--rm", ...containerArgs("operator-cli", restored.data, libraries),
+  assert.deepEqual(cli(prior, priorCopy, libraries, legacyReview), review);
+  docker(["run", "--rm", ...containerArgs("operator-cli", priorCopy, libraries),
     "--entrypoint", "sh", prior["operator-cli"], "-ec", "test -f /data/rip-dvd.sqlite; test ! -e /data/.synthetic-cutover-candidate"]);
   docker(["exec", live.running.web, "test", "-f", "/data/.synthetic-cutover-candidate"]);
   const history = cli(candidate, live.data, libraries, ["archive-review", "history", ids.archiveId,
@@ -444,6 +468,7 @@ assert.notEqual(revisions[0], revisions[1], "Use distinct prior and replacement 
 try {
   const [prior, candidate] = revisions.map(loadRelease);
   console.log(`Prior release ${revisions[0]}. Candidate release ${revisions[1]}.`);
+  console.log(`Disposable Docker resource label rip-dvd.cutover=${prefix}`);
   await rehearse(prior, candidate);
 } finally {
   if (volumes.length > 0) {
