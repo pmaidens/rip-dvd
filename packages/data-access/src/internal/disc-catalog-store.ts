@@ -11,13 +11,14 @@ import type {
 import { decodeDvdTitleMap, type DvdTitle } from "../dvd-scan.js";
 import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError } from "../errors.js";
 import type { DiscIdentificationDecision, DiscRecordId, MediaItem, MediaItemId, TmdbIdentity } from "../types.js";
+import { carryArtworkPreference } from "./artwork-preferences.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { applyDispositions, dispositionTitleId, reviewAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { adoptSeasonRoster, catalogDigest, readSeasonRoster, saveRosterSnapshot, type InsertCatalogItem } from "./disc-catalog-roster.js";
 import { readRetainedMediaHierarchy, validateTvMediaItem } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {
-  detectedDiscs, discArtworkPreferences, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
+  detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
   discCatalogRevisions, discCatalogs, discInspections, discInspectionScans, discRecords, discSelections, encodeJobs, mediaItems,
   dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
   legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
@@ -368,10 +369,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         identificationDecisionRevision: state.identification.decisionRevision + 1,
       }).where(eq(discRecords.id, state.discRecordId)).run();
       // Binding a local Catalog item leaves the identified work and Season unchanged.
-      transaction.update(discArtworkPreferences).set({ subjectRevision: revision }).where(and(
-        eq(discArtworkPreferences.discRecordId, state.discRecordId),
-        eq(discArtworkPreferences.subjectRevision, state.identification.subjectRevision),
-      )).run();
+      carryArtworkPreference(transaction, state.discRecordId, state.identification.subjectRevision, revision);
     }
     return item;
   }

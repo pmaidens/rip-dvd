@@ -261,12 +261,13 @@ it("saves an exact poster choice per Disc Record and replays the original receip
   let currentBytes = poster;
   let providerStatus = 200;
   let imageStatus = 200;
+  let automaticDownloadsRemaining: number | undefined;
   const newer = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADklEQVR42mO4MzODAYgBD9gDu/N6RXEAAAAASUVORK5CYII=", "base64",
   );
   const fetcher = vi.fn(async (input: URL | string) => {
     const url = new URL(input);
-    if (providerStatus !== 200) return new Response(null, { status: providerStatus });
+    if (providerStatus !== 200 && url.pathname.startsWith("/3/")) return new Response(null, { status: providerStatus });
     if (url.pathname.startsWith("/3/movie/")) return Response.json({ original_language: "en", images: {
       posters: [image("/automatic.png", "en"), image("/alternate.png", "es")], logos: [],
     } });
@@ -275,6 +276,8 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     } });
     if (url.pathname.startsWith("/t/p/w780/")) {
       if (imageStatus !== 200) return new Response(null, { status: imageStatus });
+      if (url.pathname.endsWith("/automatic.png") && automaticDownloadsRemaining !== undefined &&
+          automaticDownloadsRemaining-- === 0) return new Response(null, { status: 503 });
       return new Response(new Uint8Array(url.pathname.endsWith("/alternate.png") ? currentBytes : poster),
         { headers: { "Content-Type": "image/png" } });
     }
@@ -313,6 +316,12 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     } });
     expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname.startsWith("/t/p/"))).toHaveLength(2);
     imageStatus = 200;
+    automaticDownloadsRemaining = 1;
+    expect(await options(other)).toMatchObject({ exitCode: 0, result: {
+      fallbackReason: null, poster: { state: "available", provenance: { language: "en" } },
+    } });
+    expect(automaticDownloadsRemaining).toBe(0);
+    automaticDownloadsRemaining = undefined;
     const reviewed = await options(first);
     expect(reviewed).toMatchObject({ exitCode: 0, result: {
       artworkRevision: 0, choice: { kind: "default" }, discovery: { state: "checked" },
@@ -363,7 +372,11 @@ it("saves an exact poster choice per Disc Record and replays the original receip
       restoration: { state: "different_bytes" },
       rendered: { posterVersionId: null, logoVersionId: null } } });
     currentBytes = poster;
-    expect(await show()).toMatchObject({ result: { restoration: { state: "restored" }, rendered: { posterVersionId: versionId } } });
+    providerStatus = 503;
+    expect(await options(first)).toMatchObject({ result: {
+      discovery: { state: "provider_unavailable" }, restoration: { state: "restored" }, rendered: { posterVersionId: versionId },
+    } });
+    providerStatus = 200;
     const db = new DatabaseSync(fixture.databasePath);
     try {
       db.prepare(`INSERT INTO artwork_withdrawals (provider_asset_id)
@@ -397,6 +410,18 @@ it("saves an exact poster choice per Disc Record and replays the original receip
       choice: { kind: "poster", versionId: otherVersion }, rendered: { posterVersionId: otherVersion } } });
     expect(await write("reset", other, "synthetic-stale-after-catalog", { ...guards, expectedArtworkRevision: 1 }))
       .toMatchObject({ exitCode: 2, result: { error: { code: "ARTWORK_SUBJECT_CHANGED" } } });
+    const local = await fixture.run(["disc-identification", "search", other, "--query", "The Tern Signal", "--source", "local"]);
+    const { local: { candidates: [linked] } } = local.result as { local: { candidates: { selection: unknown }[] } };
+    expect(await fixture.run(["disc-identification", "save", other, "--key", "synthetic-reselect-linked-subject", "--json",
+      JSON.stringify({ expectedDecisionRevision: 2, candidate: linked!.selection })])).toMatchObject({
+      exitCode: 0, result: { subjectRevision: 3, identity: { subject: { source: "catalog" } } },
+    });
+    expect(await show(other)).toMatchObject({ result: { subjectRevision: 3, artworkRevision: 1,
+      choice: { kind: "poster", versionId: otherVersion }, rendered: { posterVersionId: otherVersion } } });
+    expect(await fixture.run(["disc-identification", "mark-unidentified", other, "--key", "synthetic-clear-pinned-subject",
+      "--json", '{"expectedDecisionRevision":3}'])).toMatchObject({ exitCode: 0 });
+    expect(await show(other)).toMatchObject({ result: { subjectRevision: 4, artworkRevision: 1,
+      choice: { kind: "default" }, rendered: { posterVersionId: null } } });
   } finally {
     access.close();
     fixture.dispose();

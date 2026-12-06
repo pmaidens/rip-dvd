@@ -7,6 +7,7 @@ import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
 import { matchesArtworkPoster } from "../artwork-identity.js";
 import { createArtworkCache } from "./artwork-cache.js";
+import { carryArtworkPreference } from "./artwork-preferences.js";
 import { matchesEncodeOutputFilesystemIdentity } from "../encode-output-filesystem-identity.js";
 import type { EncodeJobClaimOptions } from "../encode-claim-snapshot.js";
 import { ArchiveRecoveryPreviewPauseError } from "../archive-recovery-work.js";
@@ -6394,18 +6395,23 @@ export function createDataAccessInternal(
       .from(mediaItemTmdbIdentities).where(eq(mediaItemTmdbIdentities.mediaItemId, id)).get() ?? null;
   }
 
+  function resolveArtworkSubject(identity: DiscIdentificationDecision["identity"], reader: MutationTransaction) {
+    const subject = identity?.subject;
+    if (!subject) return null;
+    if (subject.source === "tmdb") return { mediaType: subject.kind, tmdbId: subject.id };
+    const linked = findTmdbIdentityByMediaItemId(subject.id, reader);
+    return linked?.mediaType === subject.kind ? linked : null;
+  }
+
   function readDiscArtwork(id: DiscRecordId, reader: MutationTransaction): DiscArtworkReview {
     const decision = findDiscIdentification(id, reader);
     if (!decision) throw new RecordNotFoundError("Disc Record", id);
     const { identity, subjectRevision } = decision;
     const saved = reader.select().from(discArtworkPreferences).where(eq(discArtworkPreferences.discRecordId, id)).get();
     const current = saved?.subjectRevision === subjectRevision ? saved : undefined;
-    const identifiedSubject = identity?.subject;
-    const subject = identifiedSubject?.source === "tmdb" ? { mediaType: identifiedSubject.kind, tmdbId: identifiedSubject.id }
-      : identifiedSubject ? findTmdbIdentityByMediaItemId(identifiedSubject.id, reader) : null;
     return {
       identified: identity !== null,
-      subject: subject?.mediaType === identity?.kind ? subject : null,
+      subject: resolveArtworkSubject(identity, reader),
       seasonNumber: identity?.seasonNumber ?? null,
       preference: {
         schemaVersion: 1, discRecordId: id, subjectRevision, artworkRevision: saved?.artworkRevision ?? 0,
@@ -12509,6 +12515,14 @@ export function createDataAccessInternal(
             identificationDecidedAt: decidedAt,
           }).where(eq(discRecords.id, discRecordId)).run();
 
+          if (subjectChanged && current.identity?.seasonNumber === identity?.seasonNumber) {
+            const formerArtworkSubject = resolveArtworkSubject(current.identity, transaction);
+            const artworkSubject = resolveArtworkSubject(identity, transaction);
+            if (artworkSubject && formerArtworkSubject?.mediaType === artworkSubject.mediaType &&
+                formerArtworkSubject.tmdbId === artworkSubject.tmdbId) {
+              carryArtworkPreference(transaction, discRecordId, current.subjectRevision, subjectRevision);
+            }
+          }
           settleLookupForOperator(transaction, discRecordId);
           return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, {
             discRecordId, identity, subjectRevision, decisionRevision,

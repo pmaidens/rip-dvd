@@ -49,6 +49,7 @@ function posterLanguage(details: Record<string, unknown>, asset: string) {
 export type ArtworkRefreshFailure = "provider_unavailable" | "rate_limited" | "fetch_failed";
 
 type DownloadedArtwork = { state: "downloaded"; input: ArtworkVersionInput; bytes: Uint8Array };
+type PublishedArtwork = { state: "published"; version: ArtworkVersion };
 type ArtworkDownloadFailure = { state: "no_asset" | "unsuitable" | "withdrawn" | ArtworkRefreshFailure };
 type ArtworkDownload = DownloadedArtwork | ArtworkDownloadFailure;
 
@@ -192,6 +193,9 @@ export function createTmdbDefaultArtworkLookup(
 
   let workDetails: ReturnType<typeof details> | undefined;
   let configuration: Promise<unknown> | undefined;
+  const publishedPosters = new Map<string, ArtworkVersion>();
+  const posterKey = (seasonNumber: number | null | undefined, rendition: string, asset: string) =>
+    JSON.stringify([seasonNumber ?? null, rendition, asset]);
   const work = () => workDetails ??= details(resource);
   const sizing = async (kind: ArtworkVersionInput["kind"], width: number) =>
     configuredRendition(await (configuration ??= request("configuration")), kind, width);
@@ -213,7 +217,8 @@ export function createTmdbDefaultArtworkLookup(
     requiredWidth: number,
     isWithdrawn: (asset: string) => boolean,
     cachedAsset: string | undefined,
-  ): Promise<(DownloadedArtwork & { range: ArtworkWidthRange }) | (ArtworkDownloadFailure & { range?: ArtworkWidthRange })> {
+  ): Promise<((DownloadedArtwork | PublishedArtwork) & { range: ArtworkWidthRange }) |
+    (ArtworkDownloadFailure & { range?: ArtworkWidthRange })> {
     const { kind, seasonNumber } = slot;
     let candidates: RankedImage[];
     let sized: ReturnType<typeof configuredRendition>;
@@ -238,6 +243,8 @@ export function createTmdbDefaultArtworkLookup(
     for (const { asset, language } of candidates) {
       if (deadline.aborted || fetchFailures === 3) return { state: "fetch_failed" };
       if (isWithdrawn(asset)) continue;
+      const published = kind === "poster" ? publishedPosters.get(posterKey(seasonNumber, rendition, asset)) : undefined;
+      if (published) return { state: "published", version: published, range };
       const candidate = await downloadTmdbImage({ ...subject, ...slot }, asset, language, rendition, deadline);
       if (candidate.state === "downloaded") return { ...candidate, range };
       if (candidate.state === "rate_limited") return candidate;
@@ -278,7 +285,11 @@ export function createTmdbDefaultArtworkLookup(
         if (next.done) return;
         const [index, { asset, language }] = next.value;
         const result = await downloadTmdbImage(slot, asset, language, rendition, deadline);
-        if (result.state === "downloaded") versions[index] = await accept(result);
+        if (result.state === "downloaded") {
+          const version = await accept(result);
+          versions[index] = version;
+          if (version) publishedPosters.set(posterKey(seasonNumber, rendition, asset), version);
+        }
         if (result.state === "rate_limited") rateLimited = true;
         if (result.state === "fetch_failed") failed = true;
       }

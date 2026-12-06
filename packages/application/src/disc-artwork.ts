@@ -51,9 +51,10 @@ async function resolveAtWidth(
 
     const discovery = await discover(slot, width, cache.isWithdrawn,
       cached?.state === "available" ? prior?.version?.providerAssetId : undefined);
-    if (discovery.state === "downloaded") {
-      if (cache.isWithdrawn(discovery.input.providerAssetId)) return { state: "withdrawn" as const };
-      const published = await cache.publishVersion(discovery.input, discovery.bytes);
+    if (discovery.state === "downloaded" || discovery.state === "published") {
+      const asset = discovery.state === "published" ? discovery.version.providerAssetId : discovery.input.providerAssetId;
+      if (cache.isWithdrawn(asset)) return { state: "withdrawn" as const };
+      const published = discovery.state === "published" ? discovery.version : await cache.publishVersion(discovery.input, discovery.bytes);
       cache.recordDefaultDiscovery(slot, { ...discovery.range, checkedAt, result: "available", versionId: published.versionId });
     } else if (discovery.state === "no_asset" || discovery.state === "withdrawn" || discovery.state === "unsuitable") {
       const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
@@ -144,8 +145,9 @@ async function resolvePinnedPoster(
     if (!version || !matchesArtworkPoster(version, context.subject, context.seasonNumber)) return { poster: missing };
     if (cache.isWithdrawn(version.providerAssetId)) return { poster: withdrawn };
     if (await cache.hasFile(versionId)) return { poster: availableArtwork(version) };
-    if (refreshFailure || !context.provider) {
-      return { poster: missing, restoration: { state: refreshFailure ?? "unconfigured" } };
+    // A metadata outage can leave the exact rendition available from the CDN.
+    if (refreshFailure === "rate_limited" || !context.provider) {
+      return { poster: missing, restoration: { state: refreshFailure === "rate_limited" ? refreshFailure : "unconfigured" } };
     }
 
     const download = await downloadPinnedTmdbPoster(version);
