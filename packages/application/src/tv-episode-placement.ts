@@ -1,6 +1,7 @@
-import { normalizeMediaItemSearchTitle, type DiscCatalogLayout, type TvPlacementEvidence } from "@rip-dvd/data-access";
+import { type DiscCatalogLayout, type TvPlacementEvidence } from "@rip-dvd/data-access";
 
 import { catalogDiscLabelHints, hasConflictingSeasonOrDiscMarkers } from "./catalog-automation.js";
+import { hasBonusDiscLabel, isBriefSilentClip, matchesCatalogRuntime } from "./catalog-title-evidence.js";
 import { formatVolumeLabel } from "./catalog-label.js";
 import type { ProviderEpisode, ProviderSeason } from "./tv-season-provider.js";
 
@@ -15,19 +16,7 @@ type EpisodeOrder =
   | { kind: "dvd_group"; groupId: string; discNumber: number; episodes: readonly ProviderEpisode[] };
 
 const episodeRange = /(?:^|\s)(?:e|episodes?\s+)(\d{1,4})\s*(?:-|to)\s*e?(\d{1,4})(?=\s|$)/gi;
-const extrasLabel = /(?:^|\s)(?:bonus|extras?|supplements?)(?=\s|$)/i;
 const dvdDiscName = /(?:^|\s)(?:disc|disk|dvd)\s+(\d{1,3})(?=\s|$)/i;
-
-export function isBriefSilentClip(title: Title): boolean {
-  return title.durationSeconds > 0 && title.durationSeconds <= 3 && title.chapters === 1 &&
-    !title.audioStreams.length && !title.subtitles.length;
-}
-
-function matchesRuntime(title: Title, minutes: number | null) {
-  if (minutes === null || title.chapters < 1 || title.durationSeconds < 60) return false;
-  const seconds = minutes * 60;
-  return Math.abs(title.durationSeconds - seconds) <= Math.min(seconds * 0.15, Math.max(70, seconds * 0.07));
-}
 
 function ordersFromDvdGroups(
   provider: ProviderSeason, seasonNumber: number, discNumber: number | null, discCount: number | null,
@@ -76,14 +65,11 @@ export function proposeEpisodePlacement(input: {
   const titles = [...input.titles].sort((left, right) => left.number - right.number)
     .filter((title) => !isBriefSilentClip(title));
   const matches = titles.map((title) => ({
-    title, episodes: provider.episodes.filter((episode) => matchesRuntime(title, episode.runtimeMinutes)),
+    title, episodes: provider.episodes.filter((episode) => matchesCatalogRuntime(title, episode.runtimeMinutes)),
   }));
   const unresolved = (code: string) => ({ placements: [], question: code, matches });
   if (!titles.length) return unresolved("NO_EPISODE_TITLES");
-  const showName = normalizeMediaItemSearchTitle(input.showTitle);
-  const labelTitle = normalizeMediaItemSearchTitle(hints.query);
-  const descriptor = labelTitle === showName || labelTitle.startsWith(`${showName} `) ? labelTitle.slice(showName.length) : labelTitle;
-  if (extrasLabel.test(descriptor)) return unresolved("EXTRAS_DISC_LABEL");
+  if (hasBonusDiscLabel(hints.query, input.showTitle)) return unresolved("EXTRAS_DISC_LABEL");
   if (hasConflictingSeasonOrDiscMarkers(hints.formattedLabel) ||
     (hints.seasonNumber !== null && hints.seasonNumber !== seasonNumber) ||
     hints.discNumber === 0 || hints.discCount === 0 ||
@@ -116,7 +102,7 @@ export function proposeEpisodePlacement(input: {
       order.episodes.length !== order.last - order.first + 1)) return unresolved("INCOMPLETE_EPISODE_RANGE");
     // Every episode-length title competes for its position, including possible extras.
     if (candidates.length !== order.episodes.length || candidates.length !== titles.length || candidates.length === 0 ||
-      candidates.some(({ title }, index) => !matchesRuntime(title, order.episodes[index]!.runtimeMinutes))) {
+      candidates.some(({ title }, index) => !matchesCatalogRuntime(title, order.episodes[index]!.runtimeMinutes))) {
       return unresolved("TITLE_LAYOUT_DOES_NOT_MATCH_ORDER");
     }
   } else if (candidates.length !== titles.length) {
@@ -137,7 +123,7 @@ export function proposeEpisodePlacement(input: {
       ? [episode.runtimeMinutes + following.runtimeMinutes] : [];
   });
   const possibleCombined = new Set(candidates.filter(({ title }) =>
-    adjacentRuntimes.some((minutes) => matchesRuntime(title, minutes))).map(({ title }) => title.layoutTitleId));
+    adjacentRuntimes.some((minutes) => matchesCatalogRuntime(title, minutes))).map(({ title }) => title.layoutTitleId));
   const placements = candidates.flatMap(({ title, episodes }, index): ProposedPlacement[] => {
     if (possibleCombined.has(title.layoutTitleId)) return [];
     const episode = order?.episodes[index] ?? (episodes.length === 1 && runtimeUse.get(episodes[0]!.id) === 1

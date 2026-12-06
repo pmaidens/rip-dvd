@@ -241,7 +241,12 @@ if correction_preview="$(invoke disc-catalog preview "$record_id" --json \
 fi
 printf '%s\n' "$correction_preview" | assert_json_fields 'error.code=STALE_CATALOG_REVISION'
 printf '%s\n' "$(invoke disc-catalog suggest "$record_id")" | assert_json_fields \
-  'schemaVersion=1' "discRecordId=$record_id" 'status=unavailable' 'questions.0.code=MOVIE_CATALOG' 'acceptance=null'
+  'schemaVersion=1' "discRecordId=$record_id" 'kind=movie' 'status=unavailable' 'questions.0.code=INSPECTION_REQUIRED' 'acceptance=null'
+if movie_result="$(invoke disc-catalog save-movie "$record_id" --key synthetic-unavailable-movie --json \
+  '{"kind":"movie","intent":"save_draft","expected":{"identificationRevision":"3","layoutRevision":null,"draftRevision":null},"edits":[]}')"; then
+  exit 1
+fi
+printf '%s\n' "$movie_result" | assert_json_fields 'error.code=CATALOG_SOURCE_INVALID'
 
 archive_review_list="$(invoke archive-review list --limit 1)"
 printf '%s\n' "$archive_review_list" | assert_json_fields 'schemaVersion=1' 'view=needs_review'

@@ -1,4 +1,5 @@
-import type { DiscIdentificationIdentity, DiscIdentificationSubject, DiscRecordId, MediaItemId } from "./types.js";
+import { canonicalJson } from "./canonical-json.js";
+import type { DiscIdentificationDecision, DiscIdentificationIdentity, DiscIdentificationSubject, DiscRecordId, MediaItemId } from "./types.js";
 
 export type DiscIdentificationLookupReason =
   | "queued" | "searching" | "retry_scheduled" | "rate_limited" | "matched"
@@ -82,4 +83,10 @@ export interface DiscIdentificationLookupAccess {
 export interface DiscIdentificationCatalogEvidence {
   updatedAt: Date;
   seasonId: MediaItemId | null;
+}
+
+export function matchingDiscIdentificationCandidate({ identity, provenance }: DiscIdentificationDecision) {
+  if (!identity?.subject || provenance?.kind !== "automatic") return null;
+  const { candidate } = provenance.evidence;
+  return canonicalJson(candidate.subject) === canonicalJson(identity.subject) ? candidate : null;
 }

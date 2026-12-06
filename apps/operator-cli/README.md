@@ -968,6 +968,23 @@ observation for that drive.
 The same snapshot powers the monitoring candidate at `/discs/candidate`.
 Open `/discs` for operator actions.
 
+## Movie Cataloging
+
+Use `rip-dvd disc-catalog show <disc-record-id> --collection titles` to read
+the inspected titles and revision fields during or after Archiving. When
+`disc-catalog suggest <disc-record-id>` returns an `acceptance` object, pass
+it to `disc-catalog save-movie <disc-record-id> --key <key> --stdin` to
+complete the proposal. For manual edits, submit `kind: "movie"`,
+`intent: "save_draft"` or `"complete"`, the current `expected` revisions and
+the disposition edits. Use inspected title references for whole titles and
+inclusive chapter ranges for extras.
+
+Open corrections with `disc-catalog reopen`. Pass the correction completion
+input to `disc-catalog preview <disc-record-id> --stdin` to review the next
+mappings, suggested output names and affected bindings and work. Confirm with
+`save-movie` using the same input plus the returned `previewToken` and
+`acknowledge: true`.
+
 ## Season workspace
 
 `rip-dvd disc-catalog show <disc-record-id>` reads the Season Roster for the

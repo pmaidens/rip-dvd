@@ -10,11 +10,11 @@ export const dynamic = "force-dynamic";
 
 export async function readDiscCatalogSuggestionRoute(
   request: Request, id: string, getAccess: () => DataAccess = getDataAccess,
-  getProvider: Parameters<ReturnType<typeof createApplicationOperations>["suggestTvCatalog"]>[2] = configuredTmdbCatalogLookup,
+  getProvider: Parameters<ReturnType<typeof createApplicationOperations>["suggestDiscCatalog"]>[2] = configuredTmdbCatalogLookup,
 ) {
   try {
     const parameters = new URL(request.url).searchParams;
-    const result = await createApplicationOperations(getAccess()).suggestTvCatalog(id, parameters, getProvider);
+    const result = await createApplicationOperations(getAccess()).suggestDiscCatalog(id, parameters, getProvider);
     return noStoreJsonResponse(result);
   } catch (error) {
     if (error instanceof InvalidSeasonWorkspaceQueryError) {

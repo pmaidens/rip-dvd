@@ -6,7 +6,8 @@ import {
 import { evidenceBinding } from "./disc-intake-pagination.js";
 import { readSubject, selectSeason } from "./season-workspace.js";
 import { InvalidSeasonWorkspaceQueryError, parseSeasonWorkspaceQuery, type SeasonWorkspaceQuery } from "./season-workspace-query.js";
-import { isBriefSilentClip, proposeEpisodePlacement } from "./tv-episode-placement.js";
+import { isBriefSilentClip } from "./catalog-title-evidence.js";
+import { proposeEpisodePlacement } from "./tv-episode-placement.js";
 import type { ProviderEpisode, ProviderSeason, TvSeasonProvider } from "./tv-season-provider.js";
 
 type TvChanges = Extract<DiscCatalogChanges, { kind: "tv_show" }>;
