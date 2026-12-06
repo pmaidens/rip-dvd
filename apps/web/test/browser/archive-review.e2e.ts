@@ -18,7 +18,7 @@ test("opens standalone Archive Review and follows saved evidence before Catalogi
   await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeFocused();
   await expect(page.getByText("The saved source has no proved Disc Record association.")).toBeVisible();
   await expect(page.getByText("Playback binding requires a completed Disc Catalog.")).toBeVisible();
-  await expect(page.getByText("Archive Recovery must stop or complete before a damage decision.")).toBeVisible();
+  await expect(page.getByText("Archive Recovery must stop or complete before choosing archive-only.")).toBeVisible();
   await expect(page.getByText("filesystem structure · valid")).toBeVisible();
 
   const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
@@ -43,4 +43,57 @@ test("opens standalone Archive Review and follows saved evidence before Catalogi
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
   await page.getByRole("link", { name: "Back to Original Disc Archive" }).click();
   await expect(page).toHaveURL(new RegExp(`${archive}$`));
+});
+
+test("confirms archive-only and reopens after recovering a lost response", async ({ page, request }, info) => {
+  const variant = info.project.name === "desktop" ? "desktop" : "mobile";
+  const recoveryId = `browser-damage-${variant}-recovery`;
+  const response = await request.get(`http://127.0.0.1:3100/api/operations?kind=archive-recoveries&id=${recoveryId}`);
+  expect(response.ok()).toBeTruthy();
+  const { item: recovery } = await response.json();
+  const { DatabaseSync } = await import("node:sqlite");
+  const database = new DatabaseSync(resolve("test-results/catalog-review-browser-data/rip-dvd.sqlite"));
+  const setStatus = database.prepare("UPDATE archive_recoveries SET status = ? WHERE id = ?");
+  setStatus.run("completed", recoveryId);
+  try {
+    await page.goto(`/discs/archives/${recovery.originalDiscArchiveId}/review`);
+    const open = page.getByRole("button", { name: "Keep archive only" });
+    await open.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(open).toBeFocused();
+
+    const path = `**/api/archive-reviews/${recovery.originalDiscArchiveId}/decisions`;
+    await page.route(path, async (route) => {
+      const endpoint = new URL(route.request().url());
+      const host = endpoint.host;
+      endpoint.hostname = "127.0.0.1";
+      const committed = await route.fetch({ url: endpoint.href, headers: { ...route.request().headers(), host } });
+      expect(committed.ok()).toBeTruthy();
+      await route.abort();
+    }, { times: 1 });
+    await open.click();
+    await dialog.getByRole("button", { name: "Confirm decision" }).click();
+    await expect(dialog.getByText("The outcome is unconfirmed.", { exact: false })).toBeVisible();
+    await dialog.getByRole("button", { name: "Retry same decision" }).click();
+    await expect(page.getByText("Archive-only decision recorded.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reopen Archive Review" })).toBeVisible();
+
+    const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+    if (capture && info.project.name === "desktop") {
+      await page.screenshot({ path: resolve(capture, "archive-review-archive-only.png"), fullPage: true, animations: "disabled" });
+    }
+
+    await page.getByRole("button", { name: "Reopen Archive Review" }).click();
+    await dialog.getByRole("button", { name: "Confirm decision" }).click();
+    await expect(page.getByText("Archive Review reopened.", { exact: true })).toBeVisible();
+    await page.getByText("Decision history", { exact: true }).click();
+    const history = page.getByRole("group", { name: "Decision history", exact: true });
+    await expect(history.getByText("Keep archive only", { exact: true })).toHaveCount(1);
+    await expect(history.getByText("Reopen Archive Review", { exact: true })).toHaveCount(1);
+  } finally {
+    setStatus.run("running", recoveryId);
+    database.close();
+  }
 });

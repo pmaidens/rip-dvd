@@ -22,15 +22,22 @@ function Reasons({ reasons }: { reasons: readonly { code: string; message: strin
 
 type Decision = Pick<ArchiveReviewPreview, "action" | "expected" | "previewToken">;
 type PendingDecision = Decision & { mutationKey: string };
-type Rejection = { code?: string; message?: string; reasons?: { message: string }[] };
+class DecisionRejection extends Error {
+  constructor(message: string) { super(message); }
+}
 
 async function postDecision<T>(url: string, body: unknown): Promise<T> {
   const response = await fetch(url, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
-  const payload = await response.json();
-  if (response.ok) return payload as T;
-  if (response.status < 500 && payload.error) throw payload.error as Rejection;
+  if (response.ok) return await response.json() as T;
+  if (response.status >= 400 && response.status < 500) {
+    const { error } = await response.json().catch(() => ({}));
+    const reasons = Array.isArray(error?.reasons) ? error.reasons.map(({ message }: { message: string }) => message).join(" ") : "";
+    throw new DecisionRejection(
+      typeof error === "string" ? error : reasons || error?.message || "The decision was rejected.",
+    );
+  }
   throw new Error("Archive Review request unavailable");
 }
 
@@ -59,8 +66,7 @@ function ReviewDecision({ api, review, refresh, stale }: {
       setPreview({ action, expected: result.expected, previewToken: result.previewToken });
       dialog.current?.showModal();
     } catch (error) {
-      const message = (error as Rejection).message;
-      setFeedback(message && !(error instanceof Error) ? message : "The decision preview is unavailable. Try again.");
+      setFeedback(error instanceof DecisionRejection ? error.message : "The decision preview is unavailable. Try again.");
       refresh();
     } finally {
       setWorking(false);
@@ -79,11 +85,10 @@ function ReviewDecision({ api, review, refresh, stale }: {
       dialog.current?.close();
       refresh();
     } catch (error) {
-      const rejection = error as Rejection;
-      if (rejection.code && !(error instanceof Error)) {
+      if (error instanceof DecisionRejection) {
         setPending(null);
         setPreview(null);
-        setFeedback(rejection.reasons?.map(({ message }) => message).join(" ") || rejection.message || "The decision was rejected.");
+        setFeedback(error.message);
         dialog.current?.close();
         refresh();
       } else {
@@ -100,9 +105,10 @@ function ReviewDecision({ api, review, refresh, stale }: {
     {available?.available
       ? <button type="button" disabled={stale || working || pending !== null} onClick={() => void start()}>{actionLabels[action]}</button>
       : <Reasons reasons={available?.reasons ?? []} />}
+    {pending && <button type="button" disabled={working} onClick={() => dialog.current?.showModal()}>Resolve pending decision</button>}
     {feedback && !pending && <p role="status">{feedback}</p>}
     <dialog ref={dialog} className={styles.sourceDialog} aria-labelledby="archive-review-confirm"
-      onCancel={(event) => { if (pending || working) event.preventDefault(); }}
+      onCancel={(event) => { if (working) event.preventDefault(); }}
       onClose={() => setPreview(null)}>
       {shownAction && <>
         <h2 id="archive-review-confirm">{actionLabels[shownAction]}</h2>
@@ -112,7 +118,10 @@ function ReviewDecision({ api, review, refresh, stale }: {
         {feedback && pending && <p role="status">{feedback}</p>}
         <div className={styles.controls}>
           {pending
-            ? <button type="button" disabled={working} onClick={() => void commit(pending)}>Retry same decision</button>
+            ? <>
+              <button type="button" disabled={working} onClick={() => dialog.current?.close()}>Close</button>
+              <button type="button" disabled={working} onClick={() => void commit(pending)}>Retry same decision</button>
+            </>
             : <>
               <button type="button" autoFocus onClick={() => dialog.current?.close()}>Cancel</button>
               <button type="button" disabled={working || !preview} onClick={() => {

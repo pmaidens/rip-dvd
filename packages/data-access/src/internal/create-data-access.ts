@@ -8401,7 +8401,7 @@ export function createDataAccessInternal(
   }
 
   function catalogReviewArchiveFilter(
-    options: Parameters<CatalogAccess["countCatalogReviewArchives"]>[0],
+    options: Parameters<CatalogAccess["readArchiveReviewQueueRevision"]>[0],
   ) {
     if (options.outcome !== undefined && options.view !== "reviewed") {
       throw new DomainInvariantError(
@@ -16130,7 +16130,7 @@ export function createDataAccessInternal(
           findArchiveReviewStructuralAssessment: (id, assessmentId) => access.catalog.findArchiveReviewStructuralAssessment(id, assessmentId),
           findArchiveReviewTitleDamageAssessment: (id, assessmentId) => access.catalog.findArchiveReviewTitleDamageAssessment(id, assessmentId),
           findArchiveReviewDecision: (id, decisionId) => access.catalog.findArchiveReviewDecision(id, decisionId),
-          countCatalogReviewArchives: (options) => access.catalog.countCatalogReviewArchives(options),
+          readArchiveReviewQueueRevision: (options) => access.catalog.readArchiveReviewQueueRevision(options),
           readArchiveReviewRecordedRanges: (id, manifestId) => access.catalog.readArchiveReviewRecordedRanges(id, manifestId),
           findArchiveDiscRecordIds: (id) => access.catalog.findArchiveDiscRecordIds(id),
           listCatalogReviewArchives: (options) =>
@@ -19047,10 +19047,18 @@ export function createDataAccessInternal(
           eq(catalogReviewEvidenceChoices.id, decisionId as CatalogReviewChoiceId), eq(catalogReviewEvidenceChoices.originalDiscArchiveId, id),
         )).get() ?? null;
       },
-      countCatalogReviewArchives(options) {
-        return database.select({ count: count() }).from(originalDiscArchives)
-          .innerJoin(detectedDiscs, eq(detectedDiscs.id, originalDiscArchives.detectedDiscId))
-          .where(catalogReviewArchiveFilter(options)).get()!.count;
+      readArchiveReviewQueueRevision(options) {
+        const rows = database.select({
+          id: originalDiscArchives.id,
+          updatedAt: originalDiscArchives.updatedAt,
+          archivedAt: originalDiscArchives.archivedAt,
+          outcome: originalDiscArchives.catalogReviewOutcome,
+          integrity: originalDiscArchives.integrity,
+          label: detectedDiscs.volumeLabel,
+        }).from(originalDiscArchives).innerJoin(detectedDiscs, eq(detectedDiscs.id, originalDiscArchives.detectedDiscId))
+          .where(catalogReviewArchiveFilter(options)).orderBy(asc(originalDiscArchives.archivedAt), asc(originalDiscArchives.id)).all();
+        const revision = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+        return { count: rows.length, revision };
       },
       readArchiveReviewRecordedRanges(id, manifestId) {
         const row = database.select().from(dvdArchiveEvidenceManifests).where(and(
@@ -19125,7 +19133,7 @@ export function createDataAccessInternal(
                   desc(originalDiscArchives.id),
                 ]),
           )
-          .limit(options.limit)
+          .limit(options.limit + Number(options.lookAhead ?? false))
           .all();
         const orderedRows = readsNewer ? rows : rows.reverse();
         return orderedRows.map(({ archive, discLabel }) => {

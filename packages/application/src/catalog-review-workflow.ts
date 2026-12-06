@@ -7,7 +7,11 @@ import {
   dvdRecoveryEvidenceFormatForArchive,
   DVD_RECOVERY_EVIDENCE_ENCODING,
   DomainInvariantError,
+  type ArchiveJob,
   type ArchiveJobStatus,
+  type ArchiveRecovery,
+  type CatalogReviewOutcome,
+  type DvdArchiveEvidenceHeader,
   type ArchiveRecoveryStatus,
   type ConsistentReadAccess,
   type DataAccess,
@@ -240,6 +244,129 @@ function uniqueReasons(
   });
 }
 
+export function describeArchiveReviewChoiceAvailability(
+  originalDiscArchiveId: OriginalDiscArchiveId,
+  outcome: CatalogReviewOutcome,
+  archiveJob: Pick<ArchiveJob, "id" | "status"> | null,
+  header: DvdArchiveEvidenceHeader | null,
+  recovery: ArchiveRecovery | null,
+) {
+  const archiveOnly = outcome === "archive_only";
+  const recoveryWork = recovery?.work ? archiveRecoveryWorkIdentity(recovery.work) : null;
+  const consistencyReasons: CatalogReviewWorkflowReason[] = [
+    ...(archiveJob?.status === "completed"
+      ? []
+      : [{
+        code: "ARCHIVE_NOT_SAVED" as const,
+        message: "The initial Archive Job has not saved this archive.",
+        details: {
+          archiveJobId: archiveJob?.id ?? null,
+          archiveJobStatus: archiveJob?.status ?? null,
+        },
+      }]),
+    ...(header === null
+      ? [{
+        code: "CONSISTENCY_FAULT" as const,
+        message: "The committed DVD checkpoint is unavailable.",
+        details: {
+          originalDiscArchiveId,
+          checkpointRevision: null,
+        },
+      }]
+      : []),
+    ...(recovery === null
+      ? [{
+        code: "CONSISTENCY_FAULT" as const,
+        message: "Archive Recovery state is unavailable.",
+        details: {
+          originalDiscArchiveId,
+          archiveRecoveryId: null,
+        },
+      }]
+      : []),
+  ];
+  const recoveryReasons: CatalogReviewWorkflowReason[] = recovery === null
+    ? []
+    : recovery.status === "eligible" ||
+        recovery.status === "waiting_for_disc" ||
+        recovery.status === "running" || recovery.status === "paused"
+    ? [{
+      code: "RECOVERY_ACTIVE",
+      message:
+        "Archive Recovery must stop or complete before a damage decision.",
+      details: {
+        archiveRecoveryId: recovery.id,
+        attemptId: recovery.attemptId,
+        state: recovery.status,
+        work: recoveryWork,
+      },
+    }]
+    : recovery.status === "stopping"
+    ? [{
+      code: "RECOVERY_STOPPING",
+      message:
+        "Archive Recovery is stopping and has not published a stable state.",
+      details: {
+        archiveRecoveryId: recovery.id,
+        attemptId: recovery.attemptId,
+        state: recovery.status,
+        work: recoveryWork,
+      },
+    }]
+    : recovery.status === "faulted"
+    ? [{
+      code: "CONSISTENCY_FAULT",
+      message: "Archive Recovery faulted before reaching a decision-ready state.",
+      details: {
+        archiveRecoveryId: recovery.id,
+        attemptId: recovery.attemptId,
+        state: recovery.status,
+        work: recoveryWork,
+      },
+    }]
+    : [];
+  const archiveOnlyRecoveryReasons = recoveryReasons.map((reason) =>
+    reason.code === "RECOVERY_ACTIVE"
+      ? {
+        ...reason,
+        message:
+          "Archive Recovery must stop or complete before choosing archive-only.",
+      }
+      : reason
+  );
+  const archiveOnlyReasons = uniqueReasons([
+    ...consistencyReasons,
+    ...archiveOnlyRecoveryReasons,
+    ...(outcome === "needs_review"
+      ? []
+      : [{
+        code: "CATALOG_REVIEW_ARCHIVE_ONLY" as const,
+        message: archiveOnly
+          ? "Catalog Review is already archive-only."
+          : "Catalog Review is not open for an archive-only choice.",
+        details: {
+          originalDiscArchiveId,
+          catalogReviewOutcome: outcome,
+        },
+      }]),
+  ]);
+  const reopenReasons = uniqueReasons([
+    ...consistencyReasons,
+    ...recoveryReasons.filter(({ code }) => code === "CONSISTENCY_FAULT"),
+    ...(archiveOnly
+      ? []
+      : [{
+        code: "CATALOG_REVIEW_OPEN" as const,
+        message: "Catalog Review is already open.",
+        details: {
+          originalDiscArchiveId,
+          catalogReviewOutcome: outcome,
+        },
+      }]),
+  ]);
+  return { recoveryWork, consistencyReasons, recoveryReasons, archiveOnlyReasons, reopenReasons };
+}
+
 export function describeCatalogReviewWorkflow(
   access: Pick<ConsistentReadAccess, "archiveJobs" | "catalog" | "dvdTitleDamageAssessments">,
   originalDiscArchiveId: OriginalDiscArchiveId,
@@ -331,42 +458,8 @@ export function describeCatalogReviewWorkflow(
     : hasUnmappedSelection
     ? "unmapped" as const
     : "mapped" as const;
-  const recoveryWork = recovery === null || recovery.work === null
-    ? null
-    : archiveRecoveryWorkIdentity(recovery.work);
-
-  const consistencyReasons: CatalogReviewWorkflowReason[] = [
-    ...(archiveJob?.status === "completed"
-      ? []
-      : [{
-        code: "ARCHIVE_NOT_SAVED" as const,
-        message: "The initial Archive Job has not saved this archive.",
-        details: {
-          archiveJobId: archiveJob?.id ?? null,
-          archiveJobStatus: archiveJob?.status ?? null,
-        },
-      }]),
-    ...(header === null
-      ? [{
-        code: "CONSISTENCY_FAULT" as const,
-        message: "The committed DVD checkpoint is unavailable.",
-        details: {
-          originalDiscArchiveId,
-          checkpointRevision: null,
-        },
-      }]
-      : []),
-    ...(recovery === null
-      ? [{
-        code: "CONSISTENCY_FAULT" as const,
-        message: "Archive Recovery state is unavailable.",
-        details: {
-          originalDiscArchiveId,
-          archiveRecoveryId: null,
-        },
-      }]
-      : []),
-  ];
+  const { recoveryWork, consistencyReasons, recoveryReasons, archiveOnlyReasons, reopenReasons } =
+    describeArchiveReviewChoiceAvailability(originalDiscArchiveId, catalogReview.outcome, archiveJob, header, recovery);
   const assessmentReasons: CatalogReviewWorkflowReason[] = titleDamage.state ===
       "current"
     ? []
@@ -382,46 +475,6 @@ export function describeCatalogReviewWorkflow(
         titleDamageAssessmentId: titleDamage.currentAssessmentIdentity,
       },
     }];
-  const recoveryReasons: CatalogReviewWorkflowReason[] = recovery === null
-    ? []
-    : recovery.status === "eligible" ||
-        recovery.status === "waiting_for_disc" ||
-        recovery.status === "running" || recovery.status === "paused"
-    ? [{
-      code: "RECOVERY_ACTIVE",
-      message:
-        "Archive Recovery must stop or complete before a damage decision.",
-      details: {
-        archiveRecoveryId: recovery.id,
-        attemptId: recovery.attemptId,
-        state: recovery.status,
-        work: recoveryWork,
-      },
-    }]
-    : recovery.status === "stopping"
-    ? [{
-      code: "RECOVERY_STOPPING",
-      message:
-        "Archive Recovery is stopping and has not published a stable state.",
-      details: {
-        archiveRecoveryId: recovery.id,
-        attemptId: recovery.attemptId,
-        state: recovery.status,
-        work: recoveryWork,
-      },
-    }]
-    : recovery.status === "faulted"
-    ? [{
-      code: "CONSISTENCY_FAULT",
-      message: "Archive Recovery faulted before reaching a decision-ready state.",
-      details: {
-        archiveRecoveryId: recovery.id,
-        attemptId: recovery.attemptId,
-        state: recovery.status,
-        work: recoveryWork,
-      },
-    }]
-    : [];
   const mappingReasons: CatalogReviewWorkflowReason[] = [
     ...(archiveOnly
       ? [{
@@ -484,45 +537,6 @@ export function describeCatalogReviewWorkflow(
       code === "CATALOG_REVIEW_ARCHIVE_ONLY" ||
       mappingState === "pending"
     ),
-  ]);
-  const archiveOnlyRecoveryReasons = recoveryReasons.map((reason) =>
-    reason.code === "RECOVERY_ACTIVE"
-      ? {
-        ...reason,
-        message:
-          "Archive Recovery must stop or complete before choosing archive-only.",
-      }
-      : reason
-  );
-  const archiveOnlyReasons = uniqueReasons([
-    ...consistencyReasons,
-    ...archiveOnlyRecoveryReasons,
-    ...(catalogReview.outcome === "needs_review"
-      ? []
-      : [{
-        code: "CATALOG_REVIEW_ARCHIVE_ONLY" as const,
-        message: archiveOnly
-          ? "Catalog Review is already archive-only."
-          : "Catalog Review is not open for an archive-only choice.",
-        details: {
-          originalDiscArchiveId,
-          catalogReviewOutcome: catalogReview.outcome,
-        },
-      }]),
-  ]);
-  const reopenReasons = uniqueReasons([
-    ...consistencyReasons,
-    ...recoveryReasons.filter(({ code }) => code === "CONSISTENCY_FAULT"),
-    ...(archiveOnly
-      ? []
-      : [{
-        code: "CATALOG_REVIEW_OPEN" as const,
-        message: "Catalog Review is already open.",
-        details: {
-          originalDiscArchiveId,
-          catalogReviewOutcome: catalogReview.outcome,
-        },
-      }]),
   ]);
   const damageDecisionReasons = damageReasons;
   const encodeReasons = uniqueReasons([

@@ -65,7 +65,22 @@ it("binds decision previews to the saved checkpoint and replays a committed choi
     db.prepare("UPDATE original_disc_archives SET catalog_review_outcome = 'needs_review', catalog_reviewed_at = NULL WHERE id = ?").run(archive.id);
     db.prepare("UPDATE archive_recoveries SET status = 'running' WHERE original_disc_archive_id = ?").run(archive.id);
   });
+  withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+    db.prepare(`INSERT INTO dvd_structural_check_attempts (
+      original_disc_archive_id, manifest_id, manifest_revision, manifest_digest, accepted_end_lba_exclusive,
+      outcome, assessment_id, findings, created_at
+    ) VALUES (?, ?, 1, ?, ?, 'completed', 'synthetic-missing-assessment', '[{},{},{}]', 1)`)
+      .run(archive.id, manifest.id, manifest.manifestDigest, manifest.acceptedEndLbaExclusive);
+  });
   const run = (verb: string, ...flags: string[]) => cli.run(["archive-review", verb, archive.id, ...flags]);
+  expect(await run("show")).toMatchObject({
+    exitCode: 0, result: {
+      evidence: { checkpoint: { revision: 1 }, structuralAssessment: {
+        state: "unavailable", unavailableReasons: [{ code: "SAVED_EVIDENCE_INVALID" }],
+      } },
+      recovery: { status: "running" },
+    },
+  });
   const source = async () => (await run("show")).result as { expected: unknown };
   const preview = async (action: string, expected: unknown) =>
     run("preview", "--json", JSON.stringify({ action, expected }));
@@ -93,7 +108,7 @@ it("binds decision previews to the saved checkpoint and replays a committed choi
   const priorReopen = await review("reopen");
   const next = advanceCommittedArchiveEvidence(cli, manifest, { publishFilesystemCheckpoint: true });
   expect(await commit(priorReopen, "synthetic-stale-reopen")).toMatchObject({
-    exitCode: 2, result: { error: { code: "STALE_ARCHIVE_REVIEW", current: { checkpoint: { revision: 2 } } } },
+    exitCode: 2, result: { error: { code: "STALE_ARCHIVE_REVIEW", affectedIds: { originalDiscArchiveId: archive.id }, current: { checkpoint: { revision: 2 } } } },
   });
   expect(await commit(archiveOnly, "synthetic-archive-only")).toEqual(recorded);
   const reopen = await review("reopen");
@@ -121,18 +136,44 @@ it("binds decision previews to the saved checkpoint and replays a committed choi
 
 it("lists matching saved archives with stable, filter-bound pagination", async () => {
   const cli = fixture();
-  const [older, newer] = seedCatalogReviewQueue(cli, 2);
+  const [older, newer, latest] = seedCatalogReviewQueue(cli, 3);
+  expect(await cli.run(["archive-review", "show"])).toMatchObject({
+    exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } },
+  });
+  expect(await cli.run(["archive-review", "list", "--limit", "100"])).toMatchObject({
+    exitCode: 0, result: { count: 3, items: [{ id: latest!.id }, { id: newer!.id }, { id: older!.id }] },
+  });
   const head = await cli.run(["archive-review", "list", "--query", "synthetic review", "--limit", "1"]);
   expect(head).toMatchObject({ exitCode: 0, result: {
-    view: "needs_review", count: 2, items: [{ id: newer!.id }], nextCursor: expect.any(String),
+    view: "needs_review", count: 3, items: [{ id: latest!.id }], nextCursor: expect.any(String),
   } });
   const { nextCursor } = head.result as { nextCursor: string };
   expect(await cli.run(["archive-review", "list", "--query", "synthetic review", "--limit", "1", "--cursor", nextCursor])).toMatchObject({
-    exitCode: 0, result: { items: [{ id: older!.id }], nextCursor: null },
+    exitCode: 0, result: { items: [{ id: newer!.id }], nextCursor: expect.any(String) },
   });
   expect(await cli.run(["archive-review", "list", "--view", "reviewed", "--cursor", nextCursor])).toMatchObject({
     exitCode: 2, result: { error: { code: "STALE_CURSOR" } },
   });
+
+  const access = cli.openAccess();
+  try {
+    access.catalog.completeCatalogReview(older!.id, older!.updatedAt, "archive_only");
+    expect(await cli.run(["archive-review", "list", "--query", "synthetic review", "--cursor", nextCursor])).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { revision: expect.any(String) } } },
+    });
+    access.catalog.completeCatalogReview(newer!.id, newer!.updatedAt, "archive_only");
+    access.catalog.completeCatalogReview(latest!.id, latest!.updatedAt, "archive_only");
+    const reviewed = await cli.run(["archive-review", "list", "--view", "reviewed", "--limit", "2"]);
+    expect(reviewed).toMatchObject({
+      exitCode: 0, result: { items: [{ id: latest!.id }, { id: newer!.id }], nextCursor: expect.any(String) },
+    });
+    const next = (reviewed.result as { nextCursor: string }).nextCursor;
+    expect(await cli.run(["archive-review", "list", "--view", "reviewed", "--limit", "2", "--cursor", next])).toMatchObject({
+      exitCode: 0, result: { items: [{ id: older!.id }] },
+    });
+  } finally {
+    access.close();
+  }
 });
 
 it("keeps the saved source readable while its linked Disc Catalog is drafted and completed", async () => {
@@ -160,11 +201,12 @@ it("keeps the saved source readable while its linked Disc Catalog is drafted and
 
     const catalog = access.discCatalog.read(id);
     const input = {
-      discRecordId: id, kind: "movie", subject: { create: { title: "Synthetic Feature" } },
+      discRecordId: id, kind: "movie",
       edits: [{ action: "dismiss", layoutTitleId: catalog.layout!.titles[0]!.layoutTitleId, reason: "Synthetic sample" }],
     } as const;
     const draft = access.discCatalog.save({
-      ...input, expected: catalog.expected, mutationKey: "synthetic-review-draft", intent: "save_draft",
+      ...input, subject: { create: { title: "Synthetic Feature" } },
+      expected: catalog.expected, mutationKey: "synthetic-review-draft", intent: "save_draft",
     });
     expect(await read()).toMatchObject({ exitCode: 0, result: {
       archive: { id: archiveId, integrity: "clean_read" },

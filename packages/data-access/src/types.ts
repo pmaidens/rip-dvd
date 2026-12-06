@@ -2319,7 +2319,10 @@ export interface CatalogAccess {
   findArchiveReviewStructuralAssessment(id: OriginalDiscArchiveId, assessmentId: string): DvdStructuralAssessmentRecord | null;
   findArchiveReviewTitleDamageAssessment(id: OriginalDiscArchiveId, assessmentId: string): DvdTitleDamageAssessmentInspection["assessment"];
   findArchiveReviewDecision(id: OriginalDiscArchiveId, decisionId: string): CatalogReviewEvidenceChoiceRecord | null;
-  countCatalogReviewArchives(options: { view: CatalogReviewArchiveView; query?: string; outcome?: CompletedCatalogReviewOutcome }): number;
+  readArchiveReviewQueueRevision(options: { view: CatalogReviewArchiveView; query?: string; outcome?: CompletedCatalogReviewOutcome }): {
+    count: number;
+    revision: string;
+  };
   readArchiveReviewRecordedRanges(id: OriginalDiscArchiveId, manifestId: string): {
     id: string;
     revision: number;
@@ -2331,6 +2334,7 @@ export interface CatalogAccess {
     view: CatalogReviewArchiveView;
     cursor?: CatalogReviewArchiveListCursor;
     limit: number;
+    lookAhead?: boolean;
     query?: string;
     outcome?: CompletedCatalogReviewOutcome;
   }): CatalogReviewArchive[];
@@ -3312,7 +3316,7 @@ export type SnapshotCatalogAccess = Pick<
   | "findArchiveReviewTitleDamageAssessment"
   | "readArchiveReviewRecordedRanges"
   | "findArchiveReviewDecision"
-  | "countCatalogReviewArchives"
+  | "readArchiveReviewQueueRevision"
   | "listMediaItems"
   | "listMediaItemMaintenance"
   | "previewMediaItemUpdate"
