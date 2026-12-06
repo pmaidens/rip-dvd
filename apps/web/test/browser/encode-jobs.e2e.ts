@@ -408,9 +408,7 @@ test("queues a mixed worklist after resolving a new shared profile", async ({
       (method === "POST" || method === "PATCH")
     ) {
       const body = response.request().postDataJSON() as { action?: unknown; bindingId?: unknown; completedRevisionId?: unknown };
-      if (body.action !== "preview_requeue") {
-        expect(body).toMatchObject({ bindingId: expect.any(String), completedRevisionId: expect.any(String) });
-      }
+      expect(body).toMatchObject({ bindingId: expect.any(String), completedRevisionId: expect.any(String) });
       mutations.push({
         action: typeof body.action === "string" ? body.action : null,
         method,

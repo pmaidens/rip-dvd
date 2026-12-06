@@ -116,12 +116,14 @@ describe("readQueueOptions", () => {
           bindingId: "synthetic-binding",
           completedRevisionId: "synthetic-completed-revision",
           label: selection.label,
+          sourceDescription: "DVD title 1",
         }],
       },
       encodingProfiles: { list: () => [] },
       encodeJobs: {
         listQueueDiscSelections: () => ({
           selections: [{
+            bindingId: "synthetic-binding",
             selection,
             hasCompletedEncode: false,
             priorCompletedJob: null,

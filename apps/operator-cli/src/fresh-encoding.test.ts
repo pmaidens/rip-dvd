@@ -72,6 +72,83 @@ it("schedules a reviewed binding and resolves repeated pairs in input order", as
   }
 });
 
+it("discovers every reviewed binding even when bindings share an original selection", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, movie, saveArchive } = seedArchivePlayback(cli);
+  try {
+    const archive = await saveArchive();
+    const catalog = access.discCatalog.read(movie.id);
+    const [feature, extra] = catalog.layout!.titles;
+    const bonus = access.catalog.createMediaItem({
+      kind: "bonus_feature", parentId: movie.movie.id, title: "Synthetic Interview",
+    });
+    const target = { mediaItemId: bonus.id };
+    const whole = { kind: "whole_title", layoutTitleId: extra!.layoutTitleId } as const;
+    const chapters = { kind: "chapter_range", layoutTitleId: extra!.layoutTitleId,
+      chapterStart: 1, chapterEnd: extra!.chapters } as const;
+    const saved = await cli.run(["disc-catalog", "save-movie", movie.id, "--key", "synthetic-overlapping-bindings", "--json", JSON.stringify({
+      kind: "movie", intent: "complete", expected: catalog.expected, subject: { mediaItemId: movie.movie.id },
+      reviewedMovieOverlaps: [{ source: whole, target }, { source: chapters, target }],
+      edits: [
+        { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+          target: { identifiedMovie: true } },
+        { action: "map", role: "bonus_feature", source: whole, target },
+        { action: "map", role: "bonus_feature", source: chapters, target },
+      ],
+    })]);
+    expect(saved).toMatchObject({ exitCode: 0, result: { completed: { dispositions: expect.arrayContaining([
+      expect.objectContaining({ source: whole }), expect.objectContaining({ source: chapters }),
+    ]) } } });
+    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: bonus.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: extra!.number } });
+    access.catalog.completeCatalogReview(archive.id, access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
+      "reviewed_with_selections");
+    const profile = access.encodingProfiles.create({ key: "synthetic-overlap-profile", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const { expected, items } = access.archivePlayback.read(archive.id);
+    const pairFor = (kind: "whole_title" | "chapter_range") => ({
+      bindingId: items.find(({ mapping }) => mapping.mediaItemId === bonus.id && mapping.source.kind === kind)!.id,
+      completedRevisionId: expected.completedRevisionId!,
+    });
+    const pairs = [pairFor("whole_title"), pairFor("chapter_range")] as const;
+    expect(pairs).toHaveLength(2);
+    expect(await cli.run(["encode-resolve", "--encoding-profile-id", profile.id, ...pairs.flatMap(encodePairArgs)]))
+      .toMatchObject({ exitCode: 0, result: { resolvedBindings: pairs.map((pair) => ({ ...pair, blockingReasons: [] })) } });
+
+    const queue = ["encode-queue", "--encoding-profile-id", profile.id];
+    expect(await cli.run([...queue, "--query", "Synthetic Interview"])).toMatchObject({ exitCode: 0, result: {
+      counts: { notEncoded: 2, reEncode: 0 }, page: { total: 2 },
+      selections: expect.arrayContaining(pairs.map((pair) => expect.objectContaining({ ...pair, id: selection.id }))),
+    } });
+    expect(await cli.run([...queue, "--query", "Synthetic Interview chapters"])).toMatchObject({ exitCode: 0, result: {
+      counts: { notEncoded: 2, reEncode: 0 }, page: { total: 1 },
+      selections: [{ ...pairs[1], sourceDescription: expect.stringContaining("chapters") }],
+    } });
+    expect(await cli.run([...queue, "--selection-offset", "1"])).toMatchObject({ exitCode: 0, result: {
+      counts: { notEncoded: 2, reEncode: 0 }, page: { total: 2, offset: 1 },
+      selections: [{ ...pairs.toSorted((a, b) => a.bindingId.localeCompare(b.bindingId))[1], id: selection.id }],
+    } });
+    const outputPath = join(cli.mediaLibraryPath, "synthetic-reviewed-overlap.mkv");
+    const scheduled = await cli.run(["encode-enqueue", "--key", "synthetic-overlap-enqueue",
+      "--encoding-profile-id", profile.id, "--output-path", outputPath, ...encodePairArgs(pairs[0]!)]);
+    expect(scheduled).toMatchObject({ exitCode: 0, result: { job: { catalogBinding: pairs[0], discSelectionId: selection.id } } });
+    const { job: { id } } = scheduled.result as { job: { id: string } };
+    expect(await cli.run(["encode-cancel", "--key", "synthetic-overlap-cancel", "--encode-job-id", id]))
+      .toMatchObject({ exitCode: 0, result: { job: { status: "cancelled" } } });
+    const preview = ["encode-requeue-preview", "--encode-job-id", id];
+    expect(await cli.run(preview)).toMatchObject({ exitCode: 0, result: { ...pairs[0], available: true } });
+    expect(await cli.run([...preview, ...encodePairArgs(pairs[1])]))
+      .toMatchObject({ exitCode: 0, result: { ...pairs[1], available: true } });
+    expect(await cli.run(["encode-requeue", "--key", "synthetic-overlap-requeue", "--encode-job-id", id,
+      ...encodePairArgs(pairs[1]!)])).toMatchObject({ exitCode: 0, result: { job: {
+      id, catalogBinding: pairs[0], discSelectionId: selection.id, status: "queued",
+    } } });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
 it("keeps published output and original job references when a correction changes future playback", async () => {
   const cli = createOperatorWorkflowFixture();
   const seeded = await seedReviewedMovieEncoding(cli);

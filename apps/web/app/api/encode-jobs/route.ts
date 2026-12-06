@@ -42,9 +42,8 @@ const queueFields = [
   ...queueFilters, "encodingProfileId",
   "resolveBindingId", "resolveCompletedRevisionId",
 ];
-const schedulingFields = [
-  "mutationKey", "bindingId", "completedRevisionId", "outputPath", "priority", "expectedSourceDecision",
-];
+const bindingFields = ["bindingId", "completedRevisionId"];
+const schedulingFields = ["mutationKey", ...bindingFields, "outputPath", "priority", "expectedSourceDecision"];
 
 function response(body: unknown, status = 200): Response {
   return Response.json(body, {
@@ -224,7 +223,7 @@ export async function createEncodeJobsRoute(
       }
       const fields = ["action", "encodeJobId", ...(action === "requeue"
         ? [...schedulingFields, "expectedRevision", "acknowledgeReplacement"]
-        : action === "cancel" ? ["mutationKey"] : [])];
+        : action === "cancel" ? ["mutationKey"] : bindingFields)];
       if (Object.keys(body).some((field) => !fields.includes(field))) {
         throw new InvalidEncodeJobInputError("Invalid Encode Job command");
       }
@@ -233,6 +232,8 @@ export async function createEncodeJobsRoute(
         return response({
           preview: await operations.previewEncodeRequeue({
             encodeJobId,
+            bindingId: body.bindingId,
+            completedRevisionId: body.completedRevisionId,
             mediaLibraryPath: config.mediaLibraryPath,
             originalsLibraryPath: config.originalsLibraryPath,
           }),

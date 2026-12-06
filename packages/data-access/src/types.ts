@@ -1655,6 +1655,7 @@ export interface EncodeQueueLogicalJobResolution {
 }
 
 export interface EncodeQueueDiscSelection {
+  bindingId?: string;
   selection: DiscSelection;
   hasCompletedEncode: boolean;
   priorCompletedJob: EncodeQueuePriorCompletedJob | null;
@@ -2991,7 +2992,7 @@ export interface EncodeJobAccess {
     encodingProfileId: EncodingProfileId;
   }): EncodeQueueLogicalJobResolution[];
   listQueueDiscSelections(options: {
-    discSelectionIds?: readonly DiscSelectionId[];
+    bindings?: readonly Pick<import("./archive-playback.js").EncodeQueueCandidate, "bindingId" | "discSelectionId" | "sourceDescription">[];
     historyGroup: EncodeQueueHistoryGroup;
     encodingProfileId?: EncodingProfileId;
     query?: string;

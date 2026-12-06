@@ -59,6 +59,12 @@ export const unreadableEncodingBinding = {
   details: {},
 };
 
+export const encodeJobBindingMismatch = {
+  code: "ENCODE_JOB_BINDING_MISMATCH",
+  message: "The current binding does not match the Encode Job's original playback and Media Item.",
+  details: {},
+};
+
 export interface EncodeSourceContext {
   originalsLibraryPath: string;
   ownership: ArchiveImageOwnership;
@@ -198,7 +204,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
       if (!current) continue;
       const binding = current.playback.items.find(({ id }) => id === pair.bindingId);
       if (binding && current.playback.expected.completedRevisionId === pair.completedRevisionId) {
-        return { ...readiness(current, binding), matches: true, affectedIds: pair };
+        return { ...readiness(current, binding), targetKnown: true, matches: true, affectedIds: pair };
       }
     }
     const historical = snapshot.archivePlayback.findBindingHistory(pair.bindingId);
@@ -219,6 +225,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
       details: { currentCompletedRevisionId: revision.currentCompletedRevisionId },
     }] : [];
     return {
+      targetKnown: revision !== null || currentArchiveId !== undefined,
       matches: false,
       affectedIds: pair,
       current: currentReadiness?.current ?? null,
@@ -268,11 +275,7 @@ export function requireEligibleEncodingBinding(
       });
     }
     if (discSelectionId !== null && expectedSelectionId !== undefined && discSelectionId !== expectedSelectionId) {
-      reasons.unshift({
-        code: "ENCODE_JOB_BINDING_MISMATCH",
-        message: "The current binding does not match the Encode Job's original playback and Media Item.",
-        details: {},
-      });
+      reasons.unshift(encodeJobBindingMismatch);
     }
     if (discSelectionId === null && reasons.length === 0) {
       reasons.push({

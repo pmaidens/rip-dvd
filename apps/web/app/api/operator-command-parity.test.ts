@@ -3152,6 +3152,36 @@ it("reports Archive Recovery conflicts for replacement previews through web and 
   }
 });
 
+it("distinguishes an unknown enqueue target from stale expectations in both adapters", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, profile } = await seedReviewedMovieEncoding(fixture);
+  try {
+    const config = () => ({ ...fixture, webTrustedOrigin: trustedOrigin });
+    const outputPath = join(fixture.mediaLibraryPath, "synthetic-unknown-binding.mkv");
+    for (const { completedRevisionId, status, code } of [
+      { completedRevisionId: "synthetic-unknown-revision", status: 404, code: "NOT_FOUND" },
+      { completedRevisionId: pair.completedRevisionId, status: 409, code: "STALE_ENCODE_BINDING" },
+    ]) {
+      const bindingId = "synthetic-unknown-binding";
+      const mutationKey = `synthetic-unknown-binding-${status}`;
+      const web = await createEncodeJobsRoute(new Request(`${trustedOrigin}/api/encode-jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Host: "localhost:3000", Origin: trustedOrigin },
+        body: JSON.stringify({ mutationKey, bindingId, completedRevisionId, encodingProfileId: profile.id, outputPath }),
+      }), () => access, config);
+      const cli = await fixture.run(["encode-enqueue", "--key", mutationKey, "--binding-id", bindingId,
+        "--completed-revision-id", completedRevisionId, "--encoding-profile-id", profile.id, "--output-path", outputPath]);
+      expect(web.status).toBe(status);
+      expect(cli).toMatchObject({ exitCode: 2, result: { error: { code } } });
+      expect(await web.json()).toEqual(cli.result);
+    }
+    expect(access.encodeJobs.list()).toEqual([]);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("returns per-binding Recovery blockers through both adapters", async () => {
   const fixture = createOperatorWorkflowFixture();
   const seeded = await seedReviewedMovieEncoding(fixture);
@@ -3716,6 +3746,13 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
     }, "PATCH"), () => access, config);
     expect(webCancelled.status).toBe(200);
     expect(await webCancelled.json()).toMatchObject({ job: (cancelled.result as { job: object }).job });
+    const selectedPreview = await createEncodeJobsRoute(request({
+      action: "preview_requeue", encodeJobId: jobId, ...pair,
+    }, "PATCH"), () => access, config);
+    const previewed = await fixture.run(["encode-requeue-preview", "--encode-job-id", jobId, ...pairArgs]);
+    expect(selectedPreview.status).toBe(200);
+    expect(previewed).toMatchObject({ exitCode: 0, result: { available: true, ...pair } });
+    expect(await selectedPreview.json()).toEqual({ preview: previewed.result });
     const webRequeued = await createEncodeJobsRoute(request({
       action: "requeue", encodeJobId: jobId, ...pair,
       mutationKey: "synthetic-encode-parity-requeue",

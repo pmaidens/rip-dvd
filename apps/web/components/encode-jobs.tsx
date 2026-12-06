@@ -119,8 +119,8 @@ interface EncodeJobsViewProps {
   requestError: string | null;
   onToggleSelection(selection: EncodeSelectionOption, checked: boolean): void;
   onAddSelected(): void;
-  onWorklistPath(selectionId: DiscSelectionId, outputPath: string): void;
-  onRemoveWorklistRow(selectionId: DiscSelectionId): void;
+  onWorklistPath(bindingId: string, outputPath: string): void;
+  onRemoveWorklistRow(bindingId: string): void;
   onClearWorklist(): void;
   onQueueWorklist(): void;
   onRetry(): void;
@@ -395,7 +395,7 @@ function EncodeSelectionSearch({
 }
 
 function EncodeSelectionPicker({
-  checkedSelectionIds,
+  checkedBindingIds,
   checkedSelectionCount,
   isSaving,
   onAddSelected,
@@ -404,7 +404,7 @@ function EncodeSelectionPicker({
   visibleSelectedProfileId,
   worklistSelectionIds,
 }: {
-  checkedSelectionIds: ReadonlySet<DiscSelectionId>;
+  checkedBindingIds: ReadonlySet<string>;
   checkedSelectionCount: number;
   isSaving: boolean;
   onAddSelected(): void;
@@ -421,12 +421,12 @@ function EncodeSelectionPicker({
           const existingJob = selection.logicalJob;
           const action = worklistAction(selection);
           return (
-            <li key={selection.id}>
+            <li key={selection.bindingId}>
               <label>
                 <input
                   type="checkbox"
                   aria-label={`Select ${mediaDescription(selection)}`}
-                  checked={checkedSelectionIds.has(selection.id)}
+                  checked={checkedBindingIds.has(selection.bindingId)}
                   disabled={
                     isSaving ||
                     isInWorklist ||
@@ -488,8 +488,8 @@ function EncodeWorklistPanel({
 }: {
   isSaving: boolean;
   onClear(): void;
-  onPath(selectionId: DiscSelectionId, outputPath: string): void;
-  onRemove(selectionId: DiscSelectionId): void;
+  onPath(bindingId: string, outputPath: string): void;
+  onRemove(bindingId: string): void;
   rows: readonly EncodeWorklistRow[];
 }) {
   return (
@@ -533,7 +533,7 @@ function EncodeWorklistPanel({
               const logicalJob = row.selection.logicalJob;
               const action = worklistAction(row.selection);
               return (
-                <tr key={row.selection.id}>
+                <tr key={row.selection.bindingId}>
                   <td data-label="Media Item">
                     <strong>{title}</strong>
                     {row.selection.mediaYear === null
@@ -573,7 +573,7 @@ function EncodeWorklistPanel({
                           logicalJob !== null
                         }
                         onChange={(event) =>
-                          onPath(row.selection.id, event.currentTarget.value)}
+                          onPath(row.selection.bindingId, event.currentTarget.value)}
                       />
                     </label>
                     {logicalJob === null
@@ -611,7 +611,7 @@ function EncodeWorklistPanel({
                       type="button"
                       disabled={isSaving}
                       aria-label={`Remove ${title} from worklist`}
-                      onClick={() => onRemove(row.selection.id)}
+                      onClick={() => onRemove(row.selection.bindingId)}
                     >
                       Remove
                     </button>
@@ -674,8 +674,8 @@ export function EncodeJobsView({
     }
   }, [loadedQuery]);
 
-  const checkedSelectionIds = new Set(
-    checkedSelections.map((selection) => selection.id),
+  const checkedBindingIds = new Set(
+    checkedSelections.map((selection) => selection.bindingId),
   );
   const worklistSelectionIds = new Set(
     worklistRows.map((row) => row.selection.id),
@@ -851,7 +851,7 @@ export function EncodeJobsView({
 
               <EncodeSelectionPicker
                 checkedSelectionCount={checkedSelections.length}
-                checkedSelectionIds={checkedSelectionIds}
+                checkedBindingIds={checkedBindingIds}
                 isSaving={isSaving}
                 onAddSelected={onAddSelected}
                 onToggleSelection={onToggleSelection}
@@ -1075,7 +1075,10 @@ async function requestEncodeJobRequeue(
         Accept: "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ action: "preview_requeue", encodeJobId }),
+      body: JSON.stringify({
+        action: "preview_requeue", encodeJobId,
+        bindingId: binding?.bindingId, completedRevisionId: binding?.completedRevisionId,
+      }),
     });
     if (!previewResponse.ok) {
       throw new Error(await errorMessage(
@@ -1208,21 +1211,21 @@ function useEncodeWorklist({
   const [summary, setSummary] = useState<EncodeQueueSummary | null>(null);
 
   function updateRow(
-    selectionId: DiscSelectionId,
+    bindingId: string,
     update: Partial<Omit<EncodeWorklistRow, "selection">>,
   ) {
     setRows((current) => current.map((row) =>
-      row.selection.id === selectionId ? { ...row, ...update } : row
+      row.selection.bindingId === bindingId ? { ...row, ...update } : row
     ));
   }
 
   function markRowQueued(
-    selectionId: DiscSelectionId,
+    bindingId: string,
     logicalJob: LogicalEncodeJob,
     profile: EncodeProfileOption,
   ) {
     setRows((current) => current.map((row) =>
-      row.selection.id === selectionId
+      row.selection.bindingId === bindingId
         ? {
             ...row,
             selection: { ...row.selection, logicalJob },
@@ -1292,7 +1295,7 @@ function useEncodeWorklist({
     ).length;
     try {
       for (const row of actionableRows) {
-        updateRow(row.selection.id, {
+        updateRow(row.selection.bindingId, {
           status: "queueing",
           error: null,
           attemptedProfile: profile,
@@ -1328,10 +1331,10 @@ function useEncodeWorklist({
           } else {
             throw new Error("Encode Job is no longer actionable");
           }
-          markRowQueued(row.selection.id, queuedJob, profile);
+          markRowQueued(row.selection.bindingId, queuedJob, profile);
         } catch (error) {
           failed += 1;
-          updateRow(row.selection.id, {
+          updateRow(row.selection.bindingId, {
             status: "failed",
             error: error instanceof Error
               ? error.message.slice(0, 512)
@@ -1380,14 +1383,14 @@ function useEncodeWorklist({
       setSummary(null);
     },
     queue: () => void queueRows(),
-    remove(selectionId: DiscSelectionId) {
+    remove(bindingId: string) {
       setRows((current) =>
-        current.filter((row) => row.selection.id !== selectionId)
+        current.filter((row) => row.selection.bindingId !== bindingId)
       );
     },
-    setPath(selectionId: DiscSelectionId, outputPath: string) {
+    setPath(bindingId: string, outputPath: string) {
       setRows((current) => current.map((row) =>
-        row.selection.id === selectionId &&
+        row.selection.bindingId === bindingId &&
           row.selection.logicalJob === null &&
           rowIsUnresolved(row)
           ? { ...row, outputPath }
@@ -1396,10 +1399,8 @@ function useEncodeWorklist({
     },
     toggle(selection: EncodeSelectionOption, checked: boolean) {
       setCheckedSelections((current) => checked
-        ? current.some((candidate) => candidate.id === selection.id)
-          ? current
-          : [...current, selection]
-        : current.filter((candidate) => candidate.id !== selection.id));
+        ? [...current.filter((candidate) => candidate.id !== selection.id), selection]
+        : current.filter((candidate) => candidate.bindingId !== selection.bindingId));
     },
   };
 }

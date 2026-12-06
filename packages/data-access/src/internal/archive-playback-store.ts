@@ -9,6 +9,7 @@ import type {
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { canonicalJson } from "../canonical-json.js";
 import type { DiscCatalogState } from "../disc-catalog.js";
+import { createDiscSelectionSourceIdentity, discSelectionSourceDescription } from "../disc-selection-source-identity.js";
 import { DomainInvariantError, RecordNotFoundError } from "../errors.js";
 import { assessmentHasUnknownSourceImpact, type DvdTitleDamageAssessmentRecord } from "../dvd-title-damage-assessment.js";
 import type { DvdStructuralCheckpoint } from "../dvd-structural-assessment.js";
@@ -487,8 +488,13 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         if (completedRevisionId === null || playback.admissionReasons.length > 0) return [];
         return playback.items.flatMap((binding) => {
           const discSelectionId = selectionIdsByBinding.get(binding.id);
-          return discSelectionId === undefined || binding.readinessReasons.length > 0
-            ? [] : [{ bindingId: binding.id, completedRevisionId, discSelectionId, label: binding.mapping.label }];
+          if (discSelectionId === undefined || !binding.playback || binding.readinessReasons.length > 0) return [];
+          const { titleNumber, chapterStart, chapterEnd } = binding.playback;
+          const identity = createDiscSelectionSourceIdentity(chapterStart === null || chapterEnd === null
+            ? { kind: "dvd_title", titleNumber }
+            : { kind: "dvd_chapters", titleNumber, chapterStart, chapterEnd });
+          return [{ bindingId: binding.id, completedRevisionId, discSelectionId, label: binding.mapping.label,
+            sourceDescription: discSelectionSourceDescription(identity) }];
         });
       });
     },

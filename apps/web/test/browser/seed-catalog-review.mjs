@@ -20,8 +20,6 @@ import {
   DVD_RECOVERY_EVIDENCE_FORMAT,
 } from "@rip-dvd/data-access";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
-import { createRawDvdContentIdHasher } from "@rip-dvd/data-access/dvd-content-id";
-import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 
 const databasePath = process.env.RIP_DVD_DATABASE_PATH;

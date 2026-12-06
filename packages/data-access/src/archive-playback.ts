@@ -108,6 +108,12 @@ export interface EncodeCatalogBinding {
   completedRevisionId: string;
 }
 
+export interface EncodeQueueCandidate extends EncodeCatalogBinding {
+  discSelectionId: DiscSelectionId;
+  label: string | null;
+  sourceDescription: string;
+}
+
 export interface ArchiveEncodingSource {
   archiveId: OriginalDiscArchiveId;
   playback: ArchivePlaybackSnapshot;
@@ -117,7 +123,7 @@ export interface ArchiveEncodingSource {
 export interface ArchivePlaybackReadAccess {
   read(id: OriginalDiscArchiveId): ArchivePlaybackSnapshot;
   readEncodingSource(id: OriginalDiscArchiveId): ArchiveEncodingSource | null;
-  listEncodingCandidates(): (EncodeCatalogBinding & { discSelectionId: DiscSelectionId; label: string | null })[];
+  listEncodingCandidates(): EncodeQueueCandidate[];
   encodingContextForRevision(revisionId: string): {
     archiveIds: OriginalDiscArchiveId[];
     completed: boolean;

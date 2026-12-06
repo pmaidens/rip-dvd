@@ -680,7 +680,8 @@ Repeated pairs retain their submitted positions. On `encode-readiness <archive-i
 `catalog.bindings` reports the current completed revision and the readiness
 and source decision for each saved playback binding. Copy the current pair
 into a fresh enqueue request. Use `encode-requeue-preview` for the applicable pair,
-source decision and replacement acknowledgement on an existing job. When
+source decision and replacement acknowledgement on an existing job. Pass both
+binding flags to preview a specific current binding for that job. When
 `expectedSourceDecision` contains a decision, pass it as JSON using `--source-decision`.
 
 `inspect encode-jobs [id]` gives status, failure reports, actions, and history.
@@ -963,21 +964,20 @@ returns all blocking reasons, and unavailable inspection succeeds with JSON
 Inspect source readiness with `rip-dvd encode-readiness <archive-id>`. Omit the
 archive ID to list archive choices, using `--offset <n>` for later pages.
 The result reports current evidence identities, every blocker in priority
-order, and each selection's concrete content, assessment and acceptance.
-`sourceReady` describes source evidence only. New-format admission remains
-closed even when the source is ready. Historical archives return
-`applicable: false` and retain their existing encoding path.
+order, and each saved playback binding's content, assessment and acceptance.
+`sourceReady` describes source evidence only. Admission for
+`dvd-recovery-evidence-v1` remains closed even when the source is ready. The
+legacy `selections` field remains available for inspecting selection evidence.
 
-For evidence-format archives, `encode-readiness <archive-id>` returns
-`selections[].expectedSourceDecision`. Pass that complete object as JSON in
-`encode-enqueue --source-decision '<object>'`. Requeue preview returns the same
-object for `encode-requeue --source-decision '<object>'`. Requests require the
-reviewed checkpoint, concrete selection, assessment and applicable acceptance
-identities. Stale requests return current identities and every current blocker
+Use `catalog.bindings[].current` to get the binding ID, completed revision
+and `expectedSourceDecision` for fresh enqueue. When that decision is present,
+pass it as JSON using `encode-enqueue --source-decision '<object>'`. For
+requeue, use the pair and decision from `encode-requeue-preview`. The decision
+records the reviewed checkpoint, concrete content, assessment and applicable
+acceptance identities. Stale requests return current identities and blockers
 without queueing work. Mutation keys bind these identities as well as output
 settings. Matching source decisions survive compression-only changes and
-ordinary retries. New-format admission remains closed until the full core path
-passes its release gate.
+ordinary retries.
 
 Encode Job inspection includes `claimSnapshots` and a `claimSnapshotPage` with
 `limit`, `offset`, and `nextOffset`. Each new-format winning claim retains its

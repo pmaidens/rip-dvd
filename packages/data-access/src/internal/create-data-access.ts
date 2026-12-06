@@ -2692,7 +2692,14 @@ export function createDataAccessInternal(
       select
         ? as has_completed_encode,
         ? as search_pattern,
-        ? as eligible_ids
+        ? as bindings
+    ),
+    requested_binding as materialized (
+      select
+        json_extract(value, '$.discSelectionId') as selection_id,
+        json_extract(value, '$.bindingId') as binding_id,
+        json_extract(value, '$.sourceDescription') as source_description
+      from json_each((select bindings from requested_selection))
     ),
     completed_selection_history as (
       select distinct history_job.disc_selection_id
@@ -2704,6 +2711,7 @@ export function createDataAccessInternal(
     eligible_selection as (
       select
         disc_selection.id,
+        requested_binding.binding_id,
         reviewed_archive.catalog_reviewed_at,
         rip_dvd_normalize_media_item_title(media_item.title)
           as normalized_media_title,
@@ -2711,12 +2719,12 @@ export function createDataAccessInternal(
         rip_dvd_normalize_media_item_title(
           media_item.title || ' ' ||
           coalesce(cast(media_item.year as text), '') || ' ' ||
-          rip_dvd_disc_selection_source_description(
+          coalesce(requested_binding.source_description, rip_dvd_disc_selection_source_description(
             disc_selection.kind,
             disc_selection.title_number,
             disc_selection.chapter_start,
             disc_selection.chapter_end
-          )
+          ))
         ) as searchable_details,
         case when completed_selection_history.disc_selection_id is null
           then 0 else 1 end as has_completed_encode
@@ -2727,13 +2735,14 @@ export function createDataAccessInternal(
         on media_item.id = disc_selection.media_item_id
       left join completed_selection_history
         on completed_selection_history.disc_selection_id = disc_selection.id
+      left join requested_binding on requested_binding.selection_id = disc_selection.id
       where disc_selection.is_catalog_active = 1
         and reviewed_archive.catalog_review_outcome =
           'reviewed_with_selections'
         and reviewed_archive.legacy_cutover_pending = 0
         and (
-          (select eligible_ids from requested_selection) is null or
-          disc_selection.id in (select value from json_each((select eligible_ids from requested_selection)))
+          (select bindings from requested_selection) is null or
+          requested_binding.binding_id is not null
         )
         ${dvdRecoveryEvidenceEncodeExclusion.rawSql}
     ),
@@ -2764,6 +2773,7 @@ export function createDataAccessInternal(
     queue_page as (
       select
         id,
+        binding_id,
         catalog_reviewed_at,
         normalized_media_title,
         media_year
@@ -2776,14 +2786,16 @@ export function createDataAccessInternal(
           then normalized_media_title end,
         case when requested_selection.has_completed_encode = 1
           then media_year end,
-        id
+        id,
+        binding_id
       limit ? offset ?
     )
     select
       queue_counts.not_encoded,
       queue_counts.re_encode,
       matching_count.total,
-      queue_page.id
+      queue_page.id,
+      queue_page.binding_id
     from queue_counts
     cross join matching_count
     cross join requested_selection
@@ -2795,7 +2807,8 @@ export function createDataAccessInternal(
         then queue_page.normalized_media_title end,
       case when requested_selection.has_completed_encode = 1
         then queue_page.media_year end,
-      queue_page.id
+      queue_page.id,
+      queue_page.binding_id
   `);
 
   function getCatalogReviewCoverage(
@@ -25000,7 +25013,7 @@ export function createDataAccessInternal(
         const pageRows = encodeQueueDiscSelectionPageStatement.all(
           options.historyGroup === "re_encode" ? 1 : 0,
           searchPattern,
-          options.discSelectionIds === undefined ? null : JSON.stringify(options.discSelectionIds),
+          options.bindings === undefined ? null : JSON.stringify(options.bindings),
           limit,
           offset,
         ) as unknown as Array<{
@@ -25008,15 +25021,14 @@ export function createDataAccessInternal(
           re_encode: number;
           total: number;
           id: DiscSelectionId | null;
+          binding_id: string | null;
         }>;
         const countRow = pageRows[0];
         const counts = {
           notEncoded: countRow?.not_encoded ?? 0,
           reEncode: countRow?.re_encode ?? 0,
         };
-        const selectionIds = pageRows.flatMap((row) =>
-          row.id === null ? [] : [row.id]
-        );
+        const selectionIds = [...new Set(pageRows.flatMap(({ id }) => id === null ? [] : [id]))];
         const selectionById = new Map(
           (selectionIds.length === 0
             ? []
@@ -25028,15 +25040,6 @@ export function createDataAccessInternal(
               .map(toDiscSelection))
             .map((selection) => [selection.id, selection]),
         );
-        const selections = selectionIds.map((id) => {
-          const selection = selectionById.get(id);
-          if (!selection) {
-            throw new DomainInvariantError(
-              `Encode queue Disc Selection ${id} disappeared during hydration`,
-            );
-          }
-          return selection;
-        });
         // The page is bounded to 100 selections. Rank their history in one
         // scan instead of running a correlated self-scan for every job.
         const historicalJobIds = selectionIds.length === 0
@@ -25120,12 +25123,15 @@ export function createDataAccessInternal(
         );
 
         return {
-          selections: selections.map((selection) => {
+          selections: pageRows.flatMap(({ id, binding_id }) => {
+            if (id === null) return [];
+            const selection = requireRow(selectionById.get(id), "Encode queue Disc Selection", id);
             const priorCompletedJob =
               priorCompletedJobsBySelectionId.get(selection.id) ?? null;
             const logicalJob =
               logicalJobsBySelectionId.get(selection.id) ?? null;
-            return {
+            return [{
+              ...(binding_id === null ? {} : { bindingId: binding_id }),
               selection,
               hasCompletedEncode: priorCompletedJob !== null,
               priorCompletedJob: priorCompletedJob === null
@@ -25148,7 +25154,7 @@ export function createDataAccessInternal(
                     status: logicalJob.status,
                     queueAvailable: isEncodeJobSafelyTerminal(logicalJob),
                   },
-            };
+            }];
           }),
           counts,
           total: countRow?.total ?? 0,

@@ -427,8 +427,8 @@ const commandDefinitions = [
   {
     name: "encode-requeue-preview",
     description: "Preview the current consequences of requeueing an Encode Job.",
-    usage: "rip-dvd encode-requeue-preview --encode-job-id <id>",
-    inputs: { arguments: [], options: ["--encode-job-id"] },
+    usage: "rip-dvd encode-requeue-preview --encode-job-id <id> [--binding-id <id> --completed-revision-id <id>]",
+    inputs: { arguments: [], options: ["--encode-job-id", ...encodeBindingOptions] },
     example: "rip-dvd encode-requeue-preview --encode-job-id <id>",
   },
   {
@@ -2610,7 +2610,7 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
     "encode-queue": ["--history-group", "--query", "--encoding-profile-id", "--selection-offset", "--profile-offset"],
     "encode-resolve": ["--encoding-profile-id", ...encodeBindingOptions],
     "encode-enqueue": ["--key", ...encodeBindingOptions, "--encoding-profile-id", "--output-path", "--priority", "--source-decision"],
-    "encode-requeue-preview": ["--encode-job-id"],
+    "encode-requeue-preview": ["--encode-job-id", ...encodeBindingOptions],
     "encode-requeue": ["--key", "--encode-job-id", ...encodeBindingOptions, "--output-path", "--priority", "--revision", "--acknowledge", "--source-decision"],
     "encode-cancel": ["--key", "--encode-job-id"],
   };
@@ -2660,6 +2660,8 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
       if (name === "encode-requeue-preview") {
         return await operations.previewEncodeRequeue({
           encodeJobId: encodeId(options, "--encode-job-id"),
+          bindingId: options.get("--binding-id")?.[0],
+          completedRevisionId: options.get("--completed-revision-id")?.[0],
           mediaLibraryPath: mediaLibraryPath!,
           originalsLibraryPath: io.originalsLibraryPath?.() ?? "",
         });

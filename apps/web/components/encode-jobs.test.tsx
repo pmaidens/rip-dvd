@@ -647,7 +647,7 @@ describe("EncodeJobsView", () => {
       outputPath.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(onWorklistPath).toHaveBeenCalledWith(
-      selection.id,
+      selection.bindingId,
       "/media/movies/Operator choice.mkv",
     );
 

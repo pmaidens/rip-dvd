@@ -19,7 +19,7 @@ import {
 
 import { defaultArchiveImageOwnership, type ArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import {
-  createEncodingBindingReader, describeEncodingBindings, encodeCheckpointKey, EncodeBindingRejectedError,
+  createEncodingBindingReader, describeEncodingBindings, encodeCheckpointKey, encodeJobBindingMismatch, EncodeBindingRejectedError,
   InvalidEncodeJobInputError, observeEncodingCheckpoints, parseEncodeBinding,
   requiredEncodeId, requireEligibleEncodingBinding, unavailableEncodingProfile, unreadableEncodingBinding, type EncodeSourceContext,
 } from "./encode-binding.js";
@@ -105,6 +105,7 @@ export async function enqueueEncodeJob(
   let discSelectionId: DiscSelectionId;
   try {
     const initial = read(context);
+    if (!initial.targetKnown) throw new RecordNotFoundError("Playback binding", catalogBinding.bindingId);
     verified = await observeEncodingCheckpoints(access, context, [initial.current]);
     discSelectionId = requireEligibleEncodingBinding(verified === context ? initial : read(verified), expectedSourceDecision);
   } catch (error) {
@@ -195,23 +196,34 @@ export async function requeueEncodeJob(
 
 export async function previewEncodeRequeue(
   access: DataAccess,
-  input: { encodeJobId: unknown; mediaLibraryPath: string; originalsLibraryPath?: string },
+  input: { encodeJobId: unknown; bindingId?: unknown; completedRevisionId?: unknown;
+    mediaLibraryPath: string; originalsLibraryPath?: string },
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
 ) {
   const encodeJobId = requiredEncodeId(input.encodeJobId) as EncodeJobId;
+  const requested = input.bindingId === undefined && input.completedRevisionId === undefined
+    ? null : parseEncodeBinding({ bindingId: input.bindingId, completedRevisionId: input.completedRevisionId });
   const read = (context: EncodeSourceContext) => access.readConsistentSnapshot((snapshot) => {
     const job = snapshot.encodeJobs.find(encodeJobId);
     if (job === null) throw new RecordNotFoundError("Encode Job", encodeJobId);
     const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId], includeHistorical: true });
-    const source = selection && snapshot.archivePlayback.readEncodingSource(selection.originalDiscArchiveId);
-    const binding = source?.playback.items.find(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId);
-    const readiness = source && describeEncodingBindings(snapshot, source, context)(binding);
+    const source = requested === null && selection
+      ? snapshot.archivePlayback.readEncodingSource(selection.originalDiscArchiveId) : null;
+    const candidates = source?.playback.items.filter(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId) ?? [];
+    const binding = candidates.find(({ id }) => id === job.catalogBinding?.bindingId) ?? candidates[0];
+    const readiness = requested === null
+      ? source && describeEncodingBindings(snapshot, source, context)(binding)
+      : createEncodingBindingReader(snapshot, context)(requested, selection?.originalDiscArchiveId);
     const reasons = [...(readiness?.blockingReasons ?? [])];
-    if (source === null) {
+    if (!readiness && selection) {
       reasons.push(unreadableEncodingBinding);
-    } else if (!binding && reasons.length === 0) {
-      reasons.push({ code: "ENCODE_JOB_BINDING_UNAVAILABLE",
-        message: "No current binding matches this Encode Job's original playback and Media Item.", details: {} });
+    } else if (readiness?.discSelectionId != null && readiness.discSelectionId !== job.discSelectionId) {
+      reasons.push(encodeJobBindingMismatch);
+    } else if (readiness?.discSelectionId == null && reasons.length === 0) {
+      reasons.push({
+        code: "ENCODE_JOB_BINDING_UNAVAILABLE",
+        message: "No current binding matches this Encode Job's original playback and Media Item.", details: {},
+      });
     }
     const [profile] = snapshot.encodingProfiles.list({ ids: [job.encodingProfileId] });
     if (!profile || !isQueueEligibleProfile(profile)) {
@@ -228,10 +240,10 @@ export async function previewEncodeRequeue(
       replacesOutput,
       outputPath: replacesOutput ? job.outputPath : null,
       acknowledgementRequired: replacesOutput,
-      bindingId: binding?.id ?? null,
-      completedRevisionId: source?.playback.expected.completedRevisionId ?? null,
+      bindingId: readiness?.current?.bindingId ?? null,
+      completedRevisionId: readiness?.current?.completedRevisionId ?? null,
       current: readiness?.current ?? null,
-      expectedSourceDecision: readiness?.current.expectedSourceDecision ?? null,
+      expectedSourceDecision: readiness?.current?.expectedSourceDecision ?? null,
       available: reasons.length === 0,
       blockingReasons: reasons,
     };
@@ -300,9 +312,9 @@ export function readQueueOptions(
       requireQueueEligibleProfile(snapshot, encodingProfileId);
     }
     const bindings = snapshot.archivePlayback.listEncodingCandidates();
-    const bindingsBySelectionId = new Map(bindings.map(({ discSelectionId, ...binding }) => [discSelectionId, binding]));
+    const bindingsById = new Map(bindings.map((binding) => [binding.bindingId, binding]));
     const selectionPage = snapshot.encodeJobs.listQueueDiscSelections({
-      discSelectionIds: [...bindingsBySelectionId.keys()],
+      bindings,
       historyGroup,
       encodingProfileId,
       query,
@@ -350,7 +362,7 @@ export function readQueueOptions(
       counts: selectionPage.counts,
       selections: selectionPage.selections.map((queueSelection) => {
         const selection = queueSelection.selection;
-        const { label, ...pair } = bindingsBySelectionId.get(selection.id)!;
+        const { bindingId, completedRevisionId, label, sourceDescription } = bindingsById.get(queueSelection.bindingId!)!;
         const recovery = snapshot.catalog.findArchiveRecovery(
           selection.originalDiscArchiveId,
         );
@@ -454,13 +466,12 @@ export function readQueueOptions(
               };
         return {
           id: selection.id,
-          ...pair,
+          bindingId,
+          completedRevisionId,
           mediaItemId: selection.mediaItemId,
           mediaTitle: mediaItem?.title ?? "Unknown Media Item",
           mediaYear: mediaItem?.year ?? null,
-          sourceDescription: discSelectionSourceDescription(
-            selection.sourceIdentity,
-          ),
+          sourceDescription,
           ...(recoveryConflict === null
             ? {}
             : { currentWork: recoveryConflict.current }),

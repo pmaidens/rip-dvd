@@ -1618,14 +1618,16 @@ and `settings`, or `sourceProfileId` and `settings`. `GET` with
 
 ### Queue Encode Jobs
 
-The operations dashboard's Queue Encode Jobs workspace lists only active Disc
-Selections from completed catalog reviews and active DVD video Encoding Profile
-versions. Choose one of each and an absolute final `.mkv` path inside
-`RIP_DVD_MEDIA_LIBRARY_PATH`. Queueing the same Disc Selection and profile
-version again returns the existing logical Encode Job. If that job is failed,
-completed, or cancelled, the same request leaves its terminal state and
-recorded output unchanged, so a delayed submission retry cannot trigger another
-encode. The Encode Jobs dashboard exposes Cancel queued encode for work that has
+The Encoding worklist lists current playback bindings from completed Disc
+Catalog revisions alongside active DVD video Encoding Profile versions. Choose
+a binding and profile, then confirm an absolute final `.mkv` path inside
+`RIP_DVD_MEDIA_LIBRARY_PATH`. The binding must resolve to an unambiguous active
+Disc Selection for the reviewed content. Admission for
+`dvd-recovery-evidence-v1` remains closed. Queueing the same eligible source
+and profile version again returns the existing logical Encode Job. The same
+mutation key and inputs recover the original result after a lost response. Use
+an explicit requeue to retry a terminal job. The Encode Jobs dashboard exposes
+Cancel queued encode for work that has
 not started and Request cancellation for running HandBrake work. A running
 request is stored and displayed as Cancellation requested until the worker has
 stopped the process and quarantined its attempt partial. The dashboard receives
@@ -1640,9 +1642,10 @@ until recovery owns that same lock and Linux process and open-inode inspection
 confirms the prior HandBrake output is inactive; cleanup and ownership release
 then proceed through the same token-fenced cancellation transition.
 A cancelled re-encode keeps the reservation when it protects an existing final.
-Cancelled jobs expose deliberate requeue only while their Disc Selection remains
-active and its Catalog Review is complete. The dashboard also exposes explicit
-Retry encode and Re-encode actions for failed and completed jobs. An explicit
+The dashboard exposes explicit requeue actions for eligible cancelled, failed,
+and completed jobs. Requeue requires a current binding and completed revision
+for the job's original Disc Selection. The preview reports those identities,
+the applicable source decision, and blockers. An explicit
 requeue of a completed job, or of a failed replacement that still owns its prior
 final, keeps its authoritative output path and path reservation. Keyed web and
 CLI requeues reject a different path for these jobs and require a current
@@ -1685,29 +1688,47 @@ for ordinary initial jobs. Corrected lineage may retain multiple same-profile
 jobs for one active selection, with one distinct successor per predecessor.
 The dashboard shows the referenced profile version with queued, running,
 cancellation-requested, completed, failed, and cancelled state.
-`GET /api/encode-jobs` defaults to the `not_encoded` history group; callers use
-`historyGroup=re_encode` for selections with finalized Encode history. It
-returns exact page-independent counts for both groups and pages at most 100
-eligible Disc Selections within the chosen group with `selectionOffset`.
+`GET /api/encode-jobs` defaults to the `not_encoded` history group. Use
+`historyGroup=re_encode` for bindings with finalized Encode history. The route
+returns exact page-independent counts for both groups. Use `selectionOffset`
+to page through up to 100 eligible bindings at a time. Each row includes
+`bindingId` and `completedRevisionId`.
 An optional single `query` searches the complete chosen group before paging by
 the normalized displayed Media Item title, year, and DVD source description.
 The trimmed query is limited to 256 characters and must contain a letter or
 number; empty, repeated, overlong, and punctuation-only query parameters return
 HTTP 400. Group counts remain unfiltered, while `page.total` reports matches for
-the active query. Not-encoded results are ordered by newest catalog review,
-then Disc Selection ID; re-encode results are ordered by normalized Media Item
-title, year, then Disc Selection ID. These stable orders apply before the
-offset and 100-row page limit.
-`encodingProfileId` adds the matching ordinary logical job for each selection,
+the active query. Not-encoded results are ordered by newest catalog review.
+Re-encode results are ordered by normalized Media Item title and year. Both
+groups use the source Disc Selection identity to break ties before paging.
+Bindings that share a Disc Selection are ordered by binding ID.
+`encodingProfileId` adds the matching ordinary logical job for each binding,
 while prior completion metadata identifies a finalized job and its Encoding
 Profile version. Active DVD video Encoding Profile versions page
 independently in batches of 100 with `profileOffset`. The `page` and
 `profilePage` metadata keep every option in both history groups reachable
-without an unbounded response.
-`POST /api/encode-jobs` queues or returns the logical job. A trusted
-`PATCH /api/encode-jobs` command explicitly cancels queued work, requests safe
-cancellation of running work, or requeues an eligible terminal job. Mutations
-require the same trusted Origin and Host checks as archive approval.
+without an unbounded response. To resolve specific bindings, send
+`encodingProfileId` and up to 100 pairs of `resolveBindingId` and
+`resolveCompletedRevisionId`. The nth binding goes with the nth revision.
+`resolvedBindings` preserves the submitted order and repetitions and reports
+current readiness for each pair. Resolution uses its own request without
+queue filters.
+
+`POST /api/encode-jobs` queues or returns the logical job. Supply `mutationKey`,
+`bindingId`, `completedRevisionId`, `encodingProfileId`, and `outputPath`.
+Include `expectedSourceDecision` when the current binding reports one. An
+unknown enqueue target returns HTTP 404. To
+preview a requeue, send `PATCH /api/encode-jobs` with
+`action: "preview_requeue"` and `encodeJobId`. Include both `bindingId` and
+`completedRevisionId` to preview a specific current binding for the job.
+Submit `action: "requeue"` with
+the job ID, mutation key, current pair, and applicable source decision. When
+the preview requires replacement acknowledgement, include its `revision` as
+`expectedRevision` and set `acknowledgeReplacement` to `true`. A stale pair or
+source decision returns HTTP 409 with current facts and blockers. Send
+`action: "cancel"` with the job ID and mutation key to cancel queued work or
+request safe cancellation of running work. Mutations require the same trusted
+Origin and Host checks as archive approval.
 
 The encode worker atomically claims up to
 `RIP_DVD_ENCODE_WORKER_CONCURRENCY` queued jobs, resolves each job's immutable
