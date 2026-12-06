@@ -1,3 +1,4 @@
+import type { DataAccess, DiscRecordId } from "@rip-dvd/data-access";
 import { expect, it } from "vitest";
 
 import { seedMovie } from "../../../../operator-cli/src/disc-catalog-lifecycle.test-support";
@@ -8,6 +9,42 @@ import { readDiscCatalogRoute } from "./[id]/route";
 import { listDiscCatalogsRoute } from "./route";
 
 const origin = "http://rip-dvd.test";
+
+it("loads only the requested page of catalog details and retains CLI paging parity", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    seedMovie(access, "Synthetic Orchard").complete("save_draft", "synthetic-orchard-draft");
+    seedMovie(access, "Synthetic Harbour").complete("complete", "synthetic-harbour-completed");
+    const readIds: DiscRecordId[] = [];
+    const observed: DataAccess = {
+      ...access,
+      readConsistentSnapshot: (read) => access.readConsistentSnapshot((snapshot) => read({
+        ...snapshot,
+        discCatalog: { ...snapshot.discCatalog, read(id) {
+          readIds.push(id);
+          return snapshot.discCatalog.read(id);
+        } },
+      })),
+    };
+    const url = `${origin}/api/disc-catalogs?limit=1`;
+    const first = await listDiscCatalogsRoute(new Request(url), () => observed);
+    expect(first.status).toBe(200);
+    const page = await first.json();
+    expect(page).toMatchObject({ count: 2, items: [expect.anything()], nextCursor: expect.any(String) });
+    expect(readIds).toEqual([page.items[0].discRecordId]);
+    const second = await listDiscCatalogsRoute(new Request(`${url}&cursor=${page.nextCursor}`), () => observed);
+    expect(second.status).toBe(200);
+    const remaining = await second.json();
+    expect(remaining).toMatchObject({ count: 2, items: [expect.anything()], nextCursor: null });
+    expect(readIds).toEqual([page.items[0].discRecordId, remaining.items[0].discRecordId]);
+    const cli = await fixture.run(["disc-catalog", "list", "--limit", "1", "--cursor", page.nextCursor]);
+    expect(cli).toMatchObject({ exitCode: 0, result: remaining });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
 
 it("returns the CLI lifecycle reads and exact correction receipt through trusted HTTP", async () => {
   const fixture = createOperatorWorkflowFixture();

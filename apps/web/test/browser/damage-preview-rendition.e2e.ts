@@ -10,12 +10,12 @@ const sampleCase = process.env.RIP_DVD_PREVIEW_BROWSER_CASE ?? "complete";
 const burn = process.env.RIP_DVD_PREVIEW_BROWSER_BURN_SUBTITLE;
 if (!["compatible", "incompatible", "audio_conversion", "video_format", "subtitles"].includes(variant) || !["complete", "partial", "stale", "longclip", "missing", "conversion_failure"].includes(sampleCase)) throw new Error("Unknown synthetic preview browser case.");
 if (burn !== undefined && (variant !== "subtitles" || !["2", "3"].includes(burn))) throw new Error("Synthetic subtitle cases use stream 2 or 3.");
-let seeded: { id: string; requestId: string; identity: string; variant: string; sampleCase: string; burnSubtitleIndex?: number; conversionKind: string; durationSeconds: number; reviewed: boolean };
+let seeded: { id: string; requestId: string; identity: string; variant: string; sampleCase: string; burnSubtitleIndex?: number; conversionKind: string; durationSeconds: number; archiveId: string };
 test.beforeAll(async () => {
   const manifest = process.env.RIP_DVD_PREVIEW_BROWSER_FIXTURE ?? join(root, "seeded.json");
   if (existsSync(manifest)) {
     seeded = JSON.parse(readFileSync(manifest, "utf8"));
-    if (!/^[a-f0-9-]{36}$/.test(seeded.id) || !/^damage-preview-v1\.[a-f0-9-]{36}\.0$/.test(seeded.identity) || seeded.variant !== variant || seeded.sampleCase !== sampleCase || seeded.burnSubtitleIndex !== (burn === undefined ? undefined : Number(burn))) throw new Error("The synthetic preview manifest does not match this browser case.");
+    if (!/^[a-f0-9-]{36}$/.test(seeded.archiveId) || !/^[a-f0-9-]{36}$/.test(seeded.id) || !/^damage-preview-v1\.[a-f0-9-]{36}\.0$/.test(seeded.identity) || seeded.variant !== variant || seeded.sampleCase !== sampleCase || seeded.burnSubtitleIndex !== (burn === undefined ? undefined : Number(burn))) throw new Error("The synthetic preview manifest does not match this browser case.");
     return;
   }
   if (process.env.RIP_DVD_PREVIEW_BROWSER_FIXTURE) throw new Error("The supplied synthetic preview manifest is missing.");
@@ -43,17 +43,13 @@ test.beforeAll(async () => {
       if (record.status !== "failed" || record.media !== null || record.reason?.code !== "RENDITION_CONVERSION_FAILED") throw new Error("The synthetic conversion failure did not fail as expected. Use incompatible media for this case.");
     } else if (record.status !== "complete" || !record.media) throw new Error("Synthetic preview rendition generation did not complete.");
     if (sampleCase === "missing") unlinkSync(record.media!.path);
-    const archive = access.catalog.listOriginalDiscArchives({ ids: [preview.seeded.archive.id] })[0]!;
     seeded = { id: record.id, requestId: preview.id, identity: preview.identity, variant, sampleCase, conversionKind: record.conversion.kind, durationSeconds,
-      reviewed: archive.catalogReviewedAt !== null, ...(burn === undefined ? {} : { burnSubtitleIndex: Number(burn) }) };
+      archiveId: preview.seeded.archive.id, ...(burn === undefined ? {} : { burnSubtitleIndex: Number(burn) }) };
   } finally { access.close(); }
   writeFileSync(manifest, JSON.stringify(seeded));
 });
 async function openSample(page: Page) {
-  await page.goto("/catalog");
-  if (seeded.reviewed) await page.getByRole("button", { name: "Reviewed", exact: true }).click();
-  await page.getByRole("button", { name: seeded.reviewed ? "Open review" : "Review catalog", exact: true }).first().click();
-  await page.getByRole("tab", { name: "Damage decision" }).click();
+  await page.goto(`/discs/archives/${seeded.archiveId}/review`);
   const preview = page.getByRole("region", { name: "Damage Preview", exact: true });
   await page.evaluate(({ identity, id }) => sessionStorage.setItem(`damage-preview-browser-rendition:${identity}`, id), seeded);
   await preview.getByLabel("Damage Preview request identity").fill(seeded.requestId);

@@ -292,8 +292,14 @@ printf '%s\n' "$(invoke artwork-language get)" | assert_json_fields 'language=en
 claim_inventory="$(invoke inspect encode-jobs)"
 printf '%s\n' "$claim_inventory" | assert_json_fields 'schemaVersion=1' 'kind=encode-jobs' 'items.length=0'
 
-catalog_review_queue="$(invoke catalog-review list)"
-printf '%s\n' "$catalog_review_queue" | assert_json_fields 'schemaVersion=1' 'items.length=0'
+for retired in catalog-review disc-selection; do
+  set +e
+  retired_result="$(invoke "$retired" show synthetic-missing-archive)"
+  retired_status=$?
+  set -e
+  [ "$retired_status" -eq 2 ]
+  printf '%s\n' "$retired_result" | assert_json_fields 'error.code=LEGACY_COMMAND_RETIRED'
+done
 
 readiness_help="$(invoke help encode-readiness)"
 printf '%s\n' "$readiness_help" | assert_json_fields 'schemaVersion=1'

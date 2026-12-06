@@ -9,7 +9,7 @@ import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.
 import { settleDamagePreviewMedia } from "./damage-preview.test-support.js";
 import { seedProvedPreviewOutput } from "./damage-preview-source-retention.test-support.js";
 import { openEncodeSourceTestAccess } from "./encode-source-decision.test-support.js";
-import { acceptReadinessContent, assessmentMappings } from "./encoding-readiness.test-support.js";
+import { seedLegacyDamageAcceptance, assessmentMappings } from "./encoding-readiness.test-support.js";
 import { publishSyntheticClaim } from "./encode-output-provenance.test-support.js";
 import { withdrawClaimAcceptance } from "./encode-claim.test-support.js";
 
@@ -223,7 +223,7 @@ it("proves an explicitly acknowledged retained normal generation independently o
     const replacement = access.catalog.completeCatalogReviewWithReplacements(seeded.archive.id,
       access.catalog.listOriginalDiscArchives({ ids: [seeded.archive.id] })[0]!.updatedAt, "reviewed_with_selections",
       [{ predecessorEncodeJobId: claim.id, encodingProfileId: seeded.profile.id, outputPath: claim.outputPath }]).replacementEncodeJobs[0]!;
-    expect(await acceptReadinessContent(fixture, seeded.archive.id, [], "synthetic-replacement-retention-acceptance")).toMatchObject({ exitCode: 0 });
+    await seedLegacyDamageAcceptance(fixture, seeded.archive.id, { mutationKey: "synthetic-replacement-retention-acceptance" });
     const readiness = (await fixture.run(["encode-readiness", seeded.archive.id])).result as EncodingReadiness;
     const expectedSourceDecision = readiness.selections[0]!.expectedSourceDecision;
     const db = new DatabaseSync(fixture.databasePath);

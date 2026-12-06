@@ -18,7 +18,6 @@ function emptySnapshot(generatedAt: string): DashboardSnapshot {
     archiveJobs: { status: "loaded", items: [] },
     workerIncidents: { status: "loaded", items: [] },
     encodeJobs: { status: "loaded", items: [] },
-    catalogReview: { status: "loaded", items: [] },
   };
 }
 
@@ -47,32 +46,6 @@ afterEach(() => {
 });
 
 describe("watchDashboardActivity", () => {
-  it("keeps HTTP and live activity on the requested catalog review page", async () => {
-    const snapshot = emptySnapshot("2026-08-03T19:30:00.000Z");
-    const cursor = "v1.older.1785804600000.00000000-0000-4000-8000-000000000001";
-    const loadSnapshot = vi.fn(async (_cursor: string | null) => snapshot);
-    const eventSource = {
-      onerror: null,
-      onopen: null,
-      addEventListener: vi.fn(),
-      close: vi.fn(),
-    };
-    const openEventSource = vi.fn((_cursor: string | null) => eventSource);
-
-    const stop = watchDashboardActivity({
-      catalogReviewCursor: cursor,
-      loadSnapshot,
-      openEventSource,
-      onSnapshot: vi.fn(),
-      onInitialLoadError: vi.fn(),
-    });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(loadSnapshot).toHaveBeenCalledWith(cursor);
-    expect(openEventSource).toHaveBeenCalledWith(cursor);
-    stop();
-  });
 
   it("retains HTTP title details when activity events carry disc summaries", async () => {
     const detailed = emptySnapshot("2026-07-26T16:00:00.000Z");
@@ -1395,26 +1368,6 @@ describe("watchDashboardActivity", () => {
             progressPhase: null,
             progressPercent: 18,
             progressEtaSeconds: null,
-          },
-        ],
-      },
-      catalogReview: {
-        status: "loaded",
-        items: [
-          {
-            id: "review-1",
-            discLabel: "REVIEW_DISC",
-            discKind: "dvd",
-            archiveFormat: "iso",
-            integrity: "unknown",
-            badSectorCount: null,
-            badAreaCount: null,
-            badSectorRanges: null,
-            archivedAt: "2026-07-26T15:00:00.000Z",
-            catalogReviewedAt: null,
-            catalogReviewOutcome: "needs_review",
-            mappedMediaItemCount: 0,
-            mappedMediaItemTitles: [],
           },
         ],
       },

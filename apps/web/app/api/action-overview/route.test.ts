@@ -90,7 +90,8 @@ describe("Action overview API", () => {
         expect.objectContaining({ label: "Action Overview (2001)" }),
       ]),
     );
-    expect(body.catalogReviews).toEqual({ count: 0, items: [] });
+    expect(body.archiveReviews).toEqual({ count: 0, items: [] });
+    expect(body.cataloging).toEqual({ count: 0, items: [] });
     expect(body.filesystemProblems).toMatchObject({ count: 2 });
     expect(body.filesystemProblems.items).toEqual(
       expect.arrayContaining([

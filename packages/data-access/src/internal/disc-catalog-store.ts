@@ -75,20 +75,28 @@ function inferredMovieSubject(reader: Reader, state: DiscCatalogState): {
   };
 }
 
-export function readDiscCatalogLayout(reader: Reader, id: DiscRecordId): DiscCatalogLayout | null {
-  const observation = reader.select({
-    fingerprint: discRecords.dvdMetadataFingerprint,
-    scan: sql<unknown>`coalesce(${discInspectionScans.scanData}, ${detectedDiscs.scanData})`,
-  }).from(discRecords)
-    .innerJoin(discInspections, eq(discInspections.discRecordId, discRecords.id))
+function latestLayoutScan(reader: Reader, id: DiscRecordId | SQLWrapper) {
+  const scan = sql<unknown>`coalesce(${discInspectionScans.scanData}, ${detectedDiscs.scanData})`;
+  return reader.select({ scan }).from(discInspections)
     .leftJoin(discInspectionScans, eq(discInspectionScans.discInspectionId, discInspections.id))
     .leftJoin(detectedDiscs, and(eq(detectedDiscs.id, discInspections.detectedDiscId),
       eq(detectedDiscs.discKind, "dvd"), lte(detectedDiscs.detectedAt, discInspections.completedAt)))
-    .where(and(eq(discRecords.id, id),
-      sql`coalesce(${discInspectionScans.scanData}, ${detectedDiscs.scanData}) is not null`))
-    .orderBy(desc(discInspections.completedAt), desc(discInspections.id)).limit(1).get();
-  const decoded = observation && decodeDvdTitleMap(typeof observation.scan === "string" ? JSON.parse(observation.scan) : observation.scan);
-  if (observation && decoded?.titles.length) return catalogLayout(id, observation.fingerprint, decoded.titles);
+    .where(and(eq(discInspections.discRecordId, id), sql`${scan} is not null`))
+    .orderBy(desc(discInspections.completedAt), desc(discInspections.id)).limit(1);
+}
+
+function layoutFromScan(id: DiscRecordId, fingerprint: string, scan: unknown) {
+  const decoded = decodeDvdTitleMap(typeof scan === "string" ? JSON.parse(scan) : scan);
+  return decoded?.titles.length ? catalogLayout(id, fingerprint, decoded.titles) : null;
+}
+
+export function readDiscCatalogLayout(reader: Reader, id: DiscRecordId): DiscCatalogLayout | null {
+  const observation = reader.select({
+    fingerprint: discRecords.dvdMetadataFingerprint,
+    scan: sql<unknown>`(${latestLayoutScan(reader, discRecords.id)})`,
+  }).from(discRecords).where(eq(discRecords.id, id)).get();
+  const layout = observation && layoutFromScan(id, observation.fingerprint, observation.scan);
+  if (layout) return layout;
   return reader.select().from(legacyCatalogLayouts).where(eq(legacyCatalogLayouts.discRecordId, id)).get()?.value ?? null;
 }
 
@@ -325,7 +333,7 @@ function validImportedTarget(
 
 export function reviewContext(
   reader: Reader, active: DiscCatalogRevision, layout: DiscCatalogLayout | null,
-  resolvedSubjectId: MediaItemId | null, identification: DiscIdentificationDecision,
+  resolvedSubjectId: MediaItemId | null, identification: Pick<DiscIdentificationDecision, "identity" | "subjectRevision">,
   checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean,
 ) {
   const layoutIds = new Set(layout?.titles.map((title) => title.layoutTitleId));
@@ -508,21 +516,72 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
 
   const readLegacySelection: DiscCatalogReadAccess["readLegacySelection"] = (id) =>
     database.select().from(legacyCatalogSelectionLinks).where(eq(legacyCatalogSelectionLinks.selectionId, id)).get()?.outcome ?? null;
-  const listCatalogHeads: DiscCatalogReadAccess["listCatalogHeads"] = () => {
-    const activeRevision = alias(discCatalogRevisions, "active_catalog_revision");
-    const migrationIssue = database.select({ id: legacyCatalogSelectionLinks.selectionId })
-      .from(legacyCatalogSelectionLinks)
-      .innerJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, legacyCatalogSelectionLinks.archiveId))
-      .innerJoin(discSelections, eq(discSelections.id, legacyCatalogSelectionLinks.selectionId))
-      .where(and(eq(legacyCatalogAssociation.discRecordId, discRecords.id), eq(discSelections.isCatalogActive, true),
-        sql`json_extract(${legacyCatalogSelectionLinks.outcome}, '$.status') = 'unresolved'`));
-    const updatedAt = sql<Date>`coalesce(${activeRevision.createdAt}, ${discRecords.createdAt})`
-      .mapWith(discRecords.createdAt);
-    return database.select({ id: discRecords.id, updatedAt }).from(discRecords)
+  const activeRevision = alias(discCatalogRevisions, "active_catalog_revision");
+  const catalogUpdatedAt = sql<Date>`coalesce(${activeRevision.createdAt}, ${discRecords.createdAt})`.mapWith(discRecords.createdAt);
+  const migrationIssue = database.select({ id: legacyCatalogSelectionLinks.selectionId })
+    .from(legacyCatalogSelectionLinks)
+    .innerJoin(legacyCatalogAssociation, eq(legacyCatalogAssociation.archiveId, legacyCatalogSelectionLinks.archiveId))
+    .innerJoin(discSelections, eq(discSelections.id, legacyCatalogSelectionLinks.selectionId))
+    .where(and(eq(legacyCatalogAssociation.discRecordId, discRecords.id), eq(discSelections.isCatalogActive, true),
+      sql`json_extract(${legacyCatalogSelectionLinks.outcome}, '$.status') = 'unresolved'`));
+  const activeRevisionJoin = and(eq(activeRevision.discRecordId, discRecords.id),
+    eq(activeRevision.id, sql`coalesce(${discCatalogs.draftRevision}, ${discCatalogs.completedRevisionId})`));
+  const hasCatalogHead = sql`${activeRevision.id} is not null or ${exists(migrationIssue)}`;
+  const listCatalogHeads: DiscCatalogReadAccess["listCatalogHeads"] = () =>
+    database.select({ id: discRecords.id, updatedAt: catalogUpdatedAt }).from(discRecords)
       .leftJoin(discCatalogs, eq(discCatalogs.discRecordId, discRecords.id))
-      .leftJoin(activeRevision, eq(activeRevision.id, sql`coalesce(${discCatalogs.draftRevision}, ${discCatalogs.completedRevisionId})`))
-      .where(sql`${activeRevision.id} is not null or ${exists(migrationIssue)}`)
-      .orderBy(desc(updatedAt), asc(discRecords.id)).all();
+      .leftJoin(activeRevision, activeRevisionJoin).where(hasCatalogHead)
+      .orderBy(desc(catalogUpdatedAt), asc(discRecords.id)).all();
+
+  const listCatalogAttention: DiscCatalogReadAccess["listCatalogAttention"] = () => {
+    const dispositions = database.select({ ordinal: discCatalogDispositions.ordinal }).from(discCatalogDispositions)
+      .where(eq(discCatalogDispositions.revisionId, activeRevision.id));
+    const imported = database.select({ ordinal: discCatalogDispositions.ordinal }).from(discCatalogDispositions)
+      .where(and(eq(discCatalogDispositions.revisionId, activeRevision.id),
+        sql`json_extract(${discCatalogDispositions.value}, '$.evidence.kind') = 'legacy'`));
+    const immediatelyDue = sql`(
+      ${discCatalogs.draftRevision} is not null or ${activeRevision.id} is null
+      or ${activeRevision.identificationRevision} <> cast(${discRecords.identificationSubjectRevision} as text)
+      or json_array_length(${activeRevision.reviewRequiredDispositions}) > 0
+    )`;
+    const rows = database.select({
+      id: discRecords.id,
+      identity: discRecords.identificationIdentity,
+      subjectRevision: discRecords.identificationSubjectRevision,
+      pinnedSubjectId: discCatalogIdentificationSubjects.mediaItemId,
+      activeSubjectId: activeRevision.subjectId,
+      revisionId: activeRevision.id,
+      layoutRevision: activeRevision.layoutRevision,
+      fingerprint: discRecords.dvdMetadataFingerprint,
+      immediatelyDue: sql<boolean>`${immediatelyDue}`.mapWith(Boolean),
+      scan: sql<unknown>`case when not ${immediatelyDue} then (${latestLayoutScan(database, discRecords.id)}) end`,
+      legacyLayoutRevision: sql<string | null>`json_extract(${legacyCatalogLayouts.value}, '$.revision')`,
+      hasDispositions: sql<boolean>`${exists(dispositions)}`.mapWith(Boolean),
+      hasImportedMappings: sql<boolean>`${exists(imported)}`.mapWith(Boolean),
+    }).from(discRecords)
+      .leftJoin(discCatalogs, eq(discCatalogs.discRecordId, discRecords.id))
+      .leftJoin(activeRevision, activeRevisionJoin)
+      .leftJoin(discCatalogIdentificationSubjects, and(eq(discCatalogIdentificationSubjects.discRecordId, discRecords.id),
+      eq(discCatalogIdentificationSubjects.subjectRevision, discRecords.identificationSubjectRevision)))
+      .leftJoin(legacyCatalogLayouts, eq(legacyCatalogLayouts.discRecordId, discRecords.id))
+      .where(hasCatalogHead)
+      .orderBy(desc(catalogUpdatedAt), asc(discRecords.id)).all();
+
+    return rows.filter((row) => {
+      if (row.immediatelyDue) return true;
+      const layout = layoutFromScan(row.id, row.fingerprint, row.scan);
+      if ((layout?.revision ?? row.legacyLayoutRevision) !== row.layoutRevision) return true;
+      const identified = row.identity?.subject;
+      const subjectId = row.pinnedSubjectId ?? (identified?.source === "catalog" ? identified.id : null)
+        ?? (row.identity ? null : row.activeSubjectId);
+      if (subjectId !== row.activeSubjectId && row.hasDispositions) return true;
+      // Native completions validated their dispositions against the saved layout. Imported
+      // mappings can also depend on mutable Media Item hierarchy and retained source proof.
+      if (!row.hasImportedMappings) return false;
+      const active = readRevision(database, row.id, row.revisionId);
+      return active !== null && reviewContext(database, active, layout ?? readDiscCatalogLayout(database, row.id),
+        subjectId, row, dependencies.checkStagedSources).review.length > 0;
+    }).map(({ id, identity }) => ({ id, title: identity?.title ?? null }));
   };
   // A completed revision can carry mappings first staged in an earlier draft.
   // Read the receipt from its ancestry, since later staging can replace live links.
@@ -725,10 +784,10 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
   };
   const readMovieSubject = (state: DiscCatalogState) => inferredMovieSubject(database, state);
   return {
-    readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory, readMovieSubject,
+    readLegacySelection, listCatalogHeads, listCatalogAttention, listCompletedRevisions, readMigrationHistory, readMovieSubject,
     readFrom: read,
     snapshot: {
-      readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory, readMovieSubject,
+      readLegacySelection, listCatalogHeads, listCatalogAttention, listCompletedRevisions, readMigrationHistory, readMovieSubject,
       read: (id) => read(id, database),
       readWithCarry: (id) => readWithCarry(id, database),
       readRevision: (id, revisionId) => readRevision(database, id, revisionId),

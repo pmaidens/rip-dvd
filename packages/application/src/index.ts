@@ -598,7 +598,8 @@ export function createApplicationOperations(
       previewEncodeRequeue(access, input, dependencies.archiveImageOwnership),
     cancelEncodeJob: (input: Parameters<typeof cancelEncodeJob>[1]) =>
       cancelEncodeJob(access, input),
-    listArchiveReviews: (params: URLSearchParams) => listArchiveReviews(access, params),
+    listArchiveReviews: (params: URLSearchParams) =>
+      access.readConsistentSnapshot((snapshot) => listArchiveReviews(snapshot, params)),
     readArchiveReview: (archiveId: string, params?: URLSearchParams) => readArchiveReview(access, archiveId, params),
     planLegacyCatalogMigration: () => planLegacyCatalogMigration(access),
     applyLegacyCatalogMigration: (input: unknown) => applyLegacyCatalogMigration(access, input),
@@ -1372,3 +1373,6 @@ export type DamagePreviewRecreationReview = Awaited<ReturnType<typeof inspectDam
 export * from "./damage-preview-rendition.js";
 
 export { runDiscIdentificationLookup } from "./automatic-disc-identification.js";
+
+export { listArchiveReviews };
+export { readCatalogingAttention } from "./disc-catalog-operations.js";

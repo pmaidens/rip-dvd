@@ -173,7 +173,6 @@ describe("encoding page tabs", () => {
       archiveJobs: { status: "loaded" as const, items: [] },
       workerIncidents: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [completed] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
     const fetcher = vi.fn(async () =>
       inspectedOutputResponse(
@@ -236,7 +235,6 @@ describe("encoding page tabs", () => {
       archiveJobs: { status: "loaded" as const, items: [] },
       workerIncidents: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [completed] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
     vi.stubGlobal("fetch", vi.fn(async () =>
       inspectedOutputResponse(
@@ -294,7 +292,6 @@ describe("encoding page tabs", () => {
       archiveJobs: { status: "loaded" as const, items: [] },
       workerIncidents: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [job] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const identity = decodeURIComponent(String(input).split("/").at(-1)!);
@@ -371,7 +368,6 @@ describe("encoding page tabs", () => {
       archiveJobs: { status: "loaded" as const, items: [] },
       workerIncidents: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [job] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
     const fetcher = vi.fn(async (request: RequestInfo | URL) => {
       const offset = new URL(String(request), "http://localhost").searchParams
@@ -473,7 +469,6 @@ describe("encoding page tabs", () => {
       archiveJobs: { status: "loaded" as const, items: [] },
       workerIncidents: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [first, second] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
     const pending = new Map<string, (response: Response) => void>();
     const fetcher = vi.fn((input: RequestInfo | URL) =>
@@ -543,7 +538,6 @@ describe("encoding page tabs", () => {
         archiveJobs: { status: "loaded" as const, items: [] },
         workerIncidents: { status: "loaded" as const, items: [] },
         encodeJobs: { status: "loaded" as const, items: [completed] },
-        catalogReview: { status: "loaded" as const, items: [] },
       };
       const fetcher = vi.fn()
         .mockResolvedValueOnce(inspectedOutputResponse(
@@ -642,7 +636,6 @@ describe("encoding page tabs", () => {
         status: "loaded",
         items: encodeStatuses.map(encodeJob),
       },
-      catalogReview: { status: "loaded", items: [] },
     };
     vi.mocked(watchDashboardActivity).mockImplementation(
       ({ onSnapshot, onStreamStatus }) => {

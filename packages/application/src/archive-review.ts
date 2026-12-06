@@ -1,4 +1,5 @@
 import {
+  archiveBoundaryEvidenceFromRecord,
   archiveReviewSourceRevision,
   ArchivePlaybackError,
   ArchiveReviewRearchiveError,
@@ -65,10 +66,6 @@ function requireArchive(snapshot: ConsistentReadAccess, id: OriginalDiscArchiveI
   return archive;
 }
 
-const unsupported = {
-  code: "UNSUPPORTED_ARCHIVE_EVIDENCE_FORMAT",
-  message: "These decisions require a committed DVD Recovery checkpoint. Use the existing Catalog Review controls for legacy archives.",
-};
 const checkpointUnavailable = {
   code: "DVD_CHECKPOINT_UNAVAILABLE",
   message: "The committed checkpoint cannot be read. Inspect the saved archive and Recovery before recording a decision.",
@@ -91,9 +88,15 @@ function readSource(snapshot: ConsistentReadAccess, archive: OriginalDiscArchive
   const recovery = snapshot.catalog.findArchiveRecovery(archive.id);
   const job = checkpointAvailability === "unavailable" ? null : findInitialArchiveJob(snapshot, archive.id, header);
   const choices = header && describeArchiveReviewChoiceAvailability(archive.id, archive.catalogReviewOutcome, job, header, recovery);
-  const unavailable = evidenceFormat !== null || checkpointAvailability === "unavailable" ? checkpointUnavailable : unsupported;
   const actions = (["archive_only", "reopen"] as const).map((action) => {
-    const blocking = choices ? action === "archive_only" ? choices.archiveOnlyReasons : choices.reopenReasons : [unavailable];
+    const blocking = choices ? action === "archive_only" ? choices.archiveOnlyReasons : choices.reopenReasons
+      : evidenceFormat !== null || checkpointAvailability === "unavailable" ? [checkpointUnavailable] : [];
+    if (!choices && blocking.length === 0) {
+      const message = snapshot.catalog.legacyArchiveReviewChoiceBlocker(archive.id, action);
+      return { action, available: message === null, reasons: message === null ? [] : [{
+        code: "ARCHIVE_REVIEW_CHOICE_UNAVAILABLE", message,
+      }] };
+    }
     return {
       action, available: blocking.length === 0,
       reasons: blocking.map((reason) => ({ ...reason, message: reason.message.replaceAll("Catalog Review", "Archive Review") })),
@@ -188,6 +191,9 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
     };
     const evidenceUnavailable = checkpointAvailability === "unavailable";
     const physical = withAuthoritativeDvdArchiveIntegrity(archive, header);
+    const boundary = readAssessment(() => ({ evidence: archiveBoundaryEvidenceFromRecord(archive) }));
+    const activeRearchiveRequest = snapshot.archiveRequests.listForRearchiveSources([id])
+      .find((request) => request.status !== "fulfilled" && request.status !== "cancelled");
     const unavailable = [{ code: "SAVED_EVIDENCE_INVALID", message: "This saved assessment failed consistency checks. Inspect the archive details and check for a newer assessment." }];
     const writtenStructure = evidenceUnavailable ? null : readAssessment(() => snapshot.dvdStructuralAssessments.inspect(id));
     const damage = evidenceUnavailable ? null : readAssessment(() => snapshot.dvdTitleDamageAssessments.inspect(id));
@@ -195,13 +201,18 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       schemaVersion: 1,
       archive: { id, label, discKind: archive.discKind, format: archive.archiveFormat,
         savedAt: archive.archivedAt.toISOString(), integrity: evidenceUnavailable ? "unknown" : physical.integrity,
-        sizeBytes: archive.sizeBytes },
+        sizeBytes: archive.sizeBytes, boundaryEvidence: boundary?.evidence ?? null, boundaryEvidenceUnavailable: boundary === null,
+        badSectorCount: evidenceUnavailable ? null : physical.badSectorCount,
+        badAreaCount: evidenceUnavailable ? null : physical.badAreaCount,
+        badSectorRanges: !evidenceUnavailable && physical.integrity === "watchable_salvage" &&
+          (physical.badSectorRanges?.length ?? 0) <= 32 ? physical.badSectorRanges : null },
       source: {
         detectedDiscId: archive.detectedDiscId,
         archiveJobId: job?.id ?? null,
         archiveRequestId: job?.archiveRequestId ?? null,
         discInspectionId: job?.discInspectionId ?? null,
         rearchiveSourceArchiveId: archive.rearchiveSourceArchiveId,
+        activeRearchiveRequestId: activeRearchiveRequest?.id ?? null,
         continuityRisk: recovery && checkpoint ? snapshot.catalog.hasDvdSourceContinuityRisk(recovery, checkpoint.revision) : null,
       },
       ...catalog,
@@ -233,7 +244,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
   });
 }
 
-export function listArchiveReviews(access: DataAccess, params: URLSearchParams) {
+export function listArchiveReviews(access: ConsistentReadAccess, params: URLSearchParams) {
   queryFields(params, ["view", "query", "outcome", "limit", "cursor"]);
   const view = params.get("view") ?? "needs_review";
   const outcome = params.get("outcome");
@@ -244,29 +255,27 @@ export function listArchiveReviews(access: DataAccess, params: URLSearchParams) 
   const filters = { view, outcome: (outcome ?? undefined) as CompletedCatalogReviewOutcome | undefined, query } as const;
   const limit = limitFor(params);
   const rawCursor = params.get("cursor");
-  return access.readConsistentSnapshot((snapshot) => {
-    const queue = snapshot.catalog.readArchiveReviewQueueRevision(filters);
-    const revision = evidenceBinding([filters, queue.revision]);
-    const cursorMatch = rawCursor?.match(/^([a-f0-9]{64})\.(.+)$/);
-    const cursor = parseCatalogReviewCursor(cursorMatch?.[2] ?? null);
-    if (rawCursor && !cursor) {
-      invalid("Invalid Archive Review list cursor.");
-    }
-    if (cursor && cursorMatch?.[1] !== revision) {
-      throw new ArchiveReviewError("STALE_CURSOR", "The Archive Review list changed. Start from the first page.", { current: { revision } });
-    }
-    const bind = (value: string | null | undefined) => value ? `${revision}.${value}` : null;
-    const page = readCatalogReviewPage(snapshot, { ...filters, limit, cursor: cursor ?? undefined });
-    const items = view === "reviewed" ? [...page.items].reverse() : page.items;
-    return {
-      schemaVersion: 1, view, count: queue.count, revision,
-      items: items.map((archive) => ({
-        id: archive.id, label: archive.discLabel, integrity: archive.integrity,
-        savedAt: archive.archivedAt.toISOString(), reviewOutcome: archive.catalogReviewOutcome,
-      })),
-      previousCursor: bind(page.page?.previousCursor), nextCursor: bind(page.page?.nextCursor),
-    };
-  });
+  const queue = access.catalog.readArchiveReviewQueueRevision(filters);
+  const revision = evidenceBinding([filters, queue.revision]);
+  const cursorMatch = rawCursor?.match(/^([a-f0-9]{64})\.(.+)$/);
+  const cursor = parseCatalogReviewCursor(cursorMatch?.[2] ?? null);
+  if (rawCursor && !cursor) {
+    invalid("Invalid Archive Review list cursor.");
+  }
+  if (cursor && cursorMatch?.[1] !== revision) {
+    throw new ArchiveReviewError("STALE_CURSOR", "The Archive Review list changed. Start from the first page.", { current: { revision } });
+  }
+  const bind = (value: string | null | undefined) => value ? `${revision}.${value}` : null;
+  const page = readCatalogReviewPage(access, { ...filters, limit, cursor: cursor ?? undefined });
+  const items = view === "reviewed" ? [...page.items].reverse() : page.items;
+  return {
+    schemaVersion: 1, view, count: queue.count, revision,
+    items: items.map((archive) => ({
+      id: archive.id, label: archive.discLabel, integrity: archive.integrity,
+      savedAt: archive.archivedAt.toISOString(), reviewOutcome: archive.catalogReviewOutcome,
+    })),
+    previousCursor: bind(page.page?.previousCursor), nextCursor: bind(page.page?.nextCursor),
+  };
 }
 
 function historyCollection(value: string): ArchiveReviewHistoryCollection {
@@ -652,16 +661,22 @@ export function commitArchiveReview(access: DataAccess, archiveId: string, input
   if (body.acknowledge !== true || body.previewToken !== previewToken(id, choice)) invalid("Confirm the preview for this Archive Review decision.");
   const { checkpoint, sourceRevision, archiveReviewRevision } = choice.expected;
   try {
+    if (checkpoint === null) {
+      return access.catalog.recordLegacyArchiveReviewChoice({
+        originalDiscArchiveId: id, choice: choice.action, mutationKey, sourceRevision,
+        catalogRevision: new Date(archiveReviewRevision),
+      });
+    }
     const result = access.catalog.recordCatalogReviewEvidenceChoice({
       originalDiscArchiveId: id, choice: choice.action, mutationKey,
       catalogRevision: new Date(archiveReviewRevision),
-      checkpointRevision: checkpoint?.revision ?? 0,
-      checkpointDigest: checkpoint?.manifestDigest ?? "",
-      archiveReviewSource: { sourceRevision, manifestId: checkpoint?.manifestId ?? null },
+      checkpointRevision: checkpoint.revision,
+      checkpointDigest: checkpoint.manifestDigest,
+      archiveReviewSource: { sourceRevision, manifestId: checkpoint.manifestId },
     });
     return {
       schemaVersion: 1, originalDiscArchiveId: id,
-      decision: { id: result.choiceId, action: result.choice, checkpoint: { ...result.checkpoint, manifestId: checkpoint?.manifestId ?? null },
+      decision: { id: result.choiceId, action: result.choice, checkpoint: { ...result.checkpoint, manifestId: checkpoint.manifestId },
         recovery: result.recovery, recordedAt: result.recordedAt.toISOString() },
       review: { outcome: result.resultingArchive.catalogReviewOutcome, revision: result.resultingArchive.updatedAt.toISOString() },
       affectedIds: { originalDiscArchiveId: id },

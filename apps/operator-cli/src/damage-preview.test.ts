@@ -11,7 +11,7 @@ it("reviews an unmapped title with exact provenance, grouped markers and uncappe
   const fixture = createOperatorWorkflowFixture();
   fixtures.push(fixture);
   const seeded = await seedDamagePreview(fixture);
-  const before = await fixture.run(["catalog-review", "show", seeded.archive.id]);
+  const before = await fixture.run(["archive-review", "show", seeded.archive.id]);
   const response = await fixture.run(["damage-preview", "availability", seeded.archive.id, "--json", JSON.stringify(seeded.input)]);
   expect(response.exitCode).toBe(0);
   expect(response.result).toMatchObject({
@@ -38,7 +38,7 @@ it("reviews an unmapped title with exact provenance, grouped markers and uncappe
     estimatedStorageBytes: null,
     knownUnknowns: expect.arrayContaining([{ code: "STORAGE_ESTIMATE_UNKNOWN", message: expect.any(String) }]),
   });
-  expect(await fixture.run(["catalog-review", "show", seeded.archive.id])).toEqual(before);
+  expect(await fixture.run(["archive-review", "show", seeded.archive.id])).toEqual(before);
   expect(await fixture.run(["damage-preview", "availability", seeded.archive.id, "--json", JSON.stringify(seeded.input)])).toEqual(response);
 });
 

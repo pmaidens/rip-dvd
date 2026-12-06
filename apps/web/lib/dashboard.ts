@@ -1,35 +1,22 @@
 import {
   DISC_INSPECTION_FAILURE_PRESENTATIONS,
   DISC_INSPECTION_PHASE_LABELS,
-  describeCatalogReviewWorkflow,
-  describeArchiveRequestWaitingStatus,
   describeArchiveJobTiming,
   describeDetectedDiscArchiveAction,
   type ArchiveJobTiming,
   encodeOutputArtifactReferences,
   createEncodeRequeueAvailabilityReader,
   isArchiveRequestRetryable,
-  parseCatalogReviewCursor,
-  readCatalogReviewPage,
   readDetectedDiscArchiveRequest,
-  readMediaItemsWithAncestors,
 } from "@rip-dvd/application";
 import { createHash } from "node:crypto";
-import type { PresentedArchiveRequestWaitingStatus } from "@rip-dvd/application";
-import type { CatalogReviewWorkflow } from "@rip-dvd/application";
 import type {
-  ArchiveBoundaryEvidence,
-  ArchiveFormat,
-  ArchiveIntegrity,
   ArchiveJob,
   ArchiveJobStatus,
   ArchiveProgressPhase,
   ArchiveRecovery,
   ArchiveRequest,
   ArchiveRequestStatus,
-  CatalogReviewArchiveListCursor,
-  CatalogReviewArchiveView,
-  CompletedCatalogReviewOutcome,
   ConsistentReadAccess,
   DataAccess,
   DetectedDiscId,
@@ -46,24 +33,17 @@ import type {
   EncodeJobStatus,
   EncodeProgressPhase,
   FilesystemVerificationStatus,
-  MediaItem,
-  OriginalDiscArchive,
-  OriginalDiscArchiveId,
-  UnreadableSectorRange,
   WorkerIncident,
   WorkerIncidentPhase,
   WorkerIncidentReasonCode,
   WorkerIncidentRecoveryArea,
 } from "@rip-dvd/data-access";
 import {
-  archiveBoundaryEvidenceFromRecord,
   isEncodeJobSafelyTerminal,
-  withAuthoritativeDvdArchiveIntegrity,
   WORKER_KINDS,
 } from "@rip-dvd/data-access";
 import {
   decodeDvdTitleMap,
-  MAX_DVD_TITLES,
   type DvdTitle,
 } from "@rip-dvd/data-access/dvd-scan";
 
@@ -93,70 +73,6 @@ export interface DashboardOpticalDrive {
   state: "ready" | "disabled" | "missing";
   lastSeenAt: string;
   currentInspection?: DashboardDiscInspection | null;
-}
-
-export function catalogReviewActivityRevision(
-  archive: Pick<OriginalDiscArchive, "updatedAt">,
-  workflow: CatalogReviewWorkflow | null,
-  affectedWork: readonly Pick<
-    EncodeJob,
-    "id" | "discSelectionId" | "status"
-  >[] = [],
-  mediaItems: readonly Pick<
-    MediaItem,
-    | "id"
-    | "kind"
-    | "parentId"
-    | "title"
-    | "year"
-    | "seasonNumber"
-    | "episodeNumber"
-  >[] = [],
-): string {
-  const recovery = workflow?.current.recovery;
-  const work = recovery?.work;
-  const affectedWorkIdentity = createHash("sha256")
-    .update(JSON.stringify(
-      affectedWork
-        .map((job) => [job.id, job.discSelectionId, job.status])
-        .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
-    ))
-    .digest("base64url")
-    .slice(0, 22);
-  const mediaItemIdentity = createHash("sha256")
-    .update(JSON.stringify(
-      mediaItems
-        .map((item) => [
-          item.id,
-          item.kind,
-          item.parentId,
-          item.title,
-          item.year,
-          item.seasonNumber,
-          item.episodeNumber,
-        ])
-        .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
-    ))
-    .digest("base64url")
-    .slice(0, 22);
-  return createHash("sha256")
-    .update(JSON.stringify([
-      archive.updatedAt.toISOString(),
-      workflow?.current.checkpoint?.revision ?? null,
-      recovery?.id ?? null,
-      recovery?.attemptId ?? null,
-      recovery?.state ?? null,
-      work?.archiveRecoveryId ?? null,
-      work?.originalDiscArchiveId ?? null,
-      work?.attemptId ?? null,
-      work?.status ?? null,
-      workflow?.current.catalogMappingProjectionId ?? null,
-      workflow?.current.titleDamageAssessmentId ?? null,
-      affectedWorkIdentity,
-      mediaItemIdentity,
-    ]))
-    .digest("base64url")
-    .slice(0, 22);
 }
 
 export interface DashboardDiscInspection {
@@ -305,37 +221,6 @@ export interface DashboardWorkerIncident {
   investigation?: DashboardInvestigation;
 }
 
-export interface DashboardCatalogReviewItem {
-  id: string;
-  activityRevision?: string;
-  discLabel: string;
-  discKind: DiscKind;
-  archiveFormat: ArchiveFormat;
-  boundaryEvidence?: ArchiveBoundaryEvidence;
-  integrity: ArchiveIntegrity;
-  badSectorCount: number | null;
-  badAreaCount: number | null;
-  badSectorRanges: readonly UnreadableSectorRange[] | null;
-  archivedAt: string;
-  catalogReviewedAt: string | null;
-  catalogReviewOutcome: "needs_review" | CompletedCatalogReviewOutcome;
-  reviewWorkflow?: CatalogReviewWorkflow;
-  mappedMediaItemCount: number;
-  mappedMediaItemTitles: readonly string[];
-  verificationStatus?: FilesystemVerificationStatus | null;
-  verificationMessage?: string | null;
-  verifiedAt?: string | null;
-  rearchiveRequest?: (DashboardArchiveRequest & {
-    waiting: PresentedArchiveRequestWaitingStatus | null;
-  }) | null;
-}
-
-export interface DashboardPage {
-  limit: number;
-  previousCursor: string | null;
-  nextCursor: string | null;
-}
-
 export type DashboardStatus =
   | DashboardOpticalDrive["state"]
   | DetectedDiscStatus
@@ -346,7 +231,7 @@ export type DashboardStatus =
   | DashboardWorkerIncident["status"];
 
 export type DashboardSectionResult<T> =
-  | { status: "loaded"; items: T[]; page?: DashboardPage }
+  | { status: "loaded"; items: T[] }
   | { status: "error" };
 
 export interface DashboardSnapshot {
@@ -356,70 +241,13 @@ export interface DashboardSnapshot {
   archiveJobs: DashboardSectionResult<DashboardArchiveJob>;
   workerIncidents: DashboardSectionResult<DashboardWorkerIncident>;
   encodeJobs: DashboardSectionResult<DashboardEncodeJob>;
-  catalogReview: DashboardSectionResult<DashboardCatalogReviewItem>;
 }
 
 export interface DashboardSnapshotOptions {
   mediaLibraryPath?: string;
   activityLimit?: number;
-  catalogReviewLimit?: number;
-  catalogReviewCursor?: CatalogReviewArchiveListCursor;
-  catalogReviewView?: CatalogReviewArchiveView;
-  catalogReviewQuery?: string;
-  catalogReviewOutcome?: CompletedCatalogReviewOutcome;
   includeDetectedDiscDetails?: boolean;
   includeInvestigations?: boolean;
-}
-
-export interface DashboardCatalogReviewFilters {
-  view: CatalogReviewArchiveView;
-  query?: string;
-  outcome?: CompletedCatalogReviewOutcome;
-}
-
-export function parseDashboardCatalogReviewCursor(
-  request: Request,
-): CatalogReviewArchiveListCursor | null | undefined {
-  return parseCatalogReviewCursor(
-    new URL(request.url).searchParams.get("catalogReviewCursor"),
-  );
-}
-
-export function parseDashboardCatalogReviewFilters(
-  request: Request,
-): DashboardCatalogReviewFilters | null {
-  const parameters = new URL(request.url).searchParams;
-  const viewValue = parameters.get("catalogReviewView") ?? "needs_review";
-  if (viewValue !== "needs_review" && viewValue !== "reviewed") {
-    return null;
-  }
-  const outcomeValue = parameters.get("catalogReviewOutcome");
-  if (
-    outcomeValue !== null &&
-    outcomeValue !== "reviewed_with_selections" &&
-    outcomeValue !== "archive_only"
-  ) {
-    return null;
-  }
-  const queryValue = parameters.get("catalogReviewQuery");
-  if (
-    (outcomeValue !== null || queryValue !== null) &&
-    viewValue !== "reviewed"
-  ) {
-    return null;
-  }
-  const query = queryValue?.trim();
-  if (
-    queryValue !== null &&
-    (query === "" || queryValue.length > 256)
-  ) {
-    return null;
-  }
-  return {
-    view: viewValue,
-    ...(query === undefined ? {} : { query }),
-    ...(outcomeValue === null ? {} : { outcome: outcomeValue }),
-  };
 }
 
 type SourceResult<T> =
@@ -676,7 +504,7 @@ const ENCODE_FAILURE_PRESENTATIONS = {
     explanation:
       "The Encode Worker could not read the selected Original Disc Archive or its catalog input.",
     suggestedAction:
-      "Verify the Original Disc Archive and Catalog Review, then retry the Encode Job.",
+      "Verify the Original Disc Archive and its Archive Review, then retry the Encode Job.",
   },
   invalid_configuration: {
     explanation:
@@ -1110,11 +938,6 @@ function readDashboardSnapshotRecords(
   {
     activityLimit,
     mediaLibraryPath,
-    catalogReviewLimit = activityLimit,
-    catalogReviewCursor,
-    catalogReviewView = "needs_review",
-    catalogReviewQuery,
-    catalogReviewOutcome,
     includeDetectedDiscDetails = true,
     includeInvestigations = true,
   }: DashboardSnapshotOptions = {},
@@ -1312,18 +1135,6 @@ function readDashboardSnapshotRecords(
           { limit: DASHBOARD_ENCODE_OUTPUT_ARTIFACT_LIMIT },
         )
   );
-  const archiveSource = readSource(() =>
-    readCatalogReviewPage(access, {
-      view: catalogReviewView,
-      limit: catalogReviewLimit,
-      cursor: catalogReviewCursor,
-      query: catalogReviewQuery,
-      outcome: catalogReviewOutcome,
-    }),
-  );
-  const persistedCatalogReviewArchives = archiveSource.status === "loaded"
-    ? archiveSource.value.items
-    : [];
   const relevantSelectionIds = encodeJobSource.status === "error"
     ? []
     : encodeJobSource.value.map((job) => job.discSelectionId);
@@ -1331,108 +1142,6 @@ function readDashboardSnapshotRecords(
     access.catalog.listDiscSelections({
       ids: [...new Set(relevantSelectionIds)],
     }),
-  );
-  const evidenceArchiveIds = [...new Set([
-    ...persistedCatalogReviewArchives.map((archive) => archive.id),
-    ...(selectionSource.status === "loaded"
-      ? selectionSource.value.map((selection) =>
-          selection.originalDiscArchiveId
-        )
-      : []),
-  ])];
-  const evidenceHeadersByArchiveId =
-    access.catalog.findDvdArchiveEvidenceHeaders(evidenceArchiveIds);
-  const catalogReviewArchives = persistedCatalogReviewArchives.map(
-    (archive) => withAuthoritativeDvdArchiveIntegrity(
-      archive,
-      evidenceHeadersByArchiveId.get(archive.id) ?? null,
-    ),
-  );
-  const catalogReviewWorkflowEvidenceSource = readSource(() =>
-    access.catalog.readDvdCatalogReviewWorkflowEvidence(
-      catalogReviewArchives.map((archive) => ({
-        originalDiscArchiveId: archive.id,
-        evidenceHeader: evidenceHeadersByArchiveId.get(archive.id) ?? null,
-      })),
-    ));
-  const catalogReviewBoundEvidenceSource = readSource(() =>
-    (() => {
-      const archiveIds = catalogReviewArchives.map((archive) => archive.id);
-      if (archiveIds.length === 0) {
-        return new Map();
-      }
-      const selections = access.catalog.listDiscSelections({
-        originalDiscArchiveIds: archiveIds,
-        limit: Math.max(1, archiveIds.length * MAX_DVD_TITLES),
-      });
-      const affectedWork = access.encodeJobs
-        .listActiveForOriginalDiscArchives({
-          originalDiscArchiveIds: archiveIds,
-          limit: MAX_DVD_TITLES * 8,
-        });
-      const mediaItems = readMediaItemsWithAncestors(
-        access.catalog,
-        selections.map((selection) => selection.mediaItemId),
-      );
-      const mediaItemById = new Map(mediaItems.map((item) => [item.id, item]));
-      const selectionsByArchiveId = new Map<
-        OriginalDiscArchiveId,
-        typeof selections
-      >();
-      for (const selection of selections) {
-        const grouped = selectionsByArchiveId.get(
-          selection.originalDiscArchiveId,
-        ) ?? [];
-        grouped.push(selection);
-        selectionsByArchiveId.set(selection.originalDiscArchiveId, grouped);
-      }
-      const workBySelectionId = new Map<
-        (typeof selections)[number]["id"],
-        typeof affectedWork
-      >();
-      for (const job of affectedWork) {
-        const grouped = workBySelectionId.get(job.discSelectionId) ?? [];
-        grouped.push(job);
-        workBySelectionId.set(job.discSelectionId, grouped);
-      }
-      return new Map(catalogReviewArchives.map((archive) => {
-        const archiveSelections = selectionsByArchiveId.get(archive.id) ?? [];
-        const archiveMediaItems: MediaItem[] = [];
-        const seenMediaItemIds = new Set<MediaItem["id"]>();
-        let pendingMediaItemIds = archiveSelections.map((selection) =>
-          selection.mediaItemId
-        );
-        while (pendingMediaItemIds.length > 0) {
-          const level = [...new Set(pendingMediaItemIds)]
-            .filter((id) => !seenMediaItemIds.has(id))
-            .map((id) => mediaItemById.get(id))
-            .filter((item): item is MediaItem => item !== undefined);
-          level.forEach((item) => seenMediaItemIds.add(item.id));
-          archiveMediaItems.push(...level);
-          pendingMediaItemIds = level.flatMap((item) =>
-            item.parentId === null ? [] : [item.parentId]
-          );
-        }
-        return [archive.id, {
-          affectedWork: archiveSelections.flatMap((selection) =>
-            workBySelectionId.get(selection.id) ?? []
-          ),
-          mediaItems: archiveMediaItems,
-        }] as const;
-      }));
-    })()
-  );
-  const rearchiveRequestSource = readSource(() =>
-    access.archiveRequests.listForRearchiveSources(
-      catalogReviewArchives.map((archive) => archive.id),
-    )
-  );
-  const rearchiveJobSource = readSource(() =>
-    rearchiveRequestSource.status === "error"
-      ? []
-      : access.archiveJobs.listLatestForRequests(
-          rearchiveRequestSource.value.map((request) => request.id),
-        )
   );
   const relevantDetectedDiscIds =
     activityLimit === undefined
@@ -1444,7 +1153,6 @@ function readDashboardSnapshotRecords(
           ...(archiveJobSource.status === "loaded"
             ? archiveJobSource.value.map((job) => job.detectedDiscId)
             : []),
-          ...catalogReviewArchives.map((archive) => archive.detectedDiscId),
         ];
   const linkedDetectedDiscSource =
     activityLimit === undefined
@@ -2026,105 +1734,6 @@ function readDashboardSnapshotRecords(
         }),
       );
 
-  const catalogReview =
-    archiveSource.status === "error" ||
-      rearchiveRequestSource.status === "error" ||
-      rearchiveJobSource.status === "error" ||
-      catalogReviewBoundEvidenceSource.status === "error" ||
-      catalogReviewWorkflowEvidenceSource.status === "error"
-      ? unavailable<DashboardCatalogReviewItem>()
-      : {
-          status: "loaded" as const,
-          items: catalogReviewArchives.map((archive) => {
-            const workflowEvidence = catalogReviewWorkflowEvidenceSource.value.get(
-              archive.id,
-            );
-            if (workflowEvidence === undefined) {
-              throw new Error(
-                "Catalog Review workflow evidence is unavailable",
-              );
-            }
-            const reviewWorkflow = describeCatalogReviewWorkflow(
-              access,
-              archive.id,
-              workflowEvidence,
-            );
-            const boundaryEvidence =
-              archiveBoundaryEvidenceFromRecord(archive);
-            const rearchiveRequest = rearchiveRequestSource.value
-              .filter((request) =>
-                request.rearchiveSourceArchiveId === archive.id
-              )
-              .toSorted((left, right) => {
-                const leftActive = !["fulfilled", "cancelled"].includes(
-                  left.status,
-                );
-                const rightActive = !["fulfilled", "cancelled"].includes(
-                  right.status,
-                );
-                if (leftActive !== rightActive) {
-                  return leftActive ? -1 : 1;
-                }
-                return right.updatedAt.getTime() - left.updatedAt.getTime() ||
-                  right.id.localeCompare(left.id);
-              })[0];
-            const latestRearchiveJob = rearchiveRequest === undefined
-              ? undefined
-              : rearchiveJobSource.value.find(
-                  (job) => job.archiveRequestId === rearchiveRequest.id,
-                );
-            const boundEvidence = catalogReviewBoundEvidenceSource.value.get(
-              archive.id,
-            );
-            return {
-              id: archive.id,
-              activityRevision: catalogReviewActivityRevision(
-                archive,
-                reviewWorkflow,
-                boundEvidence?.affectedWork ?? [],
-                boundEvidence?.mediaItems ?? [],
-              ),
-              discLabel: archive.discLabel,
-              discKind: archive.discKind,
-              archiveFormat: archive.archiveFormat,
-              ...(boundaryEvidence === null ? {} : { boundaryEvidence }),
-              integrity: archive.integrity,
-              badSectorCount: archive.badSectorCount,
-              badAreaCount: archive.badAreaCount,
-              badSectorRanges: archive.badSectorRanges,
-              archivedAt: archive.archivedAt.toISOString(),
-              catalogReviewedAt:
-                archive.catalogReviewedAt?.toISOString() ?? null,
-              catalogReviewOutcome: archive.catalogReviewOutcome,
-              ...(reviewWorkflow === null ? {} : { reviewWorkflow }),
-              mappedMediaItemCount: archive.mappedMediaItemCount,
-              mappedMediaItemTitles: archive.mappedMediaItemTitles,
-              verificationStatus: archive.verificationStatus,
-              verificationMessage: archive.verificationMessage,
-              verifiedAt: archive.verifiedAt?.toISOString() ?? null,
-              rearchiveRequest: rearchiveRequest === undefined
-                ? null
-                : {
-                    id: rearchiveRequest.id,
-                    status: rearchiveRequest.status,
-                    attemptCount: latestRearchiveJob?.attemptOrdinal ?? 0,
-                    latestFailureDetail:
-                      archiveJobFailure(latestRearchiveJob),
-                    waiting: describeArchiveRequestWaitingStatus(
-                      access.archiveRequests.waitingStatus(
-                        rearchiveRequest.id,
-                      ),
-                    ),
-                    createdAt: rearchiveRequest.createdAt.toISOString(),
-                    updatedAt: rearchiveRequest.updatedAt.toISOString(),
-                  },
-            };
-          }),
-          ...(archiveSource.value.page === undefined
-            ? {}
-            : { page: archiveSource.value.page }),
-        };
-
   return {
     generatedAt: observedAt.toISOString(),
     opticalDrives,
@@ -2132,7 +1741,6 @@ function readDashboardSnapshotRecords(
     archiveJobs,
     workerIncidents,
     encodeJobs,
-    catalogReview,
   };
 }
 

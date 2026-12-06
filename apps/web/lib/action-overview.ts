@@ -1,3 +1,4 @@
+import { listArchiveReviews, readCatalogingAttention } from "@rip-dvd/application";
 import type {
   ConsistentReadAccess,
   DataAccess,
@@ -23,7 +24,8 @@ export interface ActionOverviewSnapshot {
   discApprovals: ActionOverviewCategory;
   archiveRequestsNeedingAttention: ActionOverviewCategory;
   failedEncodes: ActionOverviewCategory;
-  catalogReviews: ActionOverviewCategory;
+  cataloging: ActionOverviewCategory;
+  archiveReviews: ActionOverviewCategory;
   filesystemProblems: ActionOverviewCategory;
 }
 
@@ -80,9 +82,8 @@ function readSnapshot(access: ConsistentReadAccess): ActionOverviewSnapshot {
   const failedEncodeJobs = allEncodeJobs.filter(
     (job) => job.status === "failed",
   );
-  const catalogReviewArchives = allArchives.filter(
-    (archive) => archive.catalogReviewOutcome === "needs_review",
-  );
+  const cataloging = readCatalogingAttention(access, PREVIEW_LIMIT);
+  const archiveReviews = listArchiveReviews(access, new URLSearchParams({ limit: String(PREVIEW_LIMIT) }));
   const archiveProblems = allArchives.filter((archive) =>
     isFilesystemProblem(archive.verificationStatus),
   );
@@ -94,7 +95,6 @@ function readSnapshot(access: ConsistentReadAccess): ActionOverviewSnapshot {
     ...new Set([
       ...archiveRequestsNeedingAttention.map((request) => request.detectedDiscId),
       ...archiveJobsNotAdvancing.map((archiveJob) => archiveJob.detectedDiscId),
-      ...catalogReviewArchives.map((archive) => archive.detectedDiscId),
       ...archiveProblems.map((archive) => archive.detectedDiscId),
     ]),
   ];
@@ -161,15 +161,11 @@ function readSnapshot(access: ConsistentReadAccess): ActionOverviewSnapshot {
         occurredAt: job.updatedAt,
       })),
     ),
-    catalogReviews: category(
-      catalogReviewArchives.map((archive) => ({
-        id: archive.id,
-        label:
-          discsById.get(archive.detectedDiscId)?.volumeLabel ??
-          "Unlabeled disc",
-        occurredAt: archive.archivedAt,
-      })),
-    ),
+    cataloging,
+    archiveReviews: {
+      count: archiveReviews.count,
+      items: archiveReviews.items.map(({ id, label }) => ({ id, label: label || "Unlabelled disc" })),
+    },
     filesystemProblems: category([
       ...archiveProblems.map((archive) => ({
         id: `original_disc_archive:${archive.id}`,

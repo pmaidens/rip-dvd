@@ -236,7 +236,7 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
             <div><dt>Source-Continuity Risk</dt><dd>{archive.sourceContinuityRisk === null ? "Unavailable" :
               archive.sourceContinuityRisk ? "Recorded" : "No recorded risk"}</dd></div>
             <div><dt>Encoding eligibility</dt><dd>{archive.encodingEligibility.state === "selection_specific" ?
-              "Check the Disc Selection" : archive.encodingEligibility.state}</dd></div>
+              "Check playback bindings in Archive Review" : archive.encodingEligibility.state}</dd></div>
             {insertion.archiveRecovery && <div><dt>Archive Recovery</dt><dd>{insertion.archiveRecovery.status.replaceAll("_", " ")}</dd></div>}
             {insertion.archiveRecovery?.faultCode && <div><dt>Recovery fault</dt>
               <dd>{insertion.archiveRecovery.faultCode.toLowerCase().replaceAll("_", " ")}</dd></div>}

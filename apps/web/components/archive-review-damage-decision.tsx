@@ -7,7 +7,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { DecisionRejection, postDecision } from "./archive-review-request";
-import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
+import { TitleDamageAssessmentEvidence } from "./title-damage-assessment-evidence";
 import { words } from "./disc-intake-detail-evidence";
 import styles from "./disc-intake-details.module.css";
 
@@ -159,7 +159,7 @@ export function ArchiveReviewDamageDecision({ api, review, refresh, stale }: {
             {bindings.length > 0 && <ul className={styles.evidenceItems}>{bindings.map(({ id, mapping, playback }) =>
               playback && <li key={id}>{mapping.label ?? words(mapping.role)} · {playbackLabel(playback)}</li>)}</ul>}
             {included ? assessmentSnapshot && <div className={styles.damageAssessment}>
-              <CatalogReviewTitleDamageAssessmentEvidence assessment={assessmentSnapshot} />
+              <TitleDamageAssessmentEvidence assessment={assessmentSnapshot} />
             </div>
               : <p>Excluded from this decision.</p>}
           </section>;

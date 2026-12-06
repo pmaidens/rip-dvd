@@ -1,7 +1,5 @@
 import type {
   ArchiveRequestStatus,
-  CatalogReviewArchiveView,
-  CompletedCatalogReviewOutcome,
   DetectedDiscStatus,
 } from "@rip-dvd/data-access";
 
@@ -22,19 +20,13 @@ export interface DashboardEventSource {
 }
 
 interface WatchDashboardActivityOptions {
-  catalogReviewCursor?: string | null;
-  catalogReviewView?: CatalogReviewArchiveView;
-  catalogReviewQuery?: string;
-  catalogReviewOutcome?: CompletedCatalogReviewOutcome;
-  loadSnapshot?: (
-    catalogReviewCursor: string | null,
-  ) => Promise<DashboardSnapshot>;
+  loadSnapshot?: () => Promise<DashboardSnapshot>;
   loadDiscDetails?: (
     id: string,
     detectedAt: string,
     signal: AbortSignal,
   ) => Promise<DashboardDetectedDiscDetails>;
-  openEventSource?: (catalogReviewCursor: string | null) => DashboardEventSource;
+  openEventSource?: () => DashboardEventSource;
   onSnapshot(snapshot: DashboardSnapshot): void;
   onInitialLoadError(): void;
   onStreamStatus?(status: DashboardStreamStatus): void;
@@ -283,49 +275,11 @@ function mergeDiscDetails(
   };
 }
 
-function dashboardActivityUrl(
-  path: "/api/dashboard" | "/api/dashboard/events",
-  catalogReviewCursor: string | null,
-  catalogReviewView: CatalogReviewArchiveView,
-  catalogReviewQuery?: string,
-  catalogReviewOutcome?: CompletedCatalogReviewOutcome,
-): string {
-  const parameters = new URLSearchParams();
-  if (catalogReviewCursor) {
-    parameters.set("catalogReviewCursor", catalogReviewCursor);
-  }
-  if (catalogReviewView !== "needs_review") {
-    parameters.set("catalogReviewView", catalogReviewView);
-  }
-  if (catalogReviewQuery) {
-    parameters.set("catalogReviewQuery", catalogReviewQuery);
-  }
-  if (catalogReviewOutcome) {
-    parameters.set("catalogReviewOutcome", catalogReviewOutcome);
-  }
-  const query = parameters.toString();
-  return query === "" ? path : `${path}?${query}`;
-}
-
-async function loadDashboardSnapshot(
-  catalogReviewCursor: string | null,
-  catalogReviewView: CatalogReviewArchiveView,
-  catalogReviewQuery?: string,
-  catalogReviewOutcome?: CompletedCatalogReviewOutcome,
-): Promise<DashboardSnapshot> {
-  const response = await fetch(
-    dashboardActivityUrl(
-      "/api/dashboard",
-      catalogReviewCursor,
-      catalogReviewView,
-      catalogReviewQuery,
-      catalogReviewOutcome,
-    ),
-    {
-      cache: "no-store",
-      headers: { Accept: "application/json" },
-    },
-  );
+async function loadDashboardSnapshot(): Promise<DashboardSnapshot> {
+  const response = await fetch("/api/dashboard", {
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  });
   if (!response.ok) {
     throw new Error("Dashboard request failed");
   }
@@ -351,21 +305,8 @@ async function loadDashboardDiscDetails(
   return (await response.json()) as DashboardDetectedDiscDetails;
 }
 
-function openDashboardEventSource(
-  catalogReviewCursor: string | null,
-  catalogReviewView: CatalogReviewArchiveView,
-  catalogReviewQuery?: string,
-  catalogReviewOutcome?: CompletedCatalogReviewOutcome,
-): DashboardEventSource {
-  const source = new EventSource(
-    dashboardActivityUrl(
-      "/api/dashboard/events",
-      catalogReviewCursor,
-      catalogReviewView,
-      catalogReviewQuery,
-      catalogReviewOutcome,
-    ),
-  );
+function openDashboardEventSource(): DashboardEventSource {
+  const source = new EventSource("/api/dashboard/events");
   const adapter: DashboardEventSource = {
     onerror: null,
     onopen: null,
@@ -382,31 +323,13 @@ function openDashboardEventSource(
 }
 
 export function watchDashboardActivity({
-  catalogReviewCursor = null,
-  catalogReviewView = "needs_review",
-  catalogReviewQuery,
-  catalogReviewOutcome,
-  loadSnapshot,
+  loadSnapshot = loadDashboardSnapshot,
   loadDiscDetails = loadDashboardDiscDetails,
-  openEventSource,
+  openEventSource = openDashboardEventSource,
   onSnapshot,
   onInitialLoadError,
   onStreamStatus = () => undefined,
 }: WatchDashboardActivityOptions): () => void {
-  const snapshotLoader = loadSnapshot ?? ((cursor) =>
-    loadDashboardSnapshot(
-      cursor,
-      catalogReviewView,
-      catalogReviewQuery,
-      catalogReviewOutcome,
-    ));
-  const eventSourceFactory = openEventSource ?? ((cursor) =>
-    openDashboardEventSource(
-      cursor,
-      catalogReviewView,
-      catalogReviewQuery,
-      catalogReviewOutcome,
-    ));
   let active = true;
   let eventSource: DashboardEventSource | undefined;
   let latestSnapshot: DashboardSnapshot | undefined;
@@ -440,7 +363,7 @@ export function watchDashboardActivity({
       return;
     }
     let successfulRefreshStillMissingInvestigation = false;
-    investigationRefresh = snapshotLoader(catalogReviewCursor)
+    investigationRefresh = loadSnapshot()
       .then((detailed) => {
         if (!active) {
           return;
@@ -586,7 +509,7 @@ export function watchDashboardActivity({
     startNextDetailRefresh();
   };
 
-  void snapshotLoader(catalogReviewCursor)
+  void loadSnapshot()
     .then((snapshot) => {
       if (!active) {
         return;
@@ -600,7 +523,7 @@ export function watchDashboardActivity({
       onSnapshot(snapshot);
       try {
         onStreamStatus("connecting");
-        eventSource = eventSourceFactory(catalogReviewCursor);
+        eventSource = openEventSource();
         eventSource.onerror = () => {
           if (active) {
             hasFreshStreamObservation = false;

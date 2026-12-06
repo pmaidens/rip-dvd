@@ -21,7 +21,7 @@ afterEach(() => {
   current.dispose();
 });
 
-it("diagnoses and recovers a failed fresh preservation before reviewed adoption and replacement", async () => {
+it("diagnoses and retries a failed fresh preservation and locates both saved archive generations", async () => {
   const fingerprint = `dvdmeta-sha256:${"f".repeat(64)}`;
   const archiveBytes = Buffer.alloc(4_096, 17);
   const freshBytes = Buffer.alloc(4_096, 29);
@@ -320,111 +320,13 @@ it("diagnoses and recovers a failed fresh preservation before reviewed adoption 
   }).current.archiveJobs.find(({ status }) => status === "completed")!;
   const targetArchiveId = completedJob.originalDiscArchiveId!;
 
-  const review = await current.run([
-    "catalog-review",
-    "show",
-    targetArchiveId,
-  ]);
-  const proposal = (review.result as {
-    rearchiveProposal: {
-      catalogRevision: string;
-      sourceCatalogRevision: string;
-      mappings: Array<{
-        sourceDiscSelectionId: string;
-        proposedMapping: {
-          label: string | null;
-          mediaItemId: string;
-          sourceIdentity: { kind: "dvd_title"; titleNumber: number };
-        };
-      }>;
-    };
-  }).rearchiveProposal;
-  const proposalInput = {
-    action: "save_rearchive_mapping_proposal",
-    catalogRevision: proposal.catalogRevision,
-    sourceCatalogRevision: proposal.sourceCatalogRevision,
-    mappings: proposal.mappings.map((mapping) => ({
-      sourceDiscSelectionId: mapping.sourceDiscSelectionId,
-      ...mapping.proposedMapping,
-    })),
-  };
-  const saved = await current.run([
-    "catalog-review",
-    "save-rearchive-proposal",
-    targetArchiveId,
-    "--key",
-    "synthetic-parity-proposal-key",
-    "--json",
-    JSON.stringify(proposalInput),
-  ]);
-  expect(saved.exitCode).toBe(0);
-  const savedProposal = (saved.result as {
-    proposal: { catalogRevision: string; sourceCatalogRevision: string };
-  }).proposal;
-
-  const acceptanceInput = {
-    action: "accept_rearchive",
-    catalogRevision: savedProposal.catalogRevision,
-    sourceCatalogRevision: savedProposal.sourceCatalogRevision,
-    replacementEncodes: [{
-      predecessorEncodeJobId: sourceEncodeJobId,
-      encodingProfileId: profileId,
-      outputPath,
-    }],
-  };
-  const preview = await current.run([
-    "catalog-review",
-    "preview-rearchive-acceptance",
-    targetArchiveId,
-    "--json",
-    JSON.stringify(acceptanceInput),
-  ]);
-  expect(preview.result).toMatchObject({
-    state: "available",
-    sourceArchiveId: sourceArchive.id,
-    targetArchiveId,
-    affectedEncodeJobs: [{ id: sourceEncodeJobId, status: "queued" }],
-    consequences: {
-      replacementEncodeCount: 1,
-      replacementEncodes: [{ predecessorEncodeJobId: sourceEncodeJobId }],
-    },
+  const review = await current.run(["archive-review", "show", targetArchiveId]);
+  expect(review).toMatchObject({
+    exitCode: 0,
+    result: { archive: { id: targetArchiveId }, source: { rearchiveSourceArchiveId: sourceArchive.id } },
   });
-  const previewResult = preview.result as {
-    catalogRevision: string;
-    previewToken: string;
-    sourceCatalogRevision: string;
-  };
-  const acceptanceArgs = [
-    "catalog-review",
-    "accept-rearchive",
-    targetArchiveId,
-    "--key",
-    "synthetic-parity-acceptance-key",
-    "--revision",
-    previewResult.catalogRevision,
-    "--source-revision",
-    previewResult.sourceCatalogRevision,
-    "--preview-token",
-    previewResult.previewToken,
-    "--acknowledge",
-    "--json",
-    JSON.stringify(acceptanceInput),
-  ];
-  const accepted = await current.run(acceptanceArgs);
-  expect(accepted.exitCode).toBe(0);
-  expect((await current.run(acceptanceArgs)).result).toEqual(accepted.result);
-  expect(accepted.result).toMatchObject({
-    message: "Re-archive accepted",
-    affectedEncodeJobs: [{ id: sourceEncodeJobId, status: "cancelled" }],
-    replacementEncodeJobs: [{
-      predecessorEncodeJobId: sourceEncodeJobId,
-      status: "queued",
-    }],
-    targetArchive: {
-      id: targetArchiveId,
-      catalogReviewOutcome: "reviewed_with_selections",
-    },
-  });
+  expect(await current.run(["archive-review", "history", sourceArchive.id, "--collection", "encode-jobs"]))
+    .toMatchObject({ exitCode: 0, result: { items: [{ id: sourceEncodeJobId }] } });
 
   expect((await current.run([
     "inspect",
@@ -439,11 +341,11 @@ it("diagnoses and recovers a failed fresh preservation before reviewed adoption 
       references: {
         discSelections: [expect.objectContaining({
           id: sourceSelection.id,
-          catalogStatus: "historical",
+          catalogStatus: "active",
         })],
         encodeJobs: [expect.objectContaining({
           id: sourceEncodeJobId,
-          status: "cancelled",
+          status: "queued",
         })],
       },
     },

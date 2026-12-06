@@ -1,19 +1,14 @@
-import { CATALOG_REVIEW_PAGE_LIMIT } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
-import type {
-  CatalogReviewArchiveListCursor,
-  DataAccess,
-} from "@rip-dvd/data-access";
+import type { DataAccess } from "@rip-dvd/data-access";
 
 import { getDataAccess } from "../../../../lib/data-access";
 import { DASHBOARD_ACTIVITY_HISTORY_LIMIT } from "../../../../lib/dashboard-bounds";
 import {
-  type DashboardCatalogReviewFilters,
-  parseDashboardCatalogReviewFilters,
-  parseDashboardCatalogReviewCursor,
   readDashboardSnapshot,
   type DashboardSnapshot,
 } from "../../../../lib/dashboard";
+
+import { retiredDashboardControls } from "../../../../lib/server/catalog-cutover";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,8 +19,6 @@ const RECONNECT_DELAY_MS = 3_000;
 interface DashboardEventResponseOptions {
   signal: AbortSignal;
   mediaLibraryPath?: string;
-  catalogReviewCursor?: CatalogReviewArchiveListCursor;
-  catalogReviewFilters?: DashboardCatalogReviewFilters;
   pollIntervalMs?: number;
 }
 
@@ -44,8 +37,6 @@ export function createDashboardEventResponse(
   {
     signal,
     mediaLibraryPath,
-    catalogReviewCursor,
-    catalogReviewFilters = { view: "needs_review" },
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   }: DashboardEventResponseOptions,
 ): Response {
@@ -92,11 +83,6 @@ export function createDashboardEventResponse(
         const snapshot = readDashboardSnapshot(access, {
           activityLimit: DASHBOARD_ACTIVITY_HISTORY_LIMIT,
           mediaLibraryPath,
-          catalogReviewLimit: CATALOG_REVIEW_PAGE_LIMIT,
-          catalogReviewCursor,
-          catalogReviewView: catalogReviewFilters.view,
-          catalogReviewQuery: catalogReviewFilters.query,
-          catalogReviewOutcome: catalogReviewFilters.outcome,
           includeDetectedDiscDetails: false,
           includeInvestigations: false,
         });
@@ -143,25 +129,11 @@ export function createDashboardEventRoute(
   getMediaLibraryPath?: () => string,
 ): Response {
   try {
-    const catalogReviewCursor = parseDashboardCatalogReviewCursor(request);
-    if (catalogReviewCursor === null) {
-      return new Response(null, {
-        headers: { "Cache-Control": "no-store" },
-        status: 400,
-      });
-    }
-    const catalogReviewFilters = parseDashboardCatalogReviewFilters(request);
-    if (catalogReviewFilters === null) {
-      return new Response(null, {
-        headers: { "Cache-Control": "no-store" },
-        status: 400,
-      });
-    }
+    const retired = retiredDashboardControls(request);
+    if (retired) return retired;
     return createDashboardEventResponse(getAccess(), {
       signal: request.signal,
       mediaLibraryPath: getMediaLibraryPath?.(),
-      catalogReviewCursor,
-      catalogReviewFilters,
     });
   } catch {
     return new Response(null, {

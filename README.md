@@ -308,34 +308,11 @@ required.
 
 ## Optional TMDB lookup
 
-Set a TMDB v3 API key to let the CLI and web Catalog identify movies and TV
-shows from disc volume labels. Docker Compose forwards the key to both the
-operator CLI and web services.
-
-```bash
-export TMDB_API_KEY="your-api-key"
-rip-dvd catalog-review suggest synthetic-archive-id
-```
-
-For the web Catalog, restart the web service after setting the value:
-
-```bash
-docker compose up -d web
-```
-
-Both Catalog interfaces also accept a TMDB API read access token instead of a
-v3 API key:
-
-```bash
-export TMDB_API_TOKEN="your-api-read-access-token"
-rip-dvd catalog-review suggest synthetic-archive-id
-docker compose up -d web
-```
-
-To choose a specific candidate returned by lookup, repeat `catalog-review
-suggest` with `--tmdb-id <id> --media-type <movie|tv_show>`. Create or update
-manual catalog records through `rip-dvd media-item`; run
-`rip-dvd help media-item` for its JSON inputs.
+Set `TMDB_API_KEY` to a TMDB v3 key or set `TMDB_API_TOKEN` to a read
+access token. Docker Compose passes the credential to the CLI and web
+services. Restart the web service after changing the credential, then use
+Disc Identification on the Disc Record to choose a Movie or TV Show.
+Use `rip-dvd help disc-identification` for the JSON commands.
 
 Disc Identification can show uncropped posters alongside title search results.
 Set `TMDB_ARTWORK_PERMISSION=true` only when your terms or agreement permit
@@ -503,27 +480,18 @@ that a property restriction alone cannot detect. The hostname mapping does not
 require DNS or hosts-file changes. Run `pnpm test:browser` when changing browser
 mutations or adding browser APIs.
 
-### Catalog Review browser validation
+### Cataloging and Archive Review browser validation
 
-Install the Playwright Chromium browser once:
+Install Playwright Chromium and run the browser suite.
 
 ```bash
 pnpm --filter @rip-dvd/web exec playwright install chromium
-```
-
-Run the deterministic Catalog Review browser suite with:
-
-```bash
 pnpm test:browser
 ```
 
-The command builds and starts the production web app, seeds isolated Catalog
-Review fixtures under `apps/web/test-results/`, and runs the workflow at
-1440×1000 and 390×844. It covers keyboard-only mapping and job-free correction,
-filters, bulk proposals, Review Coverage, corrected/replacement content, long
-labels and stream lists, accessibility state and error associations, and
-horizontal-overflow checks. Run it alongside the standard validation commands
-when changing Catalog Review presentation or interaction behavior.
+The suite starts the production web app with synthetic fixtures and checks
+desktop and narrow mobile layouts. It covers Disc Catalog drafts, Archive
+Review decisions and history, and navigation after cutover.
 
 The shared `@rip-dvd/config` package validates the runtime environment for the
 web app and both workers. Copy `.env.example` to `.env` when overriding the
@@ -999,13 +967,13 @@ proxy's port, normally 443, and an exact matching trusted origin. Routine
 application updates preserve the host's existing proxy configuration.
 
 The web root is an operations dashboard for Optical Drives, Detected Discs,
-Archive Jobs, Encode Jobs, and Original Disc Archives needing catalog review.
+Archive Jobs, and Encode Jobs. The action overview links to Cataloging and Archive Review.
 It reads the shared SQLite source of truth through the data-access facade and
 the non-cacheable `/api/dashboard` HTTP route. After that normal HTTP load, the
 browser connects to `/api/dashboard/events` for Server-Sent Events. The Next.js
 route periodically reads one coherent dashboard snapshot from SQLite, so
 Archive Job and Encode Job progress updates reach the existing drive, disc,
-queue, and catalog-review sections without workers owning browser connections.
+and queue sections without workers owning browser connections.
 Slow clients retain at most one queued event and receive the latest state after
 catching up. EventSource reconnects automatically after interruptions and each
 new connection starts with the current database state. If SSE is unavailable,
@@ -1034,191 +1002,28 @@ trusted Origin/Host mutation policy as the other dashboard actions and is
 exposed at `POST /api/filesystem-verification`; its path-free inventory is read
 from `GET /api/filesystem-verification`.
 
-The [replacement Cataloging and Archive Review specification](docs/plans/cataloging-and-archive-review-contracts.md)
-describes planned contracts. The operator instructions below describe the
-current archive-centric Catalog Review.
+Open **Disc Catalogs** to browse Cataloging work. Start Cataloging on the Disc
+Record from Disc intake as soon as its inspected title layout is available.
+Open **Archive Reviews** to browse saved sources, inspect their evidence and
+Recovery, and record source decisions. An Original Disc Archive ID opens
+`/discs/archives/<archive-id>/review`. Archive Review links to its Disc
+Catalog when the association is proved.
 
-The Catalog page defaults to a paged **Needs review** queue; creating the first
-selection does not hide a partially cataloged multi-episode disc. Its bounded
-**Reviewed** view keeps completed archives reachable, searches disc labels and
-mapped Media Item titles, and filters **Reviewed with selections** from
-**Archive only**. Each history result includes the reviewed time, outcome, and a
-bounded mapped-item summary. **Review catalog** and **Open review** use the same
-workbench, with the archived DVD's complete read-only title map beside editable
-Media Items and reviewed Disc Selections.
-For a new, unmapped archive, Catalog first tries to identify the movie or TV
-show automatically. It cleans disc, season, volume, and year markers from the volume
-label, searches both movies and TV shows in TMDB, and checks the result against
-the DVD title durations. A movie proposal maps the Media Item to HandBrake's
-main-feature selector, so the operator never has to choose a DVD title number.
-A TV proposal uses a season hint, episode runtimes, disc number, and DVD title
-order to name and number the likely episodes. One confirmation creates the
-movie mapping or complete episode batch and finishes the review. Catalog stores
-the TMDB identity on new movies and TV shows so later discs can reuse edited
-local entries without matching their titles again. Menus, short clips, and
-unknown extras remain in the Original Disc Archive. The manual workbench
-remains available when TMDB is unavailable or the evidence is ambiguous.
-Media Items support movie, TV show, season, episode, trailer, and bonus-feature
-hierarchies. A Disc Selection maps one Media Item to the DVD main feature, one
-DVD title, or an inclusive chapter range within a scanned title. Completing
-review with selections requires at least one active selection. A disc with no
-selections can instead be explicitly completed as **Archive only**, which leaves
-the Catalog Review queue without creating encode work. Either completion records
-a separate reviewed time; changing or removing a job-free Disc Selection
-reopens only that archive before any new encode can be enqueued. Reviewed
-history pages use immutable archive identity, so paging remains stable while an
-archive moves back to Needs review.
-For a fresh re-archive generation, Catalog Review presents the prior archive's
-active Disc Selections as a Re-archive Mapping Proposal beside both archives'
-integrity and boundary evidence. The operator can edit fresh DVD title or
-chapter coordinates, preview validation, and save the revision-bound proposal
-with an invocation key. Incomplete mappings, sources incompatible with the
-fresh inspection, and changes to either Catalog Review are reported explicitly.
-Saving the proposal creates no Disc Selections and does not move or rewrite any
-prior selection or Encode Job provenance. The ordinary mapping and completion
-workbench stays hidden for this review; a later, explicit Re-archive Acceptance
-adopts the reviewed mappings and changes old-source scheduling policy. That
-acceptance can also queue an explicitly reviewed subset of replacement encodes
-against the fresh selections. Its preview validates predecessor lineage,
-Encoding Profiles, output reservations, and selected versus omitted work.
-Unselected historical outputs remain untouched, and replacement publication
-retains the prior completed output with its provenance before cutover.
-Each archived title exposes Assisted Mapping actions for a movie, bonus
-feature, trailer, existing Media Item, chapter range, or other content. The
-existing-item action opens the Mapping Proposal directly in **Use existing
-Media Item** mode without preselecting a catalog identity. The editable Mapping
-Proposal remains next to that title on desktop and follows it on narrow screens;
-it preserves the initiating title while making **Create new Media Item** and
-**Use existing Media Item** explicit choices. New-item fields, the chosen
-existing identity, source coordinates, and an optional Disc Selection label
-remain visible before the Disc Selection is saved atomically. Existing-item
-search is a separate non-cacheable, bounded, paged full-catalog read. It shows
-ancestor context and may label exact or normalized title suggestions, but never
-selects or merges a Media Item automatically. The same bounded search exposes
-unused Media Items for maintenance. Before a metadata or hierarchy edit, the
-workbench reports how many other archives use that shared item; a successful
-edit reports **Metadata saved** and does not reopen any Catalog Review. Mapping
-mutations instead report **Mapping changed; review required**. DVD main feature
-mapping remains a separate archive-level action.
-Bulk episode mapping lets an operator select uncovered DVD titles and provide a
-required starting episode number. The initial proposal follows DVD title
-number, while every Episode name, Episode number, and optional Disc Selection
-label remains editable. The operator explicitly creates or searches for and
-reuses the TV Show and Season. Submission creates one Episode and one
-whole-title Disc Selection per selected title in a single transaction; a
-failure leaves the complete proposal visible and creates none of the batch.
-Assisted Mapping and the general Media Item editor both require each Season
-to belong to a TV Show and each Episode to belong to a Season. Approved Season
-numbers are unique within each Show, and approved Episode numbers are unique
-within each Season.
-New-item titles begin with formatting-only volume-label cleanup: separators
-become spaces, whitespace is normalized, and uniformly cased labels receive
-conservative title case without removing years, disc identifiers, seasons, or
-edition wording.
-The facade derives canonical DVD source identities while keeping every Disc
-Selection as a distinct catalog identity. Manual mapping, ordinary job-free
-source edits, and correction may intentionally create overlapping source
-slices, including the same whole title
-or exact chapter range for different Media Items. Catalog Review warns about
-those overlaps and computes coverage from the source union, so repeated slices
-are counted once. Assisted Mapping keeps covered-title proposals unavailable,
-keeps the archive-level main-feature action unavailable while an active
-main-feature selection exists, and rejects whole-title reuse or intersecting
-chapter coordinates transactionally. Migration replaces the
-active-source unique index with a non-unique lookup index without rewriting
-existing Disc Selections, correction lineage, or Encode Job provenance. Supported upgrades reopen
-caller-era scan-dependent or noncanonical
-catalogs and fail their active Encode Jobs until paged validation outside the
-SQLite writer lock completes again; unsafe jobs cannot be enqueued, requeued,
-or claimed. The review editor
-keeps ordinary retry history separate from unsafe legacy recovery:
+The matched release retires the archive-centric Catalog Review API and
+the `catalog-review` and `disc-selection` CLI commands.
+`GET /api/dashboard` and its events still report operational activity.
+Calls carrying the retired Catalog Review controls return HTTP 410 with
+replacement guidance. Use Archive Review history with the original archive,
+selection, decision, or job ID to find committed outcomes.
 
-- **Ordinary job-free update.** A Disc Selection without Encode Job history or
-  correction lineage is edited in place. Unchanged Media Item, source, and
-  label fields are omitted and preserved; explicitly clearing a label sends
-  `label: null`. The edit reopens only the affected Original Disc Archive and
-  advances its catalog revision.
-- **Ordinary retry identity.** A current-valid Disc Selection with any dependent
-  Encode Job history, including completed or imported history, cannot be
-  repaired or removed. Every job stays attached to that selection; retry or
-  re-encode of a terminal row resets the same logical Encode Job.
-- **Job-backed correction supersession.** Correcting a current-valid locked
-  mapping atomically deactivates it, inserts a new active Disc Selection, and
-  records the immutable old-to-new relationship plus an optional operator
-  reason. Every historical job remains attached to the original selection with
-  its original profile, output, and actual outcome. Queued work is cancelled
-  immediately, while running work enters the general cancellation lifecycle;
-  completed, failed, and cancelled outcomes stay terminal. Both Catalog Review
-  and Encode Jobs display the correction history. After corrected publication,
-  Catalog Review shows the original and replacement outcomes and the retained
-  prior-output state without exposing its private path. Catalog Review pages the
-  archive-wide lineage, so repeated corrections keep every old-to-new mapping
-  and operator reason even after the final replacement is removed. A job-free
-  replacement in that lineage cannot be rewritten in place: another correction
-  creates the next supersession, while removal retains it inactive. The changed
-  catalog must be reviewed again before the replacement can encode.
-- **Unsafe legacy quarantine.** Only a caller-era mapping that fails current
-  canonical or archived-scan validation takes the recovery path. Repair or
-  removal deactivates the old Disc Selection rather than deleting it; repair
-  creates a new active selection identity, while removal creates none. The
-  quarantined mapping and every dependent Encode Job remain as history, and the
-  catalog returns to explicit review.
-- **Retained completed provenance.** Completed Encode Jobs on a quarantined
-  mapping remain terminal, retain their selection, profile, and output
-  provenance, and continue to reserve their output paths.
-- **Released failed-job reservations.** Failed Encode Jobs on a quarantined
-  mapping, including jobs failed by the upgrade guard, are permanently
-  ineligible. Only their output-path reservations are released, allowing a
-  corrected mapping to enqueue a new logical job and reuse the path.
+Legacy Disc Selections, correction lineage, and Encode Jobs remain available
+as archive history. The [data-access documentation](packages/data-access/README.md)
+describes retained job provenance and the quarantine rules for unsafe legacy
+mappings.
 
-Job-free mappings can still be removed normally, and every catalog change
-reopens explicit review. Archived scan
-evidence is immutable, while rediscovery may still refresh observation metadata
-such as the volume label. Legacy sidecar import cannot restore review across an
-unsafe or newly added mapping, and bounded legacy title evidence remains usable
-for explicit title/chapter review. The same-origin, non-cacheable workflow pages
-large Disc Selection sets while limiting its principal Media Item hierarchy to
-mappings for the visible archive plus their bounded ancestor context. Unmapped
-global items stay out of the workbench hierarchy but remain discoverable through
-`GET /api/media-items`. A Media Item can be deleted only when it is a leaf with
-no active or historical Disc Selection references. Deletion never cascades into
-children, Disc Selections, or Encode Jobs, and unavailable reasons contain only
-bounded catalog counts rather than filesystem paths. Removing a mistaken
-job-free Assisted Mapping's selections therefore allows its unused leaves to be
-deleted explicitly from the bottom up. Media Item mutations cap parent-child
-chains at 32 levels without limiting siblings or the total Media Item count, and
-reads fail closed instead of presenting a truncated chain. The review workflow
-is exposed at `GET`/`POST /api/catalog-reviews/:archiveId`.
-
-Every `GET /api/catalog-reviews/:archiveId` read uses independent, stable
-archive-scoped pages: `selectionOffset` traverses up to 100 active Disc
-Selections ordered by creation time and identity, `correctionOffset` traverses
-up to 100 supersessions ordered by correction time and superseded identity, and
-`correctionJobOffset` traverses up to 100 correction-associated predecessor
-jobs ordered by immutable predecessor creation time and identity, regardless of
-whether a replacement is scheduled later. `correctionOutputOffset`
-traverses up to 100 path-free Retained Encode output summaries ordered by
-retention time and identity. Each correction-job entry contains one predecessor
-and at most one replacement, so that nested response is capped at 200 job
-summaries and no pair is split across pages. Declining replacement encoding does
-not remove the predecessor outcome from history. The consistent web facade projects
-only job identities and statuses for those summaries, so private output paths
-and worker claim details never cross that boundary. Retained-output retries
-remain individually reachable on their own page. Each page uses a one-row
-lookahead internally; selection and ancestor ID lookups run in batches of 100.
-Missing offsets mean zero, while duplicate, negative, fractional, unsafe, oversized, or
-unknown query parameters fail with `400`. Responses always use
-`Cache-Control: no-store`.
-
-Review Coverage is independent of those visible pages. One bounded facade
-aggregate derives the title map from the archive's immutable Detected Disc scan,
-considers every active Disc Selection, and returns one summary row plus at most
-one interval-union row for each of that scan's maximum 512 titles. The request
-therefore never accumulates the archive's selections or correction-linked jobs
-in memory, and the consistent read snapshot performs a fixed set of
-bounded-result queries regardless of history size. Replacement plans and active
-Encoding Profiles retain their separate existing 100-row pages through
-`replacementOffset` and `replacementProfileOffset`.
+See the [JSON CLI guide](apps/operator-cli/README.md#cataloging-and-archive-review)
+and [Cataloging and Archive Review contract](docs/plans/cataloging-and-archive-review-contracts.md)
+for request inputs and history queries.
 
 To use host libraries instead, set `RIP_DVD_MEDIA_LIBRARY_HOST_PATH` and
 `RIP_DVD_ORIGINALS_LIBRARY_HOST_PATH`. On native Linux, create new bind-source
@@ -1451,7 +1256,7 @@ current content-ID alias for its legacy fingerprint, is shown as **Already
 archived**. Matching nonterminal Archive Requests are fulfilled by that
 provenance and no duplicate execution attempt starts.
 
-The dashboard's HTTP snapshot carries review details. One-second SSE activity
+The dashboard's HTTP snapshot carries current operations details. One-second SSE activity
 events retain up to 100 Detected Discs identified by current Disc Inspections.
 Archive Jobs are filtered to those inserted discs before the active and
 20-record terminal-history bounds are applied, then expanded to include related

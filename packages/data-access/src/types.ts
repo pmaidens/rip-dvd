@@ -620,6 +620,14 @@ export interface CatalogReviewEvidenceChoiceResult {
   recordedAt: Date;
 }
 
+export interface LegacyArchiveReviewChoiceReceipt {
+  schemaVersion: 1;
+  originalDiscArchiveId: OriginalDiscArchiveId;
+  decision: { id: CatalogReviewChoiceId; action: CatalogReviewEvidenceChoice; checkpoint: null; recovery: null; recordedAt: string };
+  review: { outcome: CatalogReviewOutcome; revision: string };
+  affectedIds: { originalDiscArchiveId: OriginalDiscArchiveId };
+}
+
 export interface RecordDvdTitleIdentityObservationsInput {
   originalDiscArchiveId: OriginalDiscArchiveId;
   checkpoint: {
@@ -2377,6 +2385,14 @@ export interface CatalogAccess {
   recordCatalogReviewEvidenceChoice(
     input: CatalogReviewEvidenceChoiceInput,
   ): CatalogReviewEvidenceChoiceResult;
+  legacyArchiveReviewChoiceBlocker(id: OriginalDiscArchiveId, choice: CatalogReviewEvidenceChoice): string | null;
+  recordLegacyArchiveReviewChoice(input: {
+    originalDiscArchiveId: OriginalDiscArchiveId;
+    choice: CatalogReviewEvidenceChoice;
+    mutationKey: string;
+    catalogRevision: Date;
+    sourceRevision: string;
+  }): LegacyArchiveReviewChoiceReceipt;
   listCatalogReviewEvidenceChoices(
     id: OriginalDiscArchiveId,
     options: { limit: number },
@@ -3371,6 +3387,7 @@ export type SnapshotCatalogAccess = Pick<
   | "listRearchiveEncodeReplacementPlans"
   | "getCatalogReviewCoverage"
   | "getCatalogReviewActionAvailability"
+  | "legacyArchiveReviewChoiceBlocker"
   | "listDiscSelectionSupersessions"
   | "listCorrectedEncodeReplacementPlans"
   | "listDiscSelectionActionAvailability"

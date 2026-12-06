@@ -6,7 +6,8 @@ import { usePathname } from "next/navigation";
 const destinations = [
   { href: "/", label: "Overview" },
   { href: "/discs", label: "Disc intake" },
-  { href: "/catalog", label: "Catalog" },
+  { href: "/catalog", label: "Disc Catalogs" },
+  { href: "/discs/archives", label: "Archive Reviews" },
   { href: "/encoding", label: "Encoding" },
   { href: "/verification", label: "Verification" },
   { href: "/settings", label: "Settings" },
@@ -22,11 +23,14 @@ export function AppNavigation() {
       </Link>
       <div className="app-navigation-links">
         {destinations.map((destination) => {
-          const isCurrent = pathname === destination.href;
+          const isCurrent = pathname === destination.href ||
+            ((destination.href === "/catalog" || destination.href === "/discs/archives") &&
+              pathname.startsWith(`${destination.href}/`));
           return (
             <Link
               key={destination.href}
               href={destination.href}
+              prefetch={destination.href === "/discs/archives" ? false : undefined}
               aria-current={isCurrent ? "page" : undefined}
             >
               {destination.label}

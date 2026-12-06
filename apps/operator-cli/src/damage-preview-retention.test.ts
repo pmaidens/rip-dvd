@@ -18,6 +18,17 @@ async function setup() {
   return seedRetainedDamagePreview(fixture);
 }
 
+async function chooseArchiveReview(fixture: ReturnType<typeof createOperatorWorkflowFixture>, archiveId: string, action: "archive_only" | "reopen", mutationKey: string) {
+  const shown = await fixture.run(["archive-review", "show", archiveId]);
+  const { expected } = shown.result as { expected: unknown };
+  const input = { action, expected };
+  const preview = await fixture.run(["archive-review", "preview", archiveId, "--json", JSON.stringify(input)]);
+  expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+  const { previewToken } = preview.result as { previewToken: string };
+  return fixture.run(["archive-review", "commit", archiveId, "--key", mutationKey,
+    "--json", JSON.stringify({ ...input, previewToken, acknowledge: true })]);
+}
+
 it("deletes media with keyed replay and stale checks while preserving request history and export absence", async () => {
   const { fixture, seeded, id, path, inspect } = await setup();
   const before = await inspect();
@@ -169,16 +180,13 @@ it("retains partial coverage and failure history after cleanup, with successful 
 
 it("allows idle cleanup after an explicit archive-only choice and reports reopened review", async () => {
   const { fixture, seeded, id, inspect } = await setup();
-  const choose = async (choice: string, key: string) => {
-    const review = (await fixture.run(["catalog-review", "show", seeded.archive.id])).result as { catalogRevision: string; reviewWorkflow: { current: { checkpoint: { revision: number; manifestDigest: string } } } };
-    return fixture.run(["catalog-review", choice, seeded.archive.id, "--key", key, "--revision", review.catalogRevision, "--checkpoint-revision", String(review.reviewWorkflow.current.checkpoint.revision), "--checkpoint-digest", review.reviewWorkflow.current.checkpoint.manifestDigest]);
-  };
-  expect(await choose("archive-only", "synthetic-archive-only")).toMatchObject({ exitCode: 0 });
+  const choose = (choice: "archive_only" | "reopen", key: string) => chooseArchiveReview(fixture, seeded.archive.id, choice, key);
+  expect(await choose("archive_only", "synthetic-archive-only")).toMatchObject({ exitCode: 0 });
   const selected = await inspect();
   expect(selected.media.retention).toMatchObject({ protectedForReview: false });
   expect(await choose("reopen", "synthetic-reopen")).toMatchObject({ exitCode: 0 });
   expect(await inspect()).toMatchObject({ outdated: false, media: { retention: { activeCatalogReview: true, protectedForReview: true } } });
-  expect(await choose("archive-only", "synthetic-archive-only-again")).toMatchObject({ exitCode: 0 });
+  expect(await choose("archive_only", "synthetic-archive-only-again")).toMatchObject({ exitCode: 0 });
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(Date.parse(selected.updatedAt) + 31 * day);
   expect(await fixture.run(["damage-preview", "cleanup", id, "--key", "synthetic-archive-only-cleanup", "--json", JSON.stringify({ mediaToken: (await inspect()).media.token })])).toMatchObject({ exitCode: 0, result: { media: { state: "removing" } } });
   settleDamagePreviewMedia(fixture);
@@ -245,11 +253,8 @@ it.each([false, true])("reconciles prior idle-cleanup unlinks before retaining p
   record.artifacts.push({ ...record.artifacts[0]!, identity: `damage-preview-v1.${id}.1`, path: second });
   access.damagePreviews.update(record);
   access.close();
-  const choose = async (choice: string, key: string) => {
-    const review = (await fixture.run(["catalog-review", "show", seeded.archive.id])).result as { catalogRevision: string };
-    return fixture.run(["catalog-review", choice, seeded.archive.id, "--key", key, "--revision", review.catalogRevision, "--checkpoint-revision", String(seeded.manifest.revision), "--checkpoint-digest", seeded.manifest.manifestDigest]);
-  };
-  expect(await choose("archive-only", "synthetic-before-interrupted-cleanup")).toMatchObject({ exitCode: 0 });
+  const choose = (choice: "archive_only" | "reopen", key: string) => chooseArchiveReview(fixture, seeded.archive.id, choice, key);
+  expect(await choose("archive_only", "synthetic-before-interrupted-cleanup")).toMatchObject({ exitCode: 0 });
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(Date.parse((await inspect()).updatedAt) + 31 * day);
   expect(await fixture.run(["damage-preview", "cleanup", id, "--key", "synthetic-interrupted-idle-cleanup", "--json", JSON.stringify({ mediaToken: (await inspect()).media.token })])).toMatchObject({ exitCode: 0 });
   const failSync = vi.spyOn(fs, "fsyncSync").mockImplementation(() => { throw new Error("Synthetic directory sync failure"); });

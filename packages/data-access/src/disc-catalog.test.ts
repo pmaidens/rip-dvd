@@ -251,9 +251,11 @@ it("preserves a completed Movie mapping through a correction draft and explicit 
         }, target: { createExtra: { title: "Behind the Camera" } } },
       ],
     });
+    expect(access.discCatalog.listCatalogAttention()).toEqual([]);
     const opened = access.discCatalog.reopen({
       discRecordId: id, expected: saved.expected, completedRevisionId: saved.completed!.id, mutationKey: "open-correction",
     });
+    expect(access.discCatalog.listCatalogAttention()).toEqual([{ id, title: "The Tern Signal" }]);
     expect(opened.completed).toEqual(saved.completed);
     const originalExtra = opened.draft!.dispositions[1]!;
     if (originalExtra.action !== "map") throw new Error("Expected a mapped extra");
@@ -290,6 +292,56 @@ it("preserves a completed Movie mapping through a correction draft and explicit 
     expect(access.discCatalog.readRevision(id, saved.completed!.id)).toEqual(saved.completed);
   } finally {
     access.close();
+  }
+});
+
+it("reports finished catalogs needing review when the identification or current layout changes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "synthetic-catalog-attention-"));
+  const databasePath = join(directory, "catalog.sqlite");
+  const access = createDataAccess({ databasePath });
+  try {
+    const completed = ["Unchanged", "Corrected identification", "Changed layout"].map((title) => {
+      const { disc, inspection } = inspectDvd(access, title, [1]);
+      const id = inspection.discRecordId!;
+      access.discIdentification.save({
+        discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,
+        identity: { kind: "movie", title, seasonNumber: null },
+      });
+      const state = access.discCatalog.read(id);
+      access.discCatalog.save({
+        discRecordId: id, mutationKey: `finish-${id}`, kind: "movie", intent: "complete", expected: state.expected,
+        subject: { create: { title } }, edits: [
+          { action: "map", role: "main_feature", target: { identifiedMovie: true },
+            source: { kind: "whole_title", layoutTitleId: state.layout!.titles[0]!.layoutTitleId } },
+        ],
+      });
+      return { id, disc, inspection, title };
+    });
+    expect(access.discCatalog.listCatalogAttention()).toEqual([]);
+
+    const [, corrected, rescanned] = completed;
+    const correctedTitle = "Synthetic revised identification";
+    access.discIdentification.save({
+      discRecordId: corrected!.id, mutationKey: "revise-identification",
+      expectedDecisionRevision: access.discIdentification.find(corrected!.id)!.decisionRevision,
+      identity: { kind: "movie", title: correctedTitle, seasonNumber: null },
+    });
+    const changedScan = { schemaVersion: DVD_TITLE_MAP_SCHEMA_VERSION, contentId: rescanned!.disc.fingerprint,
+      titles: [{ number: 1, durationSeconds: 1550, chapters: 4, audioStreams: [], subtitles: [] }] };
+    const fixture = new DatabaseSync(databasePath);
+    try {
+      fixture.prepare("insert into disc_inspection_scans (disc_inspection_id, scan_data) values (?, ?) on conflict (disc_inspection_id) do update set scan_data = excluded.scan_data")
+        .run(rescanned!.inspection.id, JSON.stringify(changedScan));
+    } finally {
+      fixture.close();
+    }
+    expect(access.discCatalog.read(rescanned!.id).reviewRequired).toBe(true);
+    expect(access.readConsistentSnapshot((snapshot) => snapshot.discCatalog.listCatalogAttention()))
+      .toEqual(expect.arrayContaining([{ id: corrected!.id, title: correctedTitle }, { id: rescanned!.id, title: rescanned!.title }]));
+    expect(access.discCatalog.listCatalogAttention()).toHaveLength(2);
+  } finally {
+    access.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

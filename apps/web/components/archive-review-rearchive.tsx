@@ -103,7 +103,7 @@ export function ArchiveReviewRearchive({ api, review, stale, refresh }: {
     {rearchive.decision ? <>
       <p>Fresh source accepted. New Encoding from the prior archive is blocked.</p>
       <p>Replacement Encode Jobs queued: {rearchive.decision.replacementEncodeJobs.length}</p>
-    </> : review.review.outcome === "reviewed_with_selections" ? <p>Fresh source accepted in Catalog Review.</p> : <>
+    </> : review.review.outcome === "reviewed_with_selections" ? <p>Fresh source accepted before cutover.</p> : <>
       <p>Review the playback paths for the fresh source, then save the plan. Acceptance separately changes which source can be scheduled.</p>
       <Link href={`/discs/archives/${encodeURIComponent(rearchive.sourceArchiveId)}/review`}>Review the prior source</Link>
       {bindings.length === 0 && <p>Complete Cataloging for both archives before saving a plan.</p>}

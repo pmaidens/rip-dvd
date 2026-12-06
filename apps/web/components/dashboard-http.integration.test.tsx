@@ -990,7 +990,7 @@ describe("database-backed dashboard over HTTP", () => {
 
     expect(response.status).toBe(200);
     expect(html.match(/data-state="populated"/g)).toHaveLength(1);
-    expect(html.match(/data-state="empty"/g)).toHaveLength(5);
+    expect(html.match(/data-state="empty"/g)).toHaveLength(4);
     expect(html).toContain("Archive drive");
     expect(html).toContain("Pioneer BDR-XD08");
     expect(html).toContain("No discs are currently in an Optical Drive.");

@@ -24,9 +24,7 @@ exactly one of inline JSON, stdin, or a file:
 ```sh
 rip-dvd media-item create --key <key> \
   --json '{"kind":"movie","title":"Example Film","year":2020}'
-printf '%s\n' '{"label":"Feature"}' | \
-  rip-dvd disc-selection update <archive-id> <selection-id> --key <key> --stdin
-rip-dvd catalog-review preview-completion <archive-id> --file <completion.json>
+rip-dvd archive-review preview <archive-id> --file <reviewed-choice.json>
 ```
 
 The installed wrapper mounts the one `--file` input read-only into the CLI
@@ -163,115 +161,34 @@ view. Immutable read metadata identifies meaningful transitions before the
 bounded evidence validation step, so repeated no-change reads do not make the
 polling query grow with the full recovery history.
 
-# Catalog Review read commands
+## Cataloging and Archive Review
 
-Run the server-local `rip-dvd` executable with the same database and
-library configuration as the application. Commands write one JSON result to
-stdout. Invalid input exits 2; an unavailable read exits 1.
+Start with `disc-catalog` to map inspected titles on the Disc Record. Start
+with `archive-review` to inspect saved evidence or decide whether that source
+can be used for Encoding. If you have an Original Disc Archive ID, its
+Archive Review gives you the Disc Record ID when the association is proved.
 
 ```sh
-rip-dvd catalog-review list [--cursor <cursor>]
-rip-dvd catalog-review show <archive-id>
-rip-dvd catalog-review damage <archive-id> [--limit 100] [--cursor <cursor>]
-rip-dvd catalog-review preview-damage-acceptance <archive-id> [--exclude-title-identity <id> ...] [--resolve-main-feature <disc-selection-id> <title-identity-id> ...]
-rip-dvd catalog-review preview-damage-acceptance <archive-id> --json '<object>'
-rip-dvd catalog-review preview-damage-acceptance <archive-id> --stdin
-rip-dvd catalog-review preview-damage-acceptance <archive-id> --file <path>
-rip-dvd catalog-review accept-damage <archive-id> --key <key> --json '<exact-preview-input>'
-rip-dvd catalog-review preview-withdrawal <archive-id> --accepted-decision-id <id>
-rip-dvd catalog-review withdraw-damage <archive-id> --key <key> --json '<withdrawal-input>'
-rip-dvd catalog-review archive-only <archive-id> --key <key> --revision <catalog-revision> --checkpoint-revision <n> --checkpoint-digest <digest>
-rip-dvd catalog-review reopen <archive-id> --key <key> --revision <catalog-revision> --checkpoint-revision <n> --checkpoint-digest <digest>
-rip-dvd catalog-review suggest <archive-id>
-rip-dvd catalog-review suggest <archive-id> --tmdb-id 42 --media-type movie
+rip-dvd disc-catalog list
+rip-dvd disc-catalog show <disc-record-id>
+rip-dvd archive-review list
+rip-dvd archive-review show <archive-id>
+rip-dvd archive-review damage <archive-id>
+rip-dvd archive-review history <archive-id> --collection legacy-selections --history-id <selection-id>
+rip-dvd archive-review history <archive-id> --collection encode-jobs --history-id <job-id>
+rip-dvd archive-review history <archive-id> --collection committed-outcomes --history-id <outcome-id-or-key>
 ```
 
-`list` returns pending Catalog Reviews, with the newest Original Disc Archive
-first. Use `page.nextCursor` or `page.previousCursor` with `--cursor` when
-the response includes another page.
+Use the `expected` object from `archive-review show` with the decision inputs
+in `rip-dvd help archive-review`. Preview the decision first. Commit with the
+returned token, `acknowledge: true`, and a mutation key. Re-archive Acceptance
+requires a reviewed plan on the fresh archive. Archive-only and reopen receipts for DVDs without a Recovery checkpoint appear in committed outcomes. Request the fresh archive
+with `request-rearchive`.
 
-`show` returns the current catalog revision, archive and scan provenance,
-coverage, Media Items, Disc Selections with structured action availability,
-correction history, and corrected Encode Job and retained-output history.
-For a `dvd-recovery-evidence-v1` archive, `reviewWorkflow` also reports the
-initial save, current recovery, mapping state, damage-decision readiness,
-current workflow identities, and stable reasons for unavailable actions.
-Mapping remains available while recovery is active. Legacy archives keep the
-legacy response and completion behavior.
-`preview-damage-acceptance` starts with every Title Identity observed at the
-current checkpoint, including unmapped content and every angle. Repeat
-`--exclude-title-identity` only for content the operator does not want. An
-available result returns the concrete catalog mappings, angle and chapter
-bounds, assessment snapshots, damage and unknown coverage, affected work, the
-identities a later acceptance must present, and a persisted opaque token. The
-preview does not accept damage or queue an Encode Job. A missing optional
-Damage Preview never appears as an acceptance blocker. Repeat
-`--resolve-main-feature` to bind each active main-feature Disc Selection to an
-exact current Title Identity; unresolved main-feature choices remain blocked
-and no representative title is inferred. Instead of repeatable flags, pass the
-same `excludedTitleIdentityIds` and `mainFeatureResolutions` fields as one JSON
-object with `--json`, `--stdin`, or `--file`.
-`accept-damage` submits the preview token, operator, expected checkpoint,
-assessment, mapping projection, complete review-set identity, reviewed-content
-identity, exclusions, and main-feature resolutions. Set
-`damageAcknowledgement` to `true` when the preview requires it. The database
-checks every identity in one transaction and records an immutable decision
-with the assessment snapshot. A changed checkpoint, assessment, mapping, or
-review set returns `STALE_TITLE_DAMAGE_DECISION` with current identities and
-records nothing. Reusing the same mutation key with the same input replays the
-result; changing the input conflicts. The decision does not queue encoding,
-claim watchability, or waive Encode Output validation. `show` reports the
-current decision or its derived `expired` state.
-`preview-withdrawal` reports the exact accepted Title Damage Acceptance decision
-plus queued and running
-Encode Jobs that use its reviewed content. `withdraw-damage` submits that
-decision ID, the preview token, and the operator. A withdrawal blocks later claims
-for queued work. Running work continues unless separately cancelled, and
-existing outputs are unchanged.
-`reviewActionAvailability` reports whether completion with selections or
-Archive-only completion is currently allowed, with a reason when blocked.
-Each paginated section includes its offset, limit, and next/previous flags.
-Use `--selection-offset`, `--correction-offset`, `--correction-job-offset`,
-`--correction-output-offset`, `--replacement-offset`, and
-`--replacement-profile-offset` to read later pages. Offsets start at zero.
-
-`damage` returns revision-bound Title Damage Assessment evidence. Each response
-includes the checkpoint revision, item offset, bounded items, truncation state,
-and a next cursor. Continue with the returned `nextCursor` until it is `null`.
-The response reports Unrecovered Source separately from Source-Continuity Risk
-introduced by operator-confirmed mismatched or inconclusive recovery. Confirmed
-source ranges include their immutable confirmation and verification provenance.
-Risk outside all known title paths remains in
-`unattributedSourceContinuityRisk`, including after Archive Integrity becomes
-`clean_read`.
-Each affected title also reports `estimatedAffectedPlayback`. Qualified
-intervals keep repeated playback occurrences separate and identify their
-timing method and either source-span or whole-cell coverage. Missing source
-that cannot be placed on the timeline remains in occurrence-specific
-`unknownCoverage`. The intervals locate affected source; they do not report
-exact playback lost or bound decoder effects.
-The default limit is 20 and the maximum is 100. A cursor stops being valid when
-the checkpoint or its current assessment changes and returns
-`TITLE_DAMAGE_CURSOR_STALE`; restart without a cursor to inspect the current
-state. Outdated assessments retain their summary and unavailable reasons but do
-not expose a partial historical item page.
-
-`suggest` returns a proposal or a `needs_review` reason. When TMDB search
-succeeds, `candidates` contains the returned movie and TV matches, even if
-the proposed match is uncertain or absent. A selected TMDB identity must be
-present in the current search results. The lookup does not change the catalog;
-accept a proposal through a catalog mutation workflow with its revision.
-
-All three commands return `REVIEW_NOT_FOUND` for an unknown archive ID.
-`INVALID_ARGUMENTS` covers malformed offsets and TMDB selections. A failed
-read returns `CATALOG_REVIEW_UNAVAILABLE` without exposing database or
-provider details.
-
-For a newly published re-archive, `show` also returns `rearchiveProposal`.
-That object keeps prior and fresh archive integrity and boundary evidence
-beside each prior mapping and its editable proposed fresh source. Its state is
-`ready`, `incomplete`, `incompatible`, or `stale`. Reading or previewing it
-does not create a Disc Selection.
+The archive-centric `catalog-review` and `disc-selection` commands return
+`LEGACY_COMMAND_RETIRED`. Use the original archive ID and the history
+collections above to recover a committed result. To make a new change, review
+the current evidence and use the replacement command.
 
 ## Disc Inspection investigation
 
@@ -317,328 +234,6 @@ the supplied parent and job IDs. Recovery pass pages and source ranges are
 bound to the recorded evidence. If a checkpoint changes, start again without
 the older cursor. The summary views omit the full historical collections.
 
-## Review a Re-archive Mapping Proposal
-
-Use the proposal revisions returned by `catalog-review show`. Pass exactly one
-of `--json`, `--stdin`, or `--file`. Preview is read-only. Saving requires a
-preselected invocation key and persists only the reviewed proposal; Re-archive
-Acceptance is a separate operation and is the only workflow that may later
-adopt these mappings.
-
-```json
-{
-  "action": "preview_rearchive_mapping_proposal",
-  "catalogRevision": "2026-01-02T00:00:00.000Z",
-  "sourceCatalogRevision": "2026-01-01T00:00:00.000Z",
-  "mappings": [{
-    "sourceDiscSelectionId": "<prior-selection-id>",
-    "mediaItemId": "<media-item-id>",
-    "sourceIdentity": { "kind": "dvd_title", "titleNumber": 2 },
-    "label": "Feature"
-  }]
-}
-```
-
-```sh
-rip-dvd catalog-review preview-rearchive-proposal <fresh-archive-id> \
-  --file <preview.json>
-rip-dvd catalog-review save-rearchive-proposal <fresh-archive-id> \
-  --key <key> --file <save.json>
-```
-
-For save input, change `action` to `save_rearchive_mapping_proposal` without
-changing the reviewed fields. Every active prior Disc Selection must appear
-exactly once. Proposed Media Items must still exist, and DVD title or chapter
-coordinates must be valid in the fresh inspection. A
-changed prior or fresh Catalog Review revision returns
-`STALE_CATALOG_REVISION`; incomplete and incompatible proposals return
-`REARCHIVE_PROPOSAL_INCOMPLETE` and `REARCHIVE_PROPOSAL_INCOMPATIBLE`.
-Repeating the same key and input returns the first saved result; reusing the key
-for different input returns `MUTATION_KEY_CONFLICT`.
-
-## Accept a reviewed re-archive
-
-Save a ready Re-archive Mapping Proposal first. The acceptance document may
-list only the predecessor Encode Jobs that should be replaced. Omit
-`replacementEncodes`, or pass an empty array, to accept the mappings without
-queueing replacement encodes.
-
-```json
-{
-  "action": "accept_rearchive",
-  "catalogRevision": "2026-01-02T00:00:00.000Z",
-  "sourceCatalogRevision": "2026-01-01T00:00:00.000Z",
-  "replacementEncodes": [{
-    "predecessorEncodeJobId": "<encode-job-id>",
-    "encodingProfileId": "<encoding-profile-id>",
-    "outputPath": "/media/movies/Example Film (2020)/Example Film (2020).mkv"
-  }]
-}
-```
-
-```sh
-rip-dvd catalog-review preview-rearchive-acceptance <fresh-archive-id> \
-  --file <acceptance.json>
-rip-dvd catalog-review accept-rearchive <fresh-archive-id> \
-  --key <key> --revision <catalog-revision> \
-  --source-revision <source-catalog-revision> \
-  --preview-token <preview-token> --acknowledge --file <acceptance.json>
-```
-
-The review and preview list replacement candidates from the prior selection
-lineage. A selected replacement may keep its prior Encoding Profile and output
-path or use an active DVD video profile and another unreserved path inside the
-configured media library. Preview validates the complete selection, reports
-selected and omitted candidates, and binds those choices to its token.
-
-Acceptance adopts the saved mappings on the fresh archive, stops later enqueue
-from the prior selections, cancels queued jobs or requests cooperative
-cancellation of running jobs, and queues each selected replacement against the
-new Disc Selection. Unselected jobs are not re-encoded. The transaction keeps
-both archives, completed outputs, historical mappings, and job provenance.
-Replacement publication uses the same retained-output safeguards as corrected
-Catalog Review replacements. Repeating the same key and document returns the
-original result without duplicate jobs; changing the document with the same key
-is rejected.
-
-## Apply a complete Mapping Proposal
-
-`catalog-review apply-proposal` accepts one complete movie or episodic
-proposal. Get `catalogRevision` from `catalog-review show <archive-id>`. Choose
-an invocation key before submitting. The same key and proposal recover the
-original result after a lost response. A key reused for different input fails.
-Each proposal validates and commits as one catalog change. A stale revision or
-invalid member leaves the Media Items and Disc Selections unchanged.
-
-Pass exactly one of `--json '<object>'`, `--stdin`, or `--file <path>`. The JSON
-object has the same fields in every form. The key and archive ID remain command
-arguments. A file is optional.
-
-Movie proposal schema:
-
-```json
-{
-  "action": "create_mapping_proposal",
-  "catalogRevision": "2026-01-01T00:00:00.000Z",
-  "target": {
-    "choice": "create_new",
-    "mediaItem": { "kind": "movie", "title": "Example Film", "year": 2020 }
-  },
-  "discSelection": {
-    "sourceIdentity": { "kind": "dvd_title", "titleNumber": 1 }
-  },
-  "completeReview": true
-}
-```
-
-For an existing Media Item, use
-`"target":{"choice":"use_existing","mediaItemId":"<media-item-id>"}`.
-The optional `discSelection.label` names the selected source. Source kinds are
-`main_feature`, `dvd_title`, and `dvd_chapters`. A chapter source also needs
-`titleNumber`, `chapterStart`, and `chapterEnd`. Omit `completeReview` to leave
-Catalog Review open. A `dvd-recovery-evidence-v1` archive accepts exact
-`dvd_title` and `dvd_chapters` sources only; `main_feature` remains available
-for legacy evidence.
-
-Episodic proposal schema:
-
-```json
-{
-  "action": "create_episodic_mapping_proposal",
-  "catalogRevision": "2026-01-01T00:00:00.000Z",
-  "tvShow": { "choice": "create_new", "title": "Example Show" },
-  "season": { "choice": "create_new", "title": "Season One", "seasonNumber": 1 },
-  "episodes": [
-    { "titleNumber": 1, "title": "First Episode", "episodeNumber": 1 },
-    { "titleNumber": 2, "title": "Second Episode", "episodeNumber": 2 }
-  ],
-  "completeReview": true
-}
-```
-
-`tvShow` can instead use `{ "choice": "use_existing", "mediaItemId":
-"<tv-show-id>" }`; `season` can use the same form with a Season ID. Each episode
-can set `existingMediaItemId` and `label`. An existing Episode must belong to
-the chosen Season and match `episodeNumber`. Each `titleNumber` must name a
-distinct title in this archive's scan.
-
-```sh
-rip-dvd catalog-review apply-proposal <archive-id> --key <key> \
-  --json '<proposal-json>'
-printf '%s\n' '<proposal-json>' | \
-  rip-dvd catalog-review apply-proposal <archive-id> --key <key> --stdin
-rip-dvd catalog-review apply-proposal <archive-id> --key <key> \
-  --file <proposal.json>
-```
-
-The command writes one JSON result and exits 0 on success. Invalid JSON or
-proposal shape exits 2 with `INVALID_ARGUMENTS` or `INVALID_PROPOSAL`.
-Rejected members, stale revisions, and key conflicts exit 2 with
-`PROPOSAL_REJECTED`, `CATALOG_MAPPING_SOURCE_UNSUPPORTED`,
-`STALE_CATALOG_REVISION`, or `MUTATION_KEY_CONFLICT`.
-Database unavailability exits 1 with `PROPOSAL_UNAVAILABLE`.
-
-## Choose archive-only or reopen
-
-For a `dvd-recovery-evidence-v1` archive, copy the catalog revision and current
-checkpoint identity from `catalog-review show`. Archive-only is available after
-Archive Recovery stops or completes. It records an explicit choice without
-accepting damage or queueing an Encode Job. Reopen records a new choice against
-the current checkpoint and does not restore an expired damage acceptance.
-
-```sh
-rip-dvd catalog-review archive-only <archive-id> \
-  --key <key> --revision <catalog-revision> \
-  --checkpoint-revision <n> --checkpoint-digest <digest>
-rip-dvd catalog-review reopen <archive-id> \
-  --key <key> --revision <catalog-revision> \
-  --checkpoint-revision <n> --checkpoint-digest <digest>
-```
-
-Both operations recheck the catalog revision and checkpoint atomically. A
-repeated key with the same input returns the original choice. Reusing the key
-with different input returns `MUTATION_KEY_CONFLICT`. `catalog-review show`
-returns the 100 most recent choices and reports when older retained history is
-not included in that response.
-
-## Complete Catalog Review
-
-Review completion is a previewed, keyed operation. Start with `catalog-review
-show` and copy its current `catalogRevision`. The completion document chooses
-the final outcome and lists only the corrected replacement encodes that should
-be queued. An empty `replacementEncodes` array completes the review without
-queueing replacements.
-
-```json
-{
-  "action": "complete_review",
-  "catalogRevision": "2026-01-01T00:00:00.000Z",
-  "outcome": "reviewed_with_selections",
-  "replacementEncodes": [
-    {
-      "predecessorEncodeJobId": "<encode-job-id>",
-      "encodingProfileId": "<encoding-profile-id>",
-      "outputPath": "/media/movies/Example Film (2020)/Example Film (2020).mkv"
-    }
-  ]
-}
-```
-
-For historical evidence, use `outcome: "archive_only"` only when the review has
-no Disc Selections, and leave `replacementEncodes` empty for that outcome.
-Preview validates the whole plan, resolves output paths inside the configured
-media library, reports
-selected and omitted replacements plus the exact failed predecessor output
-reservations it will release, and returns an opaque `previewToken` bound to the
-exact plan and catalog revision.
-
-```sh
-rip-dvd catalog-review preview-completion <archive-id> \
-  --file <completion.json>
-rip-dvd catalog-review complete <archive-id> \
-  --key <key> \
-  --revision <catalog-revision-from-preview> \
-  --preview-token <preview-token> \
-  --acknowledge \
-  --file <completion.json>
-```
-
-Both commands accept exactly one of `--json`, `--stdin`, or `--file`. Applying
-the plan revalidates the review, profiles, corrected lineage, output
-reservations, and preview evidence in one transaction. Review completion and
-all selected Encode Jobs commit together. Repeating the same key and document
-returns the original result after a lost response; changing the document with
-that key returns `MUTATION_KEY_CONFLICT`. Stale revisions and rejected plans
-leave the review open and queue no replacement work.
-
-# Disc Selection commands
-
-Use an Original Disc Archive ID for every Disc Selection command. `show`
-returns the current selection, catalog revision, available actions and blocking
-reason, and associated Encode Jobs. `preview` takes a proposed action and the
-same selection input as that action. It validates the proposal without saving
-it and returns its effect, `catalogRevision`, and `previewToken`.
-An eligible preview has `state: "available"` and `consequences` describing
-whether the existing selection will be updated, superseded, deactivated, or
-deleted; whether a replacement selection will be created; which active Encode
-Jobs will receive cancellation requests; and whether job history remains.
-Unsupported actions have `state: "blocked"`, a reason and any related Encode
-Job. A blocked preview has no token and cannot be acknowledged.
-
-```sh
-rip-dvd disc-selection show <archive-id> <selection-id>
-rip-dvd disc-selection create <archive-id> --key <key> \
-  --revision <catalog-revision-from-show> \
-  --media-item-id <media-item-id> --source-kind dvd_title --title-number 1
-rip-dvd disc-selection update <archive-id> <selection-id> --key <key> \
-  --revision <catalog-revision-from-show> \
-  --label "Main feature"
-rip-dvd disc-selection preview correct <archive-id> <selection-id> \
-  --revision <catalog-revision-from-show> \
-  --media-item-id <media-item-id> --source-kind main_feature
-rip-dvd disc-selection correct <archive-id> <selection-id> --key <key> \
-  --revision <catalog-revision-from-preview> --preview-token <token-from-preview> \
-  --acknowledge --media-item-id <media-item-id> --source-kind main_feature
-rip-dvd disc-selection preview delete <archive-id> <selection-id>
-rip-dvd disc-selection delete <archive-id> <selection-id> --key <key> \
-  --revision <catalog-revision-from-preview> --preview-token <token-from-preview> \
-  --acknowledge
-rip-dvd disc-selection preview repair <archive-id> <selection-id> \
-  --revision <catalog-revision-from-show> \
-  --media-item-id <media-item-id> --source-kind dvd_title --title-number 1
-rip-dvd disc-selection repair <archive-id> <selection-id> --key <key> \
-  --revision <catalog-revision-from-preview> --preview-token <token-from-preview> \
-  --acknowledge --media-item-id <media-item-id> --source-kind dvd_title --title-number 1
-```
-
-`create`, `update`, `repair`, `correct`, and `delete` require a previously
-chosen mutation key. Repeating an identical invocation returns its original
-result. Reusing the key with different inputs fails. For a
-`dvd-recovery-evidence-v1` archive, `create` and every `update` also require
-the Catalog Review revision returned by `catalog-review show`; the mutation
-validates the source against current Title Identity evidence and rejects a
-stale revision rather than retargeting a title number. New-format repair and
-correction previews also require that reviewed revision. Legacy correction
-previews keep their established automatic current-revision lookup. Only exact default-angle `dvd_title` and
-`dvd_chapters` sources are accepted for this format. Legacy creation remains
-revision-optional and continues to accept `main_feature`.
-An `update` that changes
-the Media Item or source, plus every `repair`, `correct`, and `delete`, requires
-an action-specific preview. Pass the returned revision and token with
-`--acknowledge`. A changed Catalog Review revision or different proposal
-rejects the decision. Label-only updates execute directly. The catalog uses
-the same archive binding, source validation, and Encode Job provenance rules
-as the web editor. Every new-format mutation, including label or Media Item
-updates and deletion, is rejected if current Title Identity evidence or a
-consistent Recovery state is unavailable.
-For an unsafe legacy selection, `delete` quarantines the selection when its
-Encode Job history must remain. Inspect the affected job with
-`inspect encode-jobs <job-id>` and the current mappings and correction history
-with `catalog-review show <archive-id>` after a repair or correction.
-
-Use `--media-item-id`, `--source-kind`, `--title-number`, `--chapter-start`,
-`--chapter-end`, and `--label` for ordinary input. `update` also accepts
-`--clear-label`. Source kinds are `main_feature`, `dvd_title`, and
-`dvd_chapters`. A correction may include `--reason`. Include the same reason
-in the preview and mutation.
-
-The same selection object can come from `--json '<object>'`, `--stdin`, or
-`--file <path>`. A file is optional. For create, repair, and correct, provide
-`mediaItemId` and `sourceIdentity`, with an optional `label`. For update,
-provide at least one of `mediaItemId`, `sourceIdentity`, or `label`; set
-`label` to `null` to clear it. The key, target IDs, preview revision, token,
-and acknowledgement stay as command options for every input form.
-
-```sh
-rip-dvd disc-selection create <archive-id> --key <key> \
-  --revision <catalog-revision-from-show> \
-  --json '{"mediaItemId":"<media-item-id>","sourceIdentity":{"kind":"dvd_title","titleNumber":1}}'
-printf '%s\n' '{"label":"Featurette"}' |
-  rip-dvd disc-selection update <archive-id> <selection-id> --key <key> --stdin
-```
-
-Invalid selection input exits 2 with a JSON error. Database or storage
-unavailability exits 1. No command prompts for input.
 # Media Item commands
 
 Use `media-item search` to find Media Items throughout the catalog. `show`
@@ -667,6 +262,12 @@ example, an episode can be created with:
 printf '%s\n' '{"kind":"episode","title":"Pilot","parentId":"<season-id>","episodeNumber":1}' |
   rip-dvd media-item create --key <invocation-key> --json -
 ```
+
+For HTTP, post `{ mediaItem, mutationKey }` to `/api/media-items` to create
+an item. Post `{ changes, acknowledgedRevision, mutationKey }` to
+`/api/media-items/<media-item-id>` to update it, or
+`{ action: "delete", acknowledgedRevision, mutationKey }` to delete it.
+Use the same preview revision as the CLI.
 
 Every mutation needs a key generated before submission with `generate-key`
 or another stable source. Repeating a key and the same inputs returns the
