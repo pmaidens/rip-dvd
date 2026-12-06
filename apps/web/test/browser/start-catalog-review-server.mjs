@@ -23,8 +23,8 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
   const providerImages = new Map([
     ["/t/p/w154/synthetic-tern.png", poster],
     ["/t/p/w154/synthetic-observatory.png", poster],
-    ["/t/p/w780/synthetic-tern-season.png", seasonPoster],
-    ["/t/p/w500/synthetic-tern-logo.png", showLogo],
+    ...["w92", "w154", "w342", "w780"].map((rendition) => [`/t/p/${rendition}/synthetic-tern-season.png`, seasonPoster]),
+    ...["w185", "w500"].map((rendition) => [`/t/p/${rendition}/synthetic-tern-logo.png`, showLogo]),
   ]);
   const fetchUpstream = globalThis.fetch;
   globalThis.fetch = (input, init) => {

@@ -1408,7 +1408,7 @@ describe("data-access facade", () => {
     expect(identifierTables).toHaveLength(79);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
-      ["artwork_default_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`, `season_number`, `kind`)"],
+      ["artwork_default_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`, `season_number`, `kind`, `minimum_width`, `maximum_width`)"],
       ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],
       ["artwork_versions", "`version_id` text PRIMARY KEY"],
       ["artwork_withdrawals", "`provider_asset_id` text PRIMARY KEY"],

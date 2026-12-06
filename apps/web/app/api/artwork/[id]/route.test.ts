@@ -45,9 +45,10 @@ it("shares default artwork, guard errors and withdrawal with the JSON CLI", asyn
     const { local: { candidates: [candidate] } } = search.result as { local: { candidates: { selection: unknown }[] } };
     expect(await fixture.run(["disc-identification", "save", id, "--key", "synthetic-http-artwork", "--json",
       JSON.stringify({ expectedDecisionRevision: 0, candidate: candidate!.selection })])).toMatchObject({ exitCode: 0 });
-    const http = (query = "subjectRevision=1", target: string = id) =>
+    const http = (query = "subjectRevision=1&width=700", target: string = id) =>
       createDefaultArtworkResponse(new Request(`http://operator.example/api/artwork/${target}?${query}`), target, () => access);
-    const cli = (revision = "1", target: string = id) => fixture.run(["artwork", "show", target, "--subject-revision", revision]);
+    const cli = (revision = "1", target: string = id) =>
+      fixture.run(["artwork", "show", target, "--subject-revision", revision, "--width", "700"]);
 
     const imageResponse = await http();
     expect(imageResponse.headers.get("Cache-Control")).toBe("no-store");
@@ -84,6 +85,7 @@ it("shares default artwork, guard errors and withdrawal with the JSON CLI", asyn
       expect(await cli(revision, record)).toMatchObject({ exitCode: 2, result: error });
     }
     expect((await http("subjectRevision=1&subjectRevision=1")).status).toBe(400);
+    expect((await http("width=2049")).status).toBe(400);
     expect((await http("url=https://operator.example")).status).toBe(400);
 
     vi.setSystemTime(new Date("2026-02-01T12:00:00Z"));

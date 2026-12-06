@@ -9,11 +9,14 @@ export const dynamic = "force-dynamic";
 export async function createDefaultArtworkResponse(request: Request, id: string, getAccess: () => DataAccess = getDataAccess) {
   const params = new URL(request.url).searchParams;
   try {
-    if ([...params.keys()].some((name) => name !== "subjectRevision") || params.getAll("subjectRevision").length > 1) {
-      throw new InvalidArtworkInputError("Provide at most one subject revision.");
+    if ([...params.keys()].some((name) => name !== "subjectRevision" && name !== "width") ||
+        params.getAll("subjectRevision").length > 1 || params.getAll("width").length > 1) {
+      throw new InvalidArtworkInputError("Provide at most one subject revision and one width.");
     }
     const operations = createApplicationOperations(getAccess());
-    return noStoreJsonResponse(await operations.readDefaultArtwork(id, params.get("subjectRevision") ?? undefined));
+    return noStoreJsonResponse(await operations.readDefaultArtwork(id, {
+      revision: params.get("subjectRevision") ?? undefined, width: params.get("width") ?? undefined,
+    }));
   } catch (error) {
     if (error instanceof InvalidArtworkInputError) {
       return noStoreJsonResponse({ error: { code: "INVALID_ARGUMENTS", message: error.message } }, 400);

@@ -358,9 +358,12 @@ The Show supplies the fallback poster and logo. The browser keeps the local
 title, drive state and progress readable and links to TMDB Credits.
 [TMDB attribution requirements](https://developer.themoviedb.org/docs/faq)
 
-Use `rip-dvd artwork show <disc-record-id> [--subject-revision <revision>]` to
-inspect the English-default artwork, provenance, and availability. The web
-and CLI share the same cached versions and check for provider updates on
+Use `rip-dvd artwork show <disc-record-id>` to inspect the English-default
+artwork, provenance, and availability. Pass `--subject-revision` to guard the
+read and `--width` to select a rendition for a different display width. The
+CLI defaults to 704 device pixels. The browser measures the displayed disc
+and requests the smallest configured rendition that fits its pixel density.
+The web and CLI share the same cached versions and check for provider updates on
 first need and on revisit at least 30 days after successful discovery.
 Provider outages and omitted results leave permitted cached images usable.
 Discovery ranks the configured language first, followed by untagged images,

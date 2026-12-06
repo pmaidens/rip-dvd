@@ -1003,10 +1003,14 @@ export const artworkDefaultDiscoveries = sqliteTable("artwork_default_discoverie
   // -1 identifies the Movie or Show itself. Season 0 can contain TV Specials.
   seasonNumber: integer("season_number").notNull(),
   kind: text("kind", { enum: ["poster", "logo"] }).notNull(),
+  minimumWidth: integer("minimum_width").notNull(),
+  maximumWidth: integer("maximum_width").notNull(),
   versionId: text("version_id").references(() => artworkVersions.versionId, { onDelete: "set null" }),
   checkedAt: integer("checked_at").notNull(),
   result: text("result", { enum: ["available", "no_asset", "unsuitable", "withdrawn"] }).notNull(),
-}, (table) => [primaryKey({ columns: [table.mediaType, table.tmdbId, table.seasonNumber, table.kind] })]);
+}, (table) => [primaryKey({
+  columns: [table.mediaType, table.tmdbId, table.seasonNumber, table.kind, table.minimumWidth, table.maximumWidth],
+})]);
 
 export const artworkWithdrawals = sqliteTable("artwork_withdrawals", {
   // A TMDB file path identifies the provider asset across cached renditions.

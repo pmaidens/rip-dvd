@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
-import { and, eq, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
 import type { ArtworkCacheAccess, TmdbIdentity } from "../types.js";
@@ -70,14 +70,19 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
         .where(subjectMatch(subject)).get();
       return discovery ?? null;
     },
-    findDefault({ mediaType, tmdbId, seasonNumber, kind }) {
+    findDefault({ mediaType, tmdbId, seasonNumber, kind }, width) {
       return database.select({
-        checkedAt: artworkDefaultDiscoveries.checkedAt, result: artworkDefaultDiscoveries.result, version: artworkVersions,
+        checkedAt: artworkDefaultDiscoveries.checkedAt, result: artworkDefaultDiscoveries.result,
+        minimumWidth: artworkDefaultDiscoveries.minimumWidth, maximumWidth: artworkDefaultDiscoveries.maximumWidth,
+        version: artworkVersions,
       })
         .from(artworkDefaultDiscoveries)
         .leftJoin(artworkVersions, eq(artworkDefaultDiscoveries.versionId, artworkVersions.versionId))
         .where(and(eq(artworkDefaultDiscoveries.mediaType, mediaType), eq(artworkDefaultDiscoveries.tmdbId, tmdbId),
-          eq(artworkDefaultDiscoveries.seasonNumber, seasonNumber ?? -1), eq(artworkDefaultDiscoveries.kind, kind)))
+          eq(artworkDefaultDiscoveries.seasonNumber, seasonNumber ?? -1), eq(artworkDefaultDiscoveries.kind, kind),
+          lte(artworkDefaultDiscoveries.minimumWidth, width), gte(artworkDefaultDiscoveries.maximumWidth, width)))
+        .orderBy(desc(isNotNull(artworkDefaultDiscoveries.versionId)), desc(artworkDefaultDiscoveries.checkedAt),
+          desc(artworkDefaultDiscoveries.minimumWidth))
         .get() ?? null;
     },
     isWithdrawn,
@@ -93,14 +98,17 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
           setWhere: lte(artworkPreviewDiscoveries.checkedAt, checkedAt),
         }).run();
     },
-    recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind }, { checkedAt, result, versionId }) {
+    recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind }, {
+      checkedAt, result, versionId, minimumWidth, maximumWidth,
+    }) {
       database.insert(artworkDefaultDiscoveries)
-        .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, checkedAt, result, versionId })
+        .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, checkedAt, result, versionId, minimumWidth, maximumWidth })
         .onConflictDoUpdate({
           target: [artworkDefaultDiscoveries.mediaType, artworkDefaultDiscoveries.tmdbId,
-            artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind],
+            artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind,
+            artworkDefaultDiscoveries.minimumWidth, artworkDefaultDiscoveries.maximumWidth],
           set: { checkedAt, result, versionId: versionId ?? sql`${artworkDefaultDiscoveries.versionId}` },
-          setWhere: lte(artworkDefaultDiscoveries.checkedAt, checkedAt),
+          setWhere: lt(artworkDefaultDiscoveries.checkedAt, checkedAt),
         }).run();
     },
     async publishVersion(input, bytes) {

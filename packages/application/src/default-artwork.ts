@@ -32,47 +32,66 @@ type ArtworkAvailability = AvailableArtwork | {
     "cache_unavailable" | "unidentified" | "unlinked_subject" | "permission_unavailable";
 };
 
+async function readCachedArtwork(cache: ArtworkCacheAccess, discovery: ReturnType<ArtworkCacheAccess["findDefault"]>):
+Promise<ArtworkAvailability | null> {
+  if (!discovery) return null;
+  const { version, result } = discovery;
+  if (version) {
+    if (cache.isWithdrawn(version.providerAssetId)) return { state: "withdrawn" };
+    return await cache.hasFile(version.versionId) ? availableArtwork(version) : { state: "missing_file" };
+  }
+  return { state: result === "available" ? "missing_file" : result };
+}
+
 async function resolveDefault(
   cache: ArtworkCacheAccess,
   slot: ArtworkDefaultSlot,
+  width: number,
   discover: ReturnType<typeof createTmdbDefaultArtworkLookup> | null,
 ): Promise<ArtworkAvailability> {
-  let cached: AvailableArtwork | null = null;
+  let cached: ArtworkAvailability | null = null;
   try {
     const checkedAt = Date.now();
-    const prior = cache.findDefault(slot);
-    const version = prior?.version;
-    const withdrawn = version && cache.isWithdrawn(version.providerAssetId);
-    cached = version && !withdrawn && await cache.hasFile(version.versionId) ? availableArtwork(version) : null;
-    const fallback = withdrawn ? "withdrawn" : version && !cached ? "missing_file" : null;
-    if (prior && checkedAt - prior.checkedAt < artworkDiscoveryInterval) {
-      return cached ?? { state: fallback ?? (prior.result === "available" ? "missing_file" : prior.result) };
+    const prior = cache.findDefault(slot, width);
+    cached = await readCachedArtwork(cache, prior);
+    if (prior && cached && checkedAt - prior.checkedAt < artworkDiscoveryInterval) {
+      return cached;
     }
-    if (!discover) return cached ?? { state: fallback ?? "unconfigured" as const };
+    if (!discover) return cached ?? { state: "unconfigured" };
 
-    const discovery = await discover(slot, cache.isWithdrawn, cached ? version?.providerAssetId : undefined);
+    const discovery = await discover(slot, width, cache.isWithdrawn,
+      cached?.state === "available" ? prior?.version?.providerAssetId : undefined);
     if (discovery.state === "downloaded") {
       if (cache.isWithdrawn(discovery.input.providerAssetId)) return { state: "withdrawn" as const };
       const published = await cache.publishVersion(discovery.input, discovery.bytes);
-      cache.recordDefaultDiscovery(slot, { checkedAt, result: "available", versionId: published.versionId });
-      return cache.isWithdrawn(published.providerAssetId) ? { state: "withdrawn" as const } : availableArtwork(published);
+      cache.recordDefaultDiscovery(slot, { ...discovery.range, checkedAt, result: "available", versionId: published.versionId });
+    } else if (discovery.state === "no_asset" || discovery.state === "withdrawn" || discovery.state === "unsuitable") {
+      const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
+      cache.recordDefaultDiscovery(slot, { minimumWidth, maximumWidth, checkedAt, result: discovery.state, versionId: null });
+    } else {
+      const current = await readCachedArtwork(cache, cache.findDefault(slot, width));
+      return current?.state === "available" || current?.state === "withdrawn" ? current : { state: discovery.state };
     }
-    if (discovery.state === "no_asset" || discovery.state === "withdrawn" || discovery.state === "unsuitable") {
-      cache.recordDefaultDiscovery(slot, { checkedAt, result: discovery.state, versionId: null });
-    }
-    if (version && cache.isWithdrawn(version.providerAssetId)) return { state: "withdrawn" as const };
-    const state = discovery.state === "no_asset" && fallback ? fallback : discovery.state;
-    return cached ?? { state };
+    // Another read may have committed a more recent discovery while we fetched.
+    return await readCachedArtwork(cache, cache.findDefault(slot, width)) ?? { state: "cache_unavailable" };
   } catch {
-    return cached ?? { state: "cache_unavailable" };
+    if (cached?.state === "available" && await cache.hasFile(cached.media.versionId).catch(() => false)) return cached;
+    return { state: "cache_unavailable" };
   }
 }
 
-export async function readDefaultArtwork(access: DataAccess, id: string | undefined, revision: string | undefined) {
+export async function readDefaultArtwork(
+  access: DataAccess, id: string | undefined, { revision, width }: { revision?: string; width?: string } = {},
+) {
   if (!id?.trim() || id.length > 256) throw new InvalidArtworkInputError("Provide a valid Disc Record ID.");
   if (revision !== undefined && (!/^\d+$/u.test(revision) || !Number.isSafeInteger(Number(revision)))) {
     throw new InvalidArtworkInputError("Provide a non-negative subject revision.");
   }
+  if (width !== undefined && (!/^\d+$/u.test(width) || Number(width) < 1 || Number(width) > 2048)) {
+    throw new InvalidArtworkInputError("Provide an artwork width between 1 and 2048 device pixels.");
+  }
+  const posterWidth = width === undefined ? 704 : Number(width);
+  const logoWidth = Math.ceil(posterWidth * 0.68);
   const discRecordId = id as DiscRecordId;
   const decision = access.discIdentification.find(discRecordId);
   if (!decision) throw new RecordNotFoundError("Disc Record", discRecordId);
@@ -93,15 +112,15 @@ export async function readDefaultArtwork(access: DataAccess, id: string | undefi
   const showPoster = { ...subject, kind: "poster" as const };
   async function resolvePoster() {
     if (identity?.seasonNumber != null) {
-      const season = await resolveDefault(cache, { ...showPoster, seasonNumber: identity.seasonNumber }, discover);
+      const season = await resolveDefault(cache, { ...showPoster, seasonNumber: identity.seasonNumber }, posterWidth, discover);
       if (season.state === "available") return season;
-      const show = await resolveDefault(cache, showPoster, discover);
+      const show = await resolveDefault(cache, showPoster, posterWidth, discover);
       return show.state === "available" || season.state === "no_asset" ? show : season;
     }
-    return resolveDefault(cache, showPoster, discover);
+    return resolveDefault(cache, showPoster, posterWidth, discover);
   }
   const [poster, logo] = await Promise.all([
-    resolvePoster(), resolveDefault(cache, { ...subject, kind: "logo" }, discover),
+    resolvePoster(), resolveDefault(cache, { ...subject, kind: "logo" }, logoWidth, discover),
   ]);
   if (access.discIdentification.find(discRecordId)?.subjectRevision !== subjectRevision) {
     throw new ArtworkSubjectChangedError();

@@ -40,12 +40,34 @@ function DiscArtwork({ discRecordId, subjectRevision, title }: {
   title: string;
 }) {
   const [artwork, setArtwork] = useState<DefaultArtwork | null>(null);
-  const [loadedPoster, setLoadedPoster] = useState(false);
-  const [showLogo, setShowLogo] = useState(false);
-  const [posterFailed, setPosterFailed] = useState(false);
+  const [width, setWidth] = useState<number | null>(null);
+  const surface = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const element = surface.current!;
+    let timeout: ReturnType<typeof setTimeout>;
+    function measure() {
+      const pixels = Math.ceil(element.getBoundingClientRect().width * window.devicePixelRatio);
+      if (pixels > 0) setWidth(Math.min(pixels, 2048));
+    }
+    function scheduleMeasure() {
+      clearTimeout(timeout);
+      timeout = setTimeout(measure, 120);
+    }
+    measure();
+    const observer = new ResizeObserver(scheduleMeasure);
+    observer.observe(element);
+    window.addEventListener("resize", scheduleMeasure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", scheduleMeasure);
+      clearTimeout(timeout);
+    };
+  }, []);
+
   useEffect(() => {
+    if (width === null) return;
     const request = new AbortController();
-    const url = `/api/artwork/${encodeURIComponent(discRecordId)}?subjectRevision=${subjectRevision}`;
+    const url = `/api/artwork/${encodeURIComponent(discRecordId)}?subjectRevision=${subjectRevision}&width=${width}`;
     void fetch(url, { cache: "no-store", signal: request.signal }).then(async (response) => {
       if (!response.ok) return;
       const result: DefaultArtwork = await response.json();
@@ -55,14 +77,29 @@ function DiscArtwork({ discRecordId, subjectRevision, title }: {
       }
     }).catch(() => { /* The local disc remains visible. */ });
     return () => request.abort();
-  }, [discRecordId, subjectRevision]);
+  }, [discRecordId, subjectRevision, width]);
 
-  const poster = artwork?.poster.state === "available" && !posterFailed ? artwork.poster.media : null;
+  const poster = artwork?.poster.state === "available" ? artwork.poster.media : null;
   const logo = poster && artwork?.logo.state === "available" ? artwork.logo.media : null;
+  return <span ref={surface} className={styles.discArtwork}>
+    <DiscArtworkLayers key={`${poster?.versionId ?? ""}:${logo?.versionId ?? ""}`} title={title} poster={poster} logo={logo} />
+  </span>;
+}
+
+type ArtworkMedia = Pick<Extract<DefaultArtwork["poster"], { state: "available" }>["media"], "url">;
+
+function DiscArtworkLayers({ title, poster, logo }: {
+  title: string;
+  poster: ArtworkMedia | null;
+  logo: ArtworkMedia | null;
+}) {
+  const [loadedPoster, setLoadedPoster] = useState(false);
+  const [showLogo, setShowLogo] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
   return <>
-    {poster && <img alt="" className={styles.discPoster} src={poster.url} draggable={false}
+    {poster && !posterFailed && <img alt="" className={styles.discPoster} src={poster.url} draggable={false}
       onLoad={() => setLoadedPoster(true)} onError={() => { setPosterFailed(true); setLoadedPoster(false); }} />}
-    {logo && <img alt="" className={styles.discLogo} src={logo.url} draggable={false}
+    {logo && !posterFailed && <img alt="" className={styles.discLogo} src={logo.url} draggable={false}
       data-visible={loadedPoster && showLogo}
       onLoad={() => setShowLogo(true)} onError={() => setShowLogo(false)} />}
     {!(loadedPoster && logo && showLogo) && <span className={styles.discTitle} data-on-poster={loadedPoster}>{title}</span>}

@@ -2797,19 +2797,20 @@ export type ArtworkVersion = ArtworkVersionInput & { versionId: string };
 
 export type ArtworkDefaultSlot = TmdbIdentity & Pick<ArtworkVersionInput, "kind" | "seasonNumber">;
 export type ArtworkDiscoveryResult = "available" | "no_asset" | "unsuitable" | "withdrawn";
+export type ArtworkWidthRange = { minimumWidth: number; maximumWidth: number };
 
 export interface ArtworkCacheAccess {
   findPreview(subject: TmdbIdentity): { checkedAt: number; version: ArtworkVersion | null } | null;
-  findDefault(slot: ArtworkDefaultSlot): {
+  findDefault(slot: ArtworkDefaultSlot, width: number): (ArtworkWidthRange & {
     checkedAt: number; result: ArtworkDiscoveryResult; version: ArtworkVersion | null;
-  } | null;
+  }) | null;
   isWithdrawn(providerAssetId: string): boolean;
   hasFile(versionId: string): Promise<boolean>;
   readFile(versionId: string): Promise<{ bytes: Buffer; contentType: ArtworkImageContentType } | null>;
   recordPreviewDiscovery(subject: TmdbIdentity, checkedAt: number, versionId: string | null): void;
   recordDefaultDiscovery(
     slot: ArtworkDefaultSlot,
-    discovery: { checkedAt: number; result: ArtworkDiscoveryResult; versionId: string | null },
+    discovery: ArtworkWidthRange & { checkedAt: number; result: ArtworkDiscoveryResult; versionId: string | null },
   ): void;
   publishVersion(input: ArtworkVersionInput, bytes: Uint8Array): Promise<ArtworkVersion>;
 }

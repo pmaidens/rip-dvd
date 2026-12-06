@@ -45,6 +45,8 @@ it("chooses the ranked Movie poster and reuses the permitted version across reco
   vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "");
   let providerStatus = 200;
   let omit = false;
+  let imageBytes = poster;
+  let waitForImage: (() => Promise<void>) | undefined;
   const fetcher = vi.fn(async (input: URL | string) => {
     const url = new URL(input);
     if (url.pathname === "/3/movie/17") {
@@ -58,8 +60,10 @@ it("chooses the ranked Movie poster and reuses the permitted version across reco
     if (url.pathname === "/3/configuration") return Response.json({ images: {
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original", "w500"],
     } });
-    if (url.href === "https://image.tmdb.org/t/p/w780/alpha.png") {
-      return new Response(new Uint8Array(poster), { headers: { "Content-Type": "image/png" } });
+    if (["/t/p/w780/alpha.png", "/t/p/w500/alpha.png"].includes(url.pathname)) {
+      const bytes = imageBytes;
+      await waitForImage?.();
+      return new Response(new Uint8Array(bytes), { headers: { "Content-Type": "image/png" } });
     }
     throw new Error("Unexpected synthetic provider URL");
   });
@@ -94,23 +98,55 @@ it("chooses the ranked Movie poster and reuses the permitted version across reco
     expect(loaded.stdout).not.toMatch(/synthetic-artwork-token|alpha\.png|image\.tmdb\.org|catalog\.sqlite/u);
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(await show(secondId)).toMatchObject({ exitCode: 0, result: { discRecordId: secondId, poster: { media } } });
+    const narrow = await show(firstId, ["--width", "175"]);
+    expect(narrow).toMatchObject({ exitCode: 0, result: { poster: {
+      state: "available", provenance: { rendition: "w500" },
+    } } });
+    expect(await show(firstId, ["--width", "242"])).toEqual(narrow);
+    expect(fetcher).toHaveBeenCalledTimes(6);
 
     vi.setSystemTime(start + 30 * day - 1);
     expect(await show()).toEqual(loaded);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(6);
     vi.setSystemTime(start + 30 * day);
     providerStatus = 503;
     expect(await show()).toMatchObject({ exitCode: 0, result: { poster: { media }, logo: { state: "provider_unavailable" } } });
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(fetcher).toHaveBeenCalledTimes(7);
     providerStatus = 200;
     omit = true;
     expect(await show()).toEqual(loaded);
-    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(fetcher).toHaveBeenCalledTimes(8);
     expect(await show()).toEqual(loaded);
-    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(fetcher).toHaveBeenCalledTimes(8);
 
     rmSync(join(dirname(fixture.databasePath), "artwork", "v1", media.versionId.slice(0, 2), media.versionId));
     expect(await show()).toMatchObject({ exitCode: 0, result: { poster: { state: "missing_file" } } });
+
+    // An older refresh can finish after a later refresh has already selected a new version.
+    omit = false;
+    vi.setSystemTime(start + 60 * day);
+    let started!: () => void;
+    let release!: () => void;
+    const olderStarted = new Promise<void>((resolve) => { started = resolve; });
+    const olderHeld = new Promise<void>((resolve) => { release = resolve; });
+    waitForImage = () => { started(); return olderHeld; };
+    const older = show();
+    try {
+      await olderStarted;
+      waitForImage = undefined;
+      vi.setSystemTime(start + 60 * day + 1);
+      imageBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADklEQVR42mO4MzODAYgBD9gDu/N6RXEAAAAASUVORK5CYII=", "base64",
+      );
+      const newer = await show();
+      expect(newer).toMatchObject({ exitCode: 0, result: { poster: { media: {
+        versionId: expect.not.stringMatching(media.versionId), height: 2,
+      } } } });
+      release();
+      expect(await older).toEqual(newer);
+    } finally {
+      release();
+    }
   } finally {
     access.close();
     fixture.dispose();
@@ -127,13 +163,18 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
   const transparentLogo = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEUlEQVR4nGNgAIL/J1L+g2gAFNADKzRPyPgAAAAASUVORK5CYII=", "base64",
   );
+  let showStatus = 429;
+  const opaqueLogos = ["opaque-one", "opaque-two", "opaque-three"];
   const fetcher = vi.fn(async (input: URL | string) => {
     const url = new URL(input);
     if (url.pathname === "/3/tv/62") {
+      if (showStatus !== 200) return new Response(null, { status: showStatus });
       expect(url.searchParams.has("language")).toBe(false);
       return Response.json({ original_language: "fr", images: {
         posters: [image("/show.png", null, 6), image("/original-show.png", "fr", 10)],
-        logos: [image("/opaque.png", "en"), image("/logo.png", "fr"), image("/other-logo.png", "de", 10)],
+        logos: [image("/opaque.jpg", "en", 10),
+          ...opaqueLogos.map((name) => image(`/${name}.png`, "en")),
+          image("/logo.png", "fr"), image("/other-logo.png", "de", 10)],
       } });
     }
     if (url.pathname === "/3/tv/62/season/0") {
@@ -144,7 +185,8 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"],
       logo_sizes: ["w185", "w500", "original"],
     } });
-    if (["/t/p/w780/show.png", "/t/p/w780/season.png", "/t/p/w500/opaque.png", "/t/p/w500/logo.png"].includes(url.pathname)) {
+    if (["/t/p/w780/show.png", "/t/p/w780/season.png", "/t/p/w500/logo.png",
+      ...opaqueLogos.map((name) => `/t/p/w500/${name}.png`)].includes(url.pathname)) {
       return new Response(new Uint8Array(url.pathname.endsWith("/logo.png") ? transparentLogo : poster),
         { headers: { "Content-Type": "image/png" } });
     }
@@ -166,6 +208,10 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
     const showId = await identifySeason();
     const show = (id: string) => fixture.run(["artwork", "show", id]);
 
+    expect(await show(specialsId)).toMatchObject({ exitCode: 0, result: {
+      poster: { state: "rate_limited" }, logo: { state: "rate_limited" },
+    } });
+    showStatus = 200;
     const specials = await show(specialsId);
     expect(specials).toMatchObject({ exitCode: 0, result: {
       poster: { state: "available", provenance: { subject: { mediaType: "tv_show", tmdbId: 62, seasonNumber: 0 }, language: "fr" } },

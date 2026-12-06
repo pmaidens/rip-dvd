@@ -225,8 +225,8 @@ const commandDefinitions = [
   {
     name: "artwork",
     description: "Resolve the permitted default poster and title logo for a Disc Record.",
-    usage: "rip-dvd artwork show <disc-record-id> [--subject-revision <revision>]",
-    inputs: { arguments: ["show", "disc-record-id"], options: ["--subject-revision"] },
+    usage: "rip-dvd artwork show <disc-record-id> [--subject-revision <revision>] [--width <device-pixels>]",
+    inputs: { arguments: ["show", "disc-record-id"], options: ["--subject-revision", "--width"] },
     example: "rip-dvd artwork show synthetic-record --subject-revision 1",
   },
   {
@@ -1830,10 +1830,12 @@ function runArchivingSettings(args: readonly string[], io: CommandIO) {
 async function runArtwork(args: readonly string[], io: CommandIO) {
   const [action, id, ...flags] = args;
   if (action !== "show") throw new CommandFailure("INVALID_ARGUMENTS", "Expected artwork show.", 2);
-  const options = parseNamedOptions(flags, ["--subject-revision"], "Invalid artwork options.");
+  const options = parseNamedOptions(flags, ["--subject-revision", "--width"], "Invalid artwork options.");
   try {
     return await withAccessAsync(io.openAccess, (access) =>
-      createApplicationOperations(access).readDefaultArtwork(id, options.get("--subject-revision")));
+      createApplicationOperations(access).readDefaultArtwork(id, {
+        revision: options.get("--subject-revision"), width: options.get("--width"),
+      }));
   } catch (error) {
     if (error instanceof InvalidArtworkInputError) throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
     if (error instanceof RecordNotFoundError) throw new CommandFailure("NOT_FOUND", error.message, 2);

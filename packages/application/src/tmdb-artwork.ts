@@ -1,4 +1,4 @@
-import type { ArtworkImageContentType, ArtworkVersionInput, TmdbIdentity } from "@rip-dvd/data-access";
+import type { ArtworkImageContentType, ArtworkVersionInput, ArtworkWidthRange, TmdbIdentity } from "@rip-dvd/data-access";
 
 import { createTmdbRequest, TmdbRequestError, type TmdbCredential } from "./tmdb-catalog-adapter.js";
 
@@ -28,8 +28,13 @@ function configuredRendition(config: unknown, kind: ArtworkVersionInput["kind"],
   const widths = sizes.flatMap((size) => typeof size === "string" && /^w[1-9]\d{0,4}$/u.test(size)
     ? [Number(size.slice(1))] : []);
   const smallest = Math.min(...widths.filter((width) => width >= requiredWidth));
-  if (Number.isFinite(smallest)) return `w${smallest}`;
-  if (sizes.includes("original")) return "original";
+  if (Number.isFinite(smallest)) {
+    return { rendition: `w${smallest}`, minimumWidth: Math.max(0, ...widths.filter((width) => width < smallest)) + 1,
+      maximumWidth: smallest };
+  }
+  if (sizes.includes("original")) {
+    return { rendition: "original", minimumWidth: Math.max(0, ...widths) + 1, maximumWidth: Number.MAX_SAFE_INTEGER };
+  }
   throw new Error("No suitable TMDB artwork rendition is configured.");
 }
 
@@ -43,9 +48,9 @@ function posterLanguage(details: Record<string, unknown>, asset: string) {
 
 export type ArtworkRefreshFailure = "provider_unavailable" | "rate_limited" | "fetch_failed";
 
-type ArtworkDownload =
-  | { state: "downloaded"; input: ArtworkVersionInput; bytes: Uint8Array }
-  | { state: "no_asset" | "unsuitable" | ArtworkRefreshFailure };
+type DownloadedArtwork = { state: "downloaded"; input: ArtworkVersionInput; bytes: Uint8Array };
+type ArtworkDownloadFailure = { state: "no_asset" | "unsuitable" | "withdrawn" | ArtworkRefreshFailure };
+type ArtworkDownload = DownloadedArtwork | ArtworkDownloadFailure;
 
 function providerFailure(error: unknown) {
   return error instanceof TmdbRequestError && error.status === 429 ? "rate_limited" : "provider_unavailable";
@@ -55,7 +60,9 @@ function artworkRequest(credential: TmdbCredential) {
   return createTmdbRequest(credential, (url, init) => fetch(url, { ...init, redirect: "error" }));
 }
 
-export async function downloadTmdbPreview(subject: TmdbIdentity, credential: TmdbCredential): Promise<ArtworkDownload> {
+export async function downloadTmdbPreview(
+  subject: TmdbIdentity, credential: TmdbCredential, isWithdrawn: (asset: string) => boolean,
+): Promise<ArtworkDownload> {
   const request = artworkRequest(credential);
   let asset: string;
   let language: string | null;
@@ -73,8 +80,9 @@ export async function downloadTmdbPreview(subject: TmdbIdentity, credential: Tmd
       return { state: "provider_unavailable" };
     }
     asset = details.poster_path;
+    if (isWithdrawn(asset)) return { state: "withdrawn" };
     language = posterLanguage(details, asset);
-    rendition = configuredRendition(await request("configuration"), "poster", previewWidth);
+    ({ rendition } = configuredRendition(await request("configuration"), "poster", previewWidth));
   } catch (error) {
     return { state: providerFailure(error) };
   }
@@ -87,10 +95,13 @@ async function downloadTmdbImage(
   asset: string,
   language: string | null,
   rendition: string,
+  deadline?: AbortSignal,
 ): Promise<ArtworkDownload> {
   try {
+    const timeout = AbortSignal.timeout(5_000);
     const response = await fetch(`${imageBase}${rendition}${asset}`, {
-      headers: { Accept: "image/jpeg, image/png, image/webp" }, signal: AbortSignal.timeout(5_000), redirect: "error",
+      headers: { Accept: "image/jpeg, image/png, image/webp" },
+      signal: deadline ? AbortSignal.any([deadline, timeout]) : timeout, redirect: "error",
     });
     if (response.status === 429) return { state: "rate_limited" };
     if (response.status !== 200) return { state: "fetch_failed" };
@@ -152,9 +163,6 @@ function rankedImages(images: unknown[], languages: (string | null)[]) {
     right.resolution - left.resolution || (left.asset < right.asset ? -1 : left.asset > right.asset ? 1 : 0));
 }
 
-// The selected disc is at most 352 CSS pixels wide. The logo uses 68% of that width.
-const intakeRenditionWidth = { poster: 704, logo: 479 };
-
 export function createTmdbDefaultArtworkLookup(
   subject: TmdbIdentity, credential: TmdbCredential, preferredLanguage: string,
 ) {
@@ -178,19 +186,20 @@ export function createTmdbDefaultArtworkLookup(
 
   return async function download(
     slot: Pick<ArtworkVersionInput, "kind" | "seasonNumber">,
+    requiredWidth: number,
     isWithdrawn: (asset: string) => boolean,
     cachedAsset: string | undefined,
-  ): Promise<ArtworkDownload | { state: "withdrawn" }> {
+  ): Promise<(DownloadedArtwork & { range: ArtworkWidthRange }) | (ArtworkDownloadFailure & { range?: ArtworkWidthRange })> {
     const { kind, seasonNumber } = slot;
     let candidates: RankedImage[];
-    let rendition: string;
+    let sized: ReturnType<typeof configuredRendition>;
     try {
       const selected = seasonNumber == null ? await work() : await details(`${resource}/season/${seasonNumber}`);
       if (!selected) return { state: "no_asset" };
       const images = object(selected.images)?.[kind === "poster" ? "posters" : "logos"];
       if (!Array.isArray(images)) throw new Error("Invalid TMDB artwork candidates.");
       if (images.length === 0) return { state: "no_asset" };
-      const original = seasonNumber == null ? selected.original_language : (await work().catch(() => null))?.original_language;
+      const original = seasonNumber == null ? selected.original_language : (await work())?.original_language;
       const languages = [preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"];
       const ranked = rankedImages(images, languages);
       // A provider omission alone does not withdraw a previously permitted image.
@@ -199,18 +208,24 @@ export function createTmdbDefaultArtworkLookup(
       }
       candidates = ranked.filter(({ asset }) => !isWithdrawn(asset));
       if (candidates.length === 0) return { state: ranked.length ? "withdrawn" : "no_asset" };
-      rendition = configuredRendition(await (configuration ??= request("configuration")), kind, intakeRenditionWidth[kind]);
+      if (kind === "logo") candidates = candidates.filter(({ asset }) => /\.(png|webp)$/u.test(asset));
+      if (candidates.length === 0) return { state: "unsuitable" };
+      sized = configuredRendition(await (configuration ??= request("configuration")), kind, requiredWidth);
     } catch (error) {
       return { state: providerFailure(error) };
     }
 
-    let result: ArtworkDownload = { state: "unsuitable" };
-    // A corrupt or opaque rendition can be followed by another ranked candidate.
-    for (const { asset, language } of candidates.slice(0, 3)) {
-      const candidate = await downloadTmdbImage({ ...subject, ...slot }, asset, language, rendition);
-      if (candidate.state === "downloaded" || candidate.state === "rate_limited") return candidate;
-      if (candidate.state === "fetch_failed") result = candidate;
+    const { rendition, ...range } = sized;
+    const deadline = AbortSignal.timeout(12_000);
+    let fetchFailures = 0;
+    for (const { asset, language } of candidates) {
+      if (deadline.aborted || fetchFailures === 3) return { state: "fetch_failed" };
+      if (isWithdrawn(asset)) continue;
+      const candidate = await downloadTmdbImage({ ...subject, ...slot }, asset, language, rendition, deadline);
+      if (candidate.state === "downloaded") return { ...candidate, range };
+      if (candidate.state === "rate_limited") return candidate;
+      if (candidate.state === "fetch_failed") fetchFailures += 1;
     }
-    return result;
+    return fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
   };
 }

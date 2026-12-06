@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
 import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
@@ -602,6 +603,8 @@ test.describe("automatic Disc Identification", () => {
 test("renders scoped Season artwork, readable fallback and Credits in installed Disc intake", async ({ page }, info) => {
   test.setTimeout(60_000);
   const access = await openAccess();
+  const maintenance = new DatabaseSync(resolve(browserDataRoot, "rip-dvd.sqlite"));
+  const syntheticLogo = "/synthetic-tern-logo.png";
   try {
     const variant = info.project.name;
     const drive = access.catalog.upsertOpticalDrive({
@@ -614,7 +617,8 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
     const claim = access.archiveJobs.startForInspection(original.inspection.id, "synthetic-artwork-worker")!;
     access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 } });
 
-    const originalArtwork = `**/api/artwork/${recordId}?subjectRevision=1`;
+    const originalArtwork = (url: URL) =>
+      url.pathname === `/api/artwork/${recordId}` && url.searchParams.get("subjectRevision") === "1";
     let held = Promise.withResolvers<void>();
     let requested = Promise.withResolvers<void>();
     await page.route(originalArtwork, async (route) => {
@@ -663,8 +667,7 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
       await page.setViewportSize({ width: 1440, height: 1000 });
     }
 
-    const logoUrl = (await logo.getAttribute("src"))!;
-    await page.route(`**${logoUrl}`, (route) => route.fulfill({ status: 404 }));
+    maintenance.prepare("INSERT INTO artwork_withdrawals (provider_asset_id) VALUES (?)").run(syntheticLogo);
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(poster).toBeVisible();
     await expect(logo).toBeHidden();
@@ -696,6 +699,8 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
     await expect(discFace.locator("img")).toHaveCount(0);
     await capture(page, `disc-intake-artwork-${variant}-replacement-fallback`);
   } finally {
+    maintenance.prepare("DELETE FROM artwork_withdrawals WHERE provider_asset_id = ?").run(syntheticLogo);
+    maintenance.close();
     access.close();
   }
 });

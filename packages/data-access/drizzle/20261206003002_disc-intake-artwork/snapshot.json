@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "876ea865-43b7-43ac-bb66-36e62cad4031",
+  "id": "31183330-2f3d-4750-a86f-6865ff144345",
   "prevIds": [
     "34dce6dc-cfcc-4a9d-8cd9-e13705bed888"
   ],
@@ -1487,6 +1487,26 @@
       "default": null,
       "generated": null,
       "name": "kind",
+      "entityType": "columns",
+      "table": "artwork_default_discoveries"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "minimum_width",
+      "entityType": "columns",
+      "table": "artwork_default_discoveries"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "maximum_width",
       "entityType": "columns",
       "table": "artwork_default_discoveries"
     },
@@ -8788,7 +8808,9 @@
         "media_type",
         "tmdb_id",
         "season_number",
-        "kind"
+        "kind",
+        "minimum_width",
+        "maximum_width"
       ],
       "nameExplicit": false,
       "name": "artwork_default_discoveries_pk",

@@ -1,5 +1,6 @@
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { runDiscIdentificationLookup } from "@rip-dvd/application";
 import { expect, it, vi } from "vitest";
 
@@ -18,14 +19,15 @@ it("shares poster versions with the CLI and serves the immutable provider bytes"
   vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
   let providerDown = false;
   let currentBytes = firstBytes.subarray(0, 48);
+  let asset = "/synthetic.png";
   const fetcher = vi.fn(async (input: string | URL) => {
     if (providerDown) return new Response(null, { status: 503 });
     const url = new URL(input);
-    if (url.pathname === "/3/tv/62") return Response.json({ poster_path: "/synthetic.png" });
+    if (url.pathname === "/3/tv/62") return Response.json({ poster_path: asset });
     if (url.pathname === "/3/configuration") return Response.json({ images: {
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["original", "w154"],
     } });
-    if (url.pathname === "/t/p/w154/synthetic.png") {
+    if (url.pathname === `/t/p/w154${asset}`) {
       return new Response(new Uint8Array(currentBytes), { headers: { "Content-Type": "image/png" } });
     }
     throw new Error("Unexpected provider URL");
@@ -100,6 +102,23 @@ it("shares poster versions with the CLI and serves the immutable provider bytes"
     vi.stubEnv("TMDB_ARTWORK_PERMISSION", "");
     expect(await (await httpPreview()).json()).toMatchObject({ state: "permission_unavailable" });
     expect((await media(newer.media.versionId)).status).toBe(404);
+
+    vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+    const maintenance = new DatabaseSync(fixture.databasePath);
+    try {
+      maintenance.prepare("INSERT INTO artwork_withdrawals (provider_asset_id) VALUES (?)").run(asset);
+    } finally {
+      maintenance.close();
+    }
+    fetcher.mockClear();
+    expect(await (await httpPreview()).json()).toMatchObject({ state: "withdrawn" });
+    expect(fetcher).toHaveBeenCalledTimes(1); // Discover the provider path but withhold its bytes.
+    expect((await media(newer.media.versionId)).status).toBe(404);
+    vi.setSystemTime(new Date("2026-05-12T12:00:00Z"));
+    asset = "/synthetic-replacement.png";
+    expect(await (await httpPreview()).json()).toMatchObject({
+      state: "available", media: { versionId: expect.not.stringMatching(newer.media.versionId) },
+    });
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();

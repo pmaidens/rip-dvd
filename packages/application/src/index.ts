@@ -411,7 +411,8 @@ export function createApplicationOperations(
     resolveDiscIdentificationPreview: (id: string | undefined, input: { queryId?: string; handle?: string }) =>
       resolveDiscIdentificationPreview(access, id, input),
     readArtworkMedia: (versionId: string) => readArtworkMedia(access.artworkCache, versionId),
-    readDefaultArtwork: (id: string | undefined, revision?: string) => readDefaultArtwork(access, id, revision),
+    readDefaultArtwork: (id: string | undefined, input?: { revision?: string; width?: string }) =>
+      readDefaultArtwork(access, id, input),
     saveDiscIdentification: (id: string | undefined, action: "save" | "mark-unidentified", input: unknown) =>
       saveDiscIdentification(access, id, action, input),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),

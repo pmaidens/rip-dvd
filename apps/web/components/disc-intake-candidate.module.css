@@ -129,6 +129,8 @@
     conic-gradient(from 40deg, #2b473d, #59796b, #253c35, #102019, #2b473d);
 }
 
+.discArtwork { position: absolute; inset: 0; border-radius: inherit; }
+
 .discPoster {
   position: absolute;
   inset: 0;
