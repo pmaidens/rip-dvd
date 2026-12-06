@@ -20,7 +20,7 @@ export class InvalidArtworkInputError extends Error {}
 type AvailableArtwork = ReturnType<typeof availableArtwork>;
 type OptionsRefreshFailure = ArtworkRefreshFailure | "cache_unavailable";
 type ArtworkAvailability = AvailableArtwork | {
-  state: Exclude<ArtworkDiscoveryResult, "available"> | ArtworkRefreshFailure | "missing_file" | "unconfigured" |
+  state: Exclude<ArtworkDiscoveryResult, "available" | "retained"> | ArtworkRefreshFailure | "missing_file" | "unconfigured" |
     "cache_unavailable" | "unidentified" | "unlinked_subject" | "permission_unavailable" | "generic";
 };
 
@@ -32,7 +32,7 @@ Promise<ArtworkAvailability | null> {
     if (cache.isWithdrawn(version.providerAssetId)) return { state: "withdrawn" };
     return await cache.hasFile(version.versionId) ? availableArtwork(version) : { state: "missing_file" };
   }
-  return { state: result === "available" ? "missing_file" : result };
+  return { state: result === "available" || result === "retained" ? "missing_file" : result };
 }
 
 async function resolveAtWidth(
@@ -55,8 +55,13 @@ async function resolveAtWidth(
 
     const discovery = await discover(slot, width, {
       isWithdrawn: cache.isWithdrawn,
-      cachedAsset: cached?.state === "available" ? prior?.version?.providerAssetId : undefined,
-      findPriorVersion: () => findUsableDefault(cache, slot, width, (version) => cache.hasFile(version.versionId), "other"),
+      cachedAsset: cached?.state === "available" && prior?.result !== "retained" ? prior?.version?.providerAssetId : undefined,
+      findPriorVersion: (matches) => {
+        const retained = prior?.result === "retained" && cached?.state === "available" ? prior.version : null;
+        if (retained && matches(retained)) return Promise.resolve(retained);
+        return findUsableDefault(cache, slot, width, async (version) =>
+          matches(version) && await cache.hasFile(version.versionId), "other");
+      },
       cachedOnly: refreshFailure !== undefined,
     });
     if (discovery.state === "downloaded" || discovery.state === "published") {
@@ -74,7 +79,8 @@ async function resolveAtWidth(
         discovery.state === "withdrawn" || discovery.state === "unsuitable")) {
       const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
       cache.recordDefaultDiscovery(slot, {
-        minimumWidth, maximumWidth, checkedAt, result: discovery.state, versionId: discovery.retainedVersion?.versionId ?? null,
+        minimumWidth, maximumWidth, checkedAt, result: discovery.retainedVersion ? "retained" : discovery.state,
+        versionId: discovery.retainedVersion?.versionId ?? null,
       });
     } else {
       const current = await readCachedArtwork(cache, cache.findDefault(slot, width));

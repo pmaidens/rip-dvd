@@ -2840,7 +2840,7 @@ export type ArtworkVersion = ArtworkVersionInput & { versionId: string; digest: 
 
 export type ArtworkDefaultSlot = TmdbIdentity & Pick<ArtworkVersionInput, "kind" | "seasonNumber">;
 export type ArtworkDefaultDiscoverySlot = ArtworkDefaultSlot & { preferredLanguage: string };
-export type ArtworkDiscoveryResult = "available" | "no_asset" | "no_matching_language" | "unsuitable" | "withdrawn";
+export type ArtworkDiscoveryResult = "available" | "retained" | "no_asset" | "no_matching_language" | "unsuitable" | "withdrawn";
 export type ArtworkWidthRange = { minimumWidth: number; maximumWidth: number };
 
 export interface ArtworkCacheAccess {

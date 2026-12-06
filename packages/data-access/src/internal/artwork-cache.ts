@@ -182,6 +182,8 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
     recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind, preferredLanguage }, {
       checkedAt, result, versionId, minimumWidth, maximumWidth,
     }) {
+      const priorRankedVersion = sql`case when ${artworkDefaultDiscoveries.result} = 'retained'
+        then null else ${artworkDefaultDiscoveries.versionId} end`;
       database.insert(artworkDefaultDiscoveries)
         .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, preferredLanguage,
           checkedAt, result, versionId, minimumWidth, maximumWidth })
@@ -189,8 +191,7 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
           target: [artworkDefaultDiscoveries.mediaType, artworkDefaultDiscoveries.tmdbId,
             artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind, artworkDefaultDiscoveries.preferredLanguage,
             artworkDefaultDiscoveries.minimumWidth, artworkDefaultDiscoveries.maximumWidth],
-          set: { checkedAt, result, versionId: result === "no_matching_language" ? null
-            : versionId ?? sql`${artworkDefaultDiscoveries.versionId}` },
+          set: { checkedAt, result, versionId: result === "no_matching_language" ? null : versionId ?? priorRankedVersion },
           setWhere: lt(artworkDefaultDiscoveries.checkedAt, checkedAt),
         }).run();
     },

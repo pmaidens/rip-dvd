@@ -120,30 +120,33 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     providerAvailable = true;
     posters = allPosters.filter(({ iso_639_1 }) => iso_639_1 === "fr");
     await changeLanguage(1, "ko");
+    expect(await show()).toMatchObject({ result: { poster: { media: { versionId } } } });
+    posters = [image("/english.png", "es"), ...posters];
+    await changeLanguage(2, "pt");
     for (let read = 0; read < 2; read += 1) {
       expect(await show()).toMatchObject({ exitCode: 0, result: {
         poster: { state: "no_matching_language" }, rendered: { posterVersionId: null },
       } });
     }
     posters = [image("/unrelated-spanish.png", "es")];
-    await changeLanguage(2, "sv");
+    await changeLanguage(3, "sv");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
-    await changeLanguage(3, "es");
+    await changeLanguage(4, "es");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "es" } } } });
-    await changeLanguage(4, "sv");
+    await changeLanguage(5, "sv");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
 
     posters = allPosters;
-    await changeLanguage(5, "de");
+    await changeLanguage(6, "de");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: null } } } });
     posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== null);
-    await changeLanguage(6, "it");
+    await changeLanguage(7, "it");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "ja" } } } });
     posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== "ja");
-    await changeLanguage(7, "pl");
+    await changeLanguage(8, "pl");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "en" } } } });
     posters = [];
-    await changeLanguage(8, "nl");
+    await changeLanguage(9, "nl");
     expect(await show()).toMatchObject({ result: { poster: { media: { versionId } } } });
   } finally {
     access.close();
@@ -169,7 +172,7 @@ it("chooses the ranked Movie poster and reuses the permitted version across reco
     const url = new URL(input);
     if (url.pathname === "/3/movie/17") {
       if (providerStatus !== 200) return new Response(null, { status: providerStatus });
-      return Response.json({ original_language: "fr", images: { posters: omit ? [] : [
+      return Response.json({ original_language: "fr", images: { posters: omit ? [image("/alternate-english.png", "en")] : [
         image("/other-language.png", "es", 10), image("/original.png", "fr", 10), image("/untagged.png", null, 10),
         image("/rank-rating.png", "en", 6, 99, 2000), image("/rank-votes.png", "en", 7, 9, 2000),
         image("/rank-resolution.png", "en", 7, 10, 900), image("/zeta.png", "en"), image("/alpha.png", "en"),
@@ -178,7 +181,7 @@ it("chooses the ranked Movie poster and reuses the permitted version across reco
     if (url.pathname === "/3/configuration") return Response.json({ images: {
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original", "w500"],
     } });
-    if (["/t/p/w780/alpha.png", "/t/p/w500/alpha.png"].includes(url.pathname)) {
+    if (["/t/p/w780/alpha.png", "/t/p/w500/alpha.png", "/t/p/w780/alternate-english.png"].includes(url.pathname)) {
       const bytes = imageBytes;
       await waitForImage?.();
       return new Response(new Uint8Array(bytes), { headers: { "Content-Type": "image/png" } });

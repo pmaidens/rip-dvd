@@ -231,7 +231,7 @@ export function createTmdbDefaultArtworkLookup(
     { isWithdrawn, cachedAsset, findPriorVersion, cachedOnly }: {
       isWithdrawn: (asset: string) => boolean;
       cachedAsset?: string;
-      findPriorVersion: () => Promise<ArtworkVersion | null>;
+      findPriorVersion: (matches: (version: ArtworkVersion) => boolean) => Promise<ArtworkVersion | null>;
       cachedOnly: boolean;
     },
   ): Promise<((DownloadedArtwork | PublishedArtwork) & { range: ArtworkWidthRange }) |
@@ -243,17 +243,20 @@ export function createTmdbDefaultArtworkLookup(
     let sized: ReturnType<typeof configuredRendition>;
     async function unavailable(reason: "no_asset" | "withdrawn" | "unsuitable"): Promise<ArtworkDownloadFailure> {
       if (cachedOnly) return { state: "fetch_failed" };
-      const retainedVersion = cachedAsset ? null : await findPriorVersion();
-      const priorAsset = cachedAsset ?? retainedVersion?.providerAssetId;
       // An omitted asset can still cover this read. A returned asset has a current language tag.
-      const ineligible = priorAsset
-        ? ranked.some(({ asset, tier }) => asset === priorAsset && tier === null)
-        : ranked.length > 0 && reason === "no_asset";
-      if (ineligible) return { state: "no_matching_language" };
-      return retainedVersion ? { state: reason, retainedVersion } : { state: reason };
+      const excluded = new Set(ranked.filter(({ tier }) => tier === null).map(({ asset }) => asset));
+      if (cachedAsset && !excluded.has(cachedAsset)) return { state: reason };
+      const retainedVersion = await findPriorVersion((version) => !excluded.has(version.providerAssetId));
+      if (retainedVersion) return { state: reason, retainedVersion };
+      if (cachedAsset || (ranked.length > 0 && reason === "no_asset")) return { state: "no_matching_language" };
+      return { state: reason };
     }
     try {
       ranked = await discover(slot, cachedOnly);
+      // An omission alone leaves a previously ranked rendition in place for this preference.
+      if (cachedAsset && !isWithdrawn(cachedAsset) && !ranked.some(({ asset }) => asset === cachedAsset)) {
+        return { state: "no_asset" };
+      }
       const eligible = ranked.filter(({ tier }) => tier !== null);
       if (!eligible.length) return unavailable("no_asset");
       candidates = eligible.filter(({ asset }) => !isWithdrawn(asset));
