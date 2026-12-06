@@ -14,6 +14,7 @@ export type DiscArtworkTarget = {
   inspectionId: string;
   driveId: string;
   title: string;
+  width?: number;
 };
 
 const explanations: Record<NonNullable<ArtworkOptions["fallbackReason"]> | ArtworkOptions["discovery"]["state"], string> = {
@@ -35,10 +36,11 @@ const explanations: Record<NonNullable<ArtworkOptions["fallbackReason"]> | Artwo
 
 type Poster = ArtworkOptions["options"][number];
 
-function PosterPreview({ poster }: { poster: Poster }) {
+function PosterPreview({ poster, onFailure }: { poster: Poster; onFailure?(): void }) {
   const [failed, setFailed] = useState(false);
   return <span className={styles.posterFrame} aria-hidden="true">
-    {!failed && <img src={poster.media.url} alt="" className={styles.poster} onError={() => setFailed(true)} />}
+    {!failed && <img src={poster.media.url} alt="" className={styles.poster}
+      onError={() => { setFailed(true); onFailure?.(); }} />}
   </span>;
 }
 
@@ -53,6 +55,23 @@ function choiceValue(choice: ArtworkPreference["choice"]) {
   return choice.kind === "poster" ? choice.versionId : choice.kind;
 }
 
+function CurrentArtwork({ poster, choice, failed, onFailure }: {
+  poster: Poster | null; choice: ArtworkPreference["choice"]; failed: boolean; onFailure(): void;
+}) {
+  return <>
+    <div className={styles.artworkCurrent}>
+      {poster ? <PosterPreview key={poster.media.versionId} poster={poster} onFailure={onFailure} />
+        : <span className={styles.posterFrame} aria-hidden="true" />}
+      <dl>
+        <div><dt>Saved preference</dt><dd>{choice.kind === "poster" ? "Pinned poster"
+          : choice.kind === "generic" ? "Generic artwork" : "Default artwork"}</dd></div>
+        <div><dt>Current image</dt><dd>{poster && !failed ? posterDetails(poster) : "Local disc and title"}</dd></div>
+      </dl>
+    </div>
+    {failed && <p role="status">The current poster could not be loaded.</p>}
+  </>;
+}
+
 export function DiscArtworkDialog({ target, driveMessage, onDismiss }: {
   target: DiscArtworkTarget;
   driveMessage: string;
@@ -65,6 +84,7 @@ export function DiscArtworkDialog({ target, driveMessage, onDismiss }: {
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<ArtworkOptions | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [failedCurrentVersion, setFailedCurrentVersion] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<{ message: string; reload: boolean; close: boolean } | null>(null);
   const url = `/api/artwork/${encodeURIComponent(target.discRecordId)}`;
@@ -80,7 +100,9 @@ export function DiscArtworkDialog({ target, driveMessage, onDismiss }: {
     const controller = new AbortController();
     async function read() {
       try {
-        const response = await fetch(`${url}?view=options&subjectRevision=${target.subjectRevision}`, {
+        const query = new URLSearchParams({ view: "options", subjectRevision: String(target.subjectRevision) });
+        if (target.width !== undefined) query.set("width", String(target.width));
+        const response = await fetch(`${url}?${query}`, {
           cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]),
         });
         const result = await response.json();
@@ -100,12 +122,13 @@ export function DiscArtworkDialog({ target, driveMessage, onDismiss }: {
     }
     void read();
     return () => controller.abort();
-  }, [url, target.discRecordId, target.subjectRevision, attempt]);
+  }, [url, target.discRecordId, target.subjectRevision, target.width, attempt]);
 
   function reload() {
     pending.current = null;
     setReview(null);
     setSelected(null);
+    setFailedCurrentVersion(null);
     setProblem(null);
     setAttempt((previous) => previous + 1);
     closeButton.current?.focus();
@@ -113,7 +136,9 @@ export function DiscArtworkDialog({ target, driveMessage, onDismiss }: {
 
   const value = selected ?? (review ? choiceValue(review.choice) : "");
   const poster = review?.poster.state === "available" ? review.poster : null;
+  const currentPreviewFailed = poster !== null && failedCurrentVersion === poster.media.versionId;
   const available = value === "default" || value === "generic" || review?.options.some(({ media }) => media.versionId === value);
+  const restoration = review?.restoration?.state;
 
   async function save() {
     if (!review || !available || saving.current || problem?.reload || problem?.close) return;
@@ -165,15 +190,12 @@ export function DiscArtworkDialog({ target, driveMessage, onDismiss }: {
     {problem && <p role="alert" className={styles.error}>{problem.message}</p>}
     {problem?.reload && <button type="button" onClick={reload}>Reload artwork options</button>}
     {review && <>
-      <div className={styles.artworkCurrent}>
-        {poster ? <PosterPreview key={poster.media.versionId} poster={poster} /> : <span className={styles.posterFrame} aria-hidden="true" />}
-        <dl>
-          <div><dt>Saved preference</dt><dd>{review.choice.kind === "poster" ? "Pinned poster"
-            : review.choice.kind === "generic" ? "Generic artwork" : "Default artwork"}</dd></div>
-          <div><dt>Current image</dt><dd>{poster ? posterDetails(poster) : "Local disc and title"}</dd></div>
-        </dl>
-      </div>
+      <CurrentArtwork poster={poster} choice={review.choice} failed={currentPreviewFailed}
+        onFailure={() => setFailedCurrentVersion(poster?.media.versionId ?? null)} />
       {review.fallbackReason && <p>{explanations[review.fallbackReason]}</p>}
+      {restoration && restoration !== "restored" && restoration !== review.discovery.state &&
+        <p>{restoration === "different_bytes" ? "The provider supplied a different version of the pinned poster."
+          : restoration === "fetch_failed" ? "The pinned poster could not be downloaded." : explanations[restoration]}</p>}
       {["provider_unavailable", "rate_limited", "fetch_failed", "cache_unavailable", "unconfigured"].some(
         (state) => state === review.discovery.state,
       ) && review.discovery.state !== review.fallbackReason && <p role="status">{explanations[review.discovery.state]}</p>}
@@ -194,7 +216,7 @@ export function DiscArtworkDialog({ target, driveMessage, onDismiss }: {
                 onChange={() => setSelected(option.media.versionId)} />
               <PosterPreview poster={option} />
               <span>Poster {index + 1}<small>{posterDetails(option)}</small>
-                {option.media.versionId === review.rendered.posterVersionId && <small>Current image</small>}
+                {!currentPreviewFailed && option.media.versionId === review.rendered.posterVersionId && <small>Current image</small>}
               </span>
             </label>)}
           </div>

@@ -260,10 +260,11 @@ it("saves an exact poster choice per Disc Record and replays the original receip
   vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
   let currentBytes = poster;
   let providerStatus = 200;
+  let imageStatus = 200;
   const newer = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADklEQVR42mO4MzODAYgBD9gDu/N6RXEAAAAASUVORK5CYII=", "base64",
   );
-  vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
+  const fetcher = vi.fn(async (input: URL | string) => {
     const url = new URL(input);
     if (providerStatus !== 200) return new Response(null, { status: providerStatus });
     if (url.pathname.startsWith("/3/movie/")) return Response.json({ original_language: "en", images: {
@@ -273,11 +274,13 @@ it("saves an exact poster choice per Disc Record and replays the original receip
       secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"],
     } });
     if (url.pathname.startsWith("/t/p/w780/")) {
+      if (imageStatus !== 200) return new Response(null, { status: imageStatus });
       return new Response(new Uint8Array(url.pathname.endsWith("/alternate.png") ? currentBytes : poster),
         { headers: { "Content-Type": "image/png" } });
     }
     throw new Error("Unexpected synthetic provider URL");
-  }));
+  });
+  vi.stubGlobal("fetch", fetcher);
   try {
     access.catalog.createMediaItem({
       kind: "movie", title: "The Paper Observatory", tmdbIdentity: { mediaType: "movie", tmdbId: 46 },
@@ -290,11 +293,26 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     const other = inspectSyntheticDvd(access, { driveName: "other-subject", volumeLabel: "TERN SIGNAL" }).inspection.discRecordId!;
     await selectSubject(fixture, first, "The Paper Observatory");
     await selectSubject(fixture, second, "The Paper Observatory");
-    await selectSubject(fixture, other, "The Tern Signal");
+    const search = await fixture.run(["disc-identification", "search", other, "--query", "The Tern Signal", "--source", "provider"], {
+      search: async () => [{ title: "The Tern Signal", id: 17, kind: "movie", year: 2001 }],
+      getTvDetails: vi.fn(),
+      getTvSeason: vi.fn(),
+    });
+    const { provider: { candidates: [remote] } } = search.result as { provider: { candidates: { selection: unknown }[] } };
+    expect(await fixture.run(["disc-identification", "save", other, "--key", "synthetic-provider-identity", "--json",
+      JSON.stringify({ expectedDecisionRevision: 0, candidate: remote!.selection })])).toMatchObject({
+      exitCode: 0, result: { subjectRevision: 1, identity: { subject: { source: "tmdb", id: 17 } } },
+    });
     const options = (id: string) => fixture.run(["artwork", "options", id, "--subject-revision", "1"]);
     const show = (id = first, width = "704") => fixture.run(["artwork", "show", id, "--width", width]);
     const write = (action: string, id: string, key: string, input: object) =>
       fixture.run(["artwork", action, id, "--key", key, "--json", JSON.stringify(input)]);
+    imageStatus = 429;
+    expect(await options(other)).toMatchObject({ exitCode: 0, result: {
+      discovery: { state: "rate_limited" }, fallbackReason: "rate_limited", options: [],
+    } });
+    expect(fetcher.mock.calls.filter(([url]) => new URL(url).pathname.startsWith("/t/p/"))).toHaveLength(2);
+    imageStatus = 200;
     const reviewed = await options(first);
     expect(reviewed).toMatchObject({ exitCode: 0, result: {
       artworkRevision: 0, choice: { kind: "default" }, discovery: { state: "checked" },
@@ -314,7 +332,10 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     } });
     expect(await options(second)).toMatchObject({ result: { artworkRevision: 0, choice: { kind: "default" },
       options: expect.arrayContaining([alternate]) } });
-    expect(await write("use-generic", second, "synthetic-generic", guards)).toMatchObject({ exitCode: 0 });
+    expect(await write("select", second, "synthetic-second-pin", selection)).toMatchObject({ exitCode: 0 });
+    expect(await show(second)).toMatchObject({ result: { rendered: { posterVersionId: versionId } } });
+    expect(await write("use-generic", second, "synthetic-generic", { ...guards, expectedArtworkRevision: 1 }))
+      .toMatchObject({ exitCode: 0 });
     expect(await show(second)).toMatchObject({ result: { choice: { kind: "generic" }, poster: { state: "generic" },
       rendered: { posterVersionId: null, logoVersionId: null } } });
     expect(await write("reset", first, "synthetic-stale-artwork", guards)).toMatchObject({
@@ -333,10 +354,16 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     const pinnedPath = join(dirname(fixture.databasePath), "artwork", "v1", versionId.slice(0, 2), versionId);
     rmSync(pinnedPath);
     providerStatus = 200;
+    imageStatus = 429;
+    expect(await show()).toMatchObject({ result: { fallbackReason: "missing_file", restoration: { state: "rate_limited" } } });
+    imageStatus = 503;
+    expect(await show()).toMatchObject({ result: { fallbackReason: "missing_file", restoration: { state: "fetch_failed" } } });
+    imageStatus = 200;
     expect(await show()).toMatchObject({ result: { choice: { versionId }, poster: { state: "missing_file" },
+      restoration: { state: "different_bytes" },
       rendered: { posterVersionId: null, logoVersionId: null } } });
     currentBytes = poster;
-    expect(await show()).toMatchObject({ result: { rendered: { posterVersionId: versionId } } });
+    expect(await show()).toMatchObject({ result: { restoration: { state: "restored" }, rendered: { posterVersionId: versionId } } });
     const db = new DatabaseSync(fixture.databasePath);
     try {
       db.prepare(`INSERT INTO artwork_withdrawals (provider_asset_id)
@@ -357,6 +384,19 @@ it("saves an exact poster choice per Disc Record and replays the original receip
     expect(await write("select", first, "synthetic-pin", { ...selection, expectedArtworkRevision: 1 })).toMatchObject({
       exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } },
     });
+
+    const discovered = await options(other);
+    const { options: [remotePoster] } = discovered.result as { options: { media: { versionId: string } }[] };
+    const otherVersion = remotePoster!.media.versionId;
+    expect(await write("select", other, "synthetic-pin-before-catalog", { ...guards, versionId: otherVersion }))
+      .toMatchObject({ exitCode: 0 });
+    const catalog = access.discCatalog.save({ discRecordId: other, kind: "movie", intent: "save_draft",
+      expected: access.discCatalog.read(other).expected, edits: [], mutationKey: "synthetic-catalog-binding" });
+    expect(catalog.identification.subjectRevision).toBe(2);
+    expect(await show(other)).toMatchObject({ result: { subjectRevision: 2, artworkRevision: 1,
+      choice: { kind: "poster", versionId: otherVersion }, rendered: { posterVersionId: otherVersion } } });
+    expect(await write("reset", other, "synthetic-stale-after-catalog", { ...guards, expectedArtworkRevision: 1 }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "ARTWORK_SUBJECT_CHANGED" } } });
   } finally {
     access.close();
     fixture.dispose();

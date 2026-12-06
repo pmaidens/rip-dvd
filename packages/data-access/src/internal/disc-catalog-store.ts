@@ -17,7 +17,7 @@ import { adoptSeasonRoster, catalogDigest, readSeasonRoster, saveRosterSnapshot,
 import { readRetainedMediaHierarchy, validateTvMediaItem } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {
-  detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
+  detectedDiscs, discArtworkPreferences, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
   discCatalogRevisions, discCatalogs, discInspections, discInspectionScans, discRecords, discSelections, encodeJobs, mediaItems,
   dvdArchiveEvidenceHeaders, dvdTitleIdentityObservations, dvdTitleIdentitySelectionBindings,
   legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
@@ -367,6 +367,11 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         identificationSubjectRevision: revision,
         identificationDecisionRevision: state.identification.decisionRevision + 1,
       }).where(eq(discRecords.id, state.discRecordId)).run();
+      // Binding a local Catalog item leaves the identified work and Season unchanged.
+      transaction.update(discArtworkPreferences).set({ subjectRevision: revision }).where(and(
+        eq(discArtworkPreferences.discRecordId, state.discRecordId),
+        eq(discArtworkPreferences.subjectRevision, state.identification.subjectRevision),
+      )).run();
     }
     return item;
   }

@@ -206,9 +206,10 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
       return version;
     },
     async restoreVersion(version, bytes) {
-      if (digest(bytes) !== version.digest) return false;
-      return publishFile(version.versionId, version.digest, version.providerAssetId, bytes,
+      if (digest(bytes) !== version.digest) return "different_bytes";
+      const restored = await publishFile(version.versionId, version.digest, version.providerAssetId, bytes,
         () => findVersion(version.versionId)?.digest === version.digest);
+      return restored ? "restored" : "unavailable";
     },
   };
 }

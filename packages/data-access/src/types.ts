@@ -2820,7 +2820,7 @@ export interface ArtworkCacheAccess {
     discovery: ArtworkWidthRange & { checkedAt: number; result: ArtworkDiscoveryResult; versionId: string | null },
   ): void;
   publishVersion(input: ArtworkVersionInput, bytes: Uint8Array): Promise<ArtworkVersion>;
-  restoreVersion(version: ArtworkVersion, bytes: Uint8Array): Promise<boolean>;
+  restoreVersion(version: ArtworkVersion, bytes: Uint8Array): Promise<"restored" | "different_bytes" | "unavailable">;
 }
 
 export type ArtworkChoice = { kind: "default" } | { kind: "generic" } | { kind: "poster"; versionId: string };

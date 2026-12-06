@@ -3,7 +3,7 @@
 import type { ResolvedDiscArtwork, DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
 import type { ArtworkPreference, DiscIdentificationDecision } from "@rip-dvd/data-access";
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 
 import { watchDiscIntake, type ObservationStatus } from "../lib/disc-intake-observation";
 import { archiveDetailHref, inspectionHref, inspectionReturnFocus, intakeTargetHref } from "../lib/disc-inspection-navigation";
@@ -35,20 +35,27 @@ function rememberDrive(id: string) {
   catch { /* URL selection also works when browser storage is unavailable. */ }
 }
 
-function DiscArtwork({ discRecordId, subjectRevision, title }: {
+function artworkWidth(element: HTMLSpanElement) {
+  const pixels = Math.ceil(element.getBoundingClientRect().width * window.devicePixelRatio);
+  return pixels > 0 ? Math.min(pixels, 2048) : undefined;
+}
+
+function DiscArtwork({ discRecordId, subjectRevision, title, surfaceRef }: {
   discRecordId: string;
   subjectRevision: number;
   title: string;
+  surfaceRef?: RefObject<HTMLSpanElement | null>;
 }) {
   const [artwork, setArtwork] = useState<ResolvedDiscArtwork | null>(null);
   const [width, setWidth] = useState<number | null>(null);
-  const surface = useRef<HTMLSpanElement>(null);
+  const localSurface = useRef<HTMLSpanElement>(null);
+  const surface = surfaceRef ?? localSurface;
   useLayoutEffect(() => {
     const element = surface.current!;
     let timeout: ReturnType<typeof setTimeout>;
     function measure() {
-      const pixels = Math.ceil(element.getBoundingClientRect().width * window.devicePixelRatio);
-      if (pixels > 0) setWidth(Math.min(pixels, 2048));
+      const pixels = artworkWidth(element);
+      if (pixels !== undefined) setWidth(pixels);
     }
     function scheduleMeasure() {
       clearTimeout(timeout);
@@ -63,7 +70,7 @@ function DiscArtwork({ discRecordId, subjectRevision, title }: {
       window.removeEventListener("resize", scheduleMeasure);
       clearTimeout(timeout);
     };
-  }, []);
+  }, [surface]);
 
   useEffect(() => {
     if (width === null) return;
@@ -113,11 +120,12 @@ function LastOutcomeThumbnail({ url }: { url: string }) {
     width={40} height={60} onError={() => setFailed(true)} />;
 }
 
-function DiscFace({ drive, artworkRefresh, savedRevisions, savedArtworkRevisions }: {
+function DiscFace({ drive, artworkRefresh, savedRevisions, savedArtworkRevisions, artworkSurface }: {
   drive: DiscIntakeDrive;
   artworkRefresh: number;
   savedRevisions: ReadonlyMap<string, number>;
   savedArtworkRevisions: ReadonlyMap<string, number>;
+  artworkSurface?: RefObject<HTMLSpanElement | null>;
 }) {
   const { insertion } = drive;
   const { metric, ring, status } = drive.presentation;
@@ -133,7 +141,7 @@ function DiscFace({ drive, artworkRefresh, savedRevisions, savedArtworkRevisions
       <span className={styles.discSurface}>
         {showArtwork && title ? (
           <DiscArtwork key={JSON.stringify([insertion.inspection.id, recordId, revision, artworkRefresh, savedArtworkRevisions.get(recordId)])}
-            discRecordId={recordId} subjectRevision={revision} title={title} />
+            discRecordId={recordId} subjectRevision={revision} title={title} surfaceRef={artworkSurface} />
         ) : title && <span className={styles.discTitle}>{title}</span>}
         <span className={styles.discHub} />
       </span>
@@ -253,6 +261,7 @@ export function DiscIntakeCandidate() {
   const [artworkStatus, setArtworkStatus] = useState("");
   const artworkReturn = useRef<DiscArtworkTarget | null>(null);
   const artworkButton = useRef<HTMLButtonElement>(null);
+  const selectedArtworkSurface = useRef<HTMLSpanElement>(null);
   const editing = useRef(false);
   const identificationReturn = useRef<{
     discRecordId: string;
@@ -588,7 +597,7 @@ export function DiscIntakeCandidate() {
             )}
             <div className={styles.swipeArea} onPointerDown={startSwipe} onPointerUp={finishSwipe}
               onPointerCancel={() => { touchStart.current = null; }}>
-              <DiscFace drive={selected} {...artworkProps} />
+              <DiscFace drive={selected} {...artworkProps} artworkSurface={selectedArtworkSurface} />
             </div>
             {next && <button type="button" className={styles.neighbor} data-intake-focus="right-neighbor"
               aria-label={`Show ${next.name}`} onClick={() => selectDrive(next.id)}><DiscFace drive={next} {...artworkProps} /></button>}
@@ -605,7 +614,11 @@ export function DiscIntakeCandidate() {
             </button>
             {artworkTarget && <button ref={artworkButton} type="button"
               key={`${artworkTarget.discRecordId}:${artworkTarget.subjectRevision}`}
-              onClick={() => { setArtworkStatus(""); setArtworkEditor(artworkTarget); }}>Change artwork</button>}
+              onClick={() => {
+                setArtworkStatus("");
+                const surface = selectedArtworkSurface.current;
+                setArtworkEditor({ ...artworkTarget, width: surface ? artworkWidth(surface) : undefined });
+              }}>Change artwork</button>}
             </>
           } />
           <DiscIntakeActions actions={actions} scope="carousel" driveId={selected.id}

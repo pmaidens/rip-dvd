@@ -130,30 +130,46 @@ function assertCurrentArtwork(access: DataAccess, context: Pick<ArtworkContext, 
   }
 }
 
-async function resolvePinnedPoster(cache: ArtworkCacheAccess, context: ArtworkContext, versionId: string): Promise<ArtworkAvailability> {
+type ArtworkRestoration = {
+  state: ArtworkRefreshFailure | "restored" | "different_bytes" | "unconfigured" | "cache_unavailable";
+};
+
+async function resolvePinnedPoster(
+  cache: ArtworkCacheAccess, context: ArtworkContext, versionId: string, refreshFailure: ArtworkRefreshFailure | undefined,
+): Promise<{ poster: ArtworkAvailability; restoration?: ArtworkRestoration }> {
+  const missing = { state: "missing_file" } as const;
+  const withdrawn = { state: "withdrawn" } as const;
   try {
     const version = cache.findVersion(versionId);
-    if (!version || !matchesArtworkPoster(version, context.subject, context.seasonNumber)) return { state: "missing_file" };
-    if (cache.isWithdrawn(version.providerAssetId)) return { state: "withdrawn" };
-    if (await cache.hasFile(versionId)) return availableArtwork(version);
-
-    if (context.provider) {
-      const download = await downloadPinnedTmdbPoster(version);
-      if (download.state === "downloaded" && await cache.restoreVersion(version, download.bytes) && await cache.hasFile(versionId)) {
-        return availableArtwork(version);
-      }
+    if (!version || !matchesArtworkPoster(version, context.subject, context.seasonNumber)) return { poster: missing };
+    if (cache.isWithdrawn(version.providerAssetId)) return { poster: withdrawn };
+    if (await cache.hasFile(versionId)) return { poster: availableArtwork(version) };
+    if (refreshFailure || !context.provider) {
+      return { poster: missing, restoration: { state: refreshFailure ?? "unconfigured" } };
     }
-    return { state: cache.isWithdrawn(version.providerAssetId) ? "withdrawn" : "missing_file" };
+
+    const download = await downloadPinnedTmdbPoster(version);
+    if (cache.isWithdrawn(version.providerAssetId)) return { poster: withdrawn };
+    if (download.state !== "downloaded") {
+      return { poster: missing, restoration: { state: download.state === "rate_limited" ? "rate_limited" : "fetch_failed" } };
+    }
+    const restore = await cache.restoreVersion(version, download.bytes);
+    if (restore === "restored" && await cache.hasFile(versionId)) {
+      return { poster: availableArtwork(version), restoration: { state: "restored" } };
+    }
+    if (cache.isWithdrawn(version.providerAssetId)) return { poster: withdrawn };
+    return { poster: missing, restoration: { state: restore === "different_bytes" ? restore : "cache_unavailable" } };
   } catch {
-    return { state: "cache_unavailable" };
+    return { poster: { state: "cache_unavailable" } };
   }
 }
 
-async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext) {
-  const { preference, subject, seasonNumber, posterWidth, provider, language, blocked } = context;
+async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext, refreshFailure?: ArtworkRefreshFailure) {
+  const { preference, subject, seasonNumber, posterWidth, language, blocked } = context;
+  const discover = refreshFailure ? undefined : context.provider?.download;
   const choice = preference.choice.kind === "default" ? { ...preference.choice, language } : preference.choice;
-  const response = (poster: ArtworkAvailability, logo: ArtworkAvailability) => ({
-    ...preference, choice, poster, logo, fallbackReason: poster.state === "available" ? null : poster.state,
+  const response = (poster: ArtworkAvailability, logo: ArtworkAvailability, restoration: ArtworkRestoration | null = null) => ({
+    ...preference, choice, poster, logo, restoration, fallbackReason: poster.state === "available" ? null : poster.state,
     rendered: {
       posterVersionId: poster.state === "available" ? poster.media.versionId : null,
       logoVersionId: poster.state === "available" && logo.state === "available" ? logo.media.versionId : null,
@@ -165,22 +181,26 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
     return response(unavailable, unavailable);
   }
 
+  async function resolveSlot(slot: ArtworkDefaultSlot, width: number): Promise<ArtworkAvailability> {
+    const available = await resolveDefault(cache, slot, width, discover);
+    return available.state === "unconfigured" && refreshFailure ? { state: refreshFailure } : available;
+  }
   const logoSlot = { ...subject, kind: "logo" as const };
-  const resolveLogo = () => resolveDefault(cache, logoSlot, Math.ceil(posterWidth * 0.68), provider?.download);
+  const resolveLogo = () => resolveSlot(logoSlot, Math.ceil(posterWidth * 0.68));
   if (choice.kind === "poster") {
-    const poster = await resolvePinnedPoster(cache, context, choice.versionId);
-    return response(poster, poster.state === "available" ? await resolveLogo() : { state: poster.state });
+    const { poster, restoration } = await resolvePinnedPoster(cache, context, choice.versionId, refreshFailure);
+    return response(poster, poster.state === "available" ? await resolveLogo() : { state: poster.state }, restoration);
   }
 
   const showPoster = { ...subject, kind: "poster" as const };
   async function resolvePoster() {
     if (seasonNumber !== null) {
-      const season = await resolveDefault(cache, { ...showPoster, seasonNumber }, posterWidth, provider?.download);
+      const season = await resolveSlot({ ...showPoster, seasonNumber }, posterWidth);
       if (season.state === "available") return season;
-      const show = await resolveDefault(cache, showPoster, posterWidth, provider?.download);
+      const show = await resolveSlot(showPoster, posterWidth);
       return show.state === "available" || season.state === "no_asset" ? show : season;
     }
-    return resolveDefault(cache, showPoster, posterWidth, provider?.download);
+    return resolveSlot(showPoster, posterWidth);
   }
   const [poster, logo] = await Promise.all([resolvePoster(), resolveLogo()]);
   return response(poster, logo);
@@ -235,7 +255,8 @@ export async function readArtworkOptions(access: DataAccess, id: string | undefi
   const { state, options } = !context.blocked && context.subject
     ? await discoverPosterOptions(artworkCache, context, context.subject)
     : { state: context.blocked ?? "unlinked_subject" as const, options: [] as AvailableArtwork[] };
-  const artwork = await resolveArtwork(artworkCache, context);
+  const refreshFailure = state === "rate_limited" || state === "provider_unavailable" ? state : undefined;
+  const artwork = await resolveArtwork(artworkCache, context, refreshFailure);
   // Show the exact effective version too, even if discovery found new bytes for its asset.
   if (artwork.poster.state === "available" && !options.some(({ media }) => media.versionId === artwork.rendered.posterVersionId)) {
     options.unshift(artwork.poster);
