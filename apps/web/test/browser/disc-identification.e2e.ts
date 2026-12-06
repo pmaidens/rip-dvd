@@ -9,6 +9,7 @@ import type { DataAccess } from "@rip-dvd/data-access";
 
 import { cacheSyntheticOutcomePoster, identifySyntheticOutcomeDisc } from "../../../operator-cli/src/last-outcome-artwork.test-support";
 
+import { recordArchiveContentId } from "./archive-content-fixture";
 import { inspectDvd } from "./disc-inspection-fixture";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
@@ -244,6 +245,8 @@ test("opens the particular saved archive from intake before Cataloging and resto
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-beacon-archive"),
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(image.length),
     });
+    if (!originalDiscArchiveId) throw new Error("Missing synthetic Original Disc Archive");
+    recordArchiveContentId(resolve(browserDataRoot, "rip-dvd.sqlite"), originalDiscArchiveId, image);
     const href = `/discs/archives/${originalDiscArchiveId}/review`;
     const intakeReview = `${href}?drive=${drive.id}&from=intake`;
     await expect(reviewLink).toHaveAttribute("href", intakeReview);

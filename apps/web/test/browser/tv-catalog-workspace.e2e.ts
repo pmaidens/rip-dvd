@@ -4,6 +4,8 @@ import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { DataAccess } from "@rip-dvd/data-access";
 
+import { recordArchiveContentId } from "./archive-content-fixture";
+
 const root = resolve("test-results/catalog-review-browser-data");
 
 async function openAccess() {
@@ -63,13 +65,16 @@ async function publishDisc(access: DataAccess, job: ReturnType<typeof startArchi
   const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
   const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
   const archivePath = resolve(root, "originals", `synthetic-${name}.iso`);
-  writeFileSync(archivePath, Buffer.alloc(4096));
+  const image = Buffer.alloc(4096);
+  image.write(`Synthetic TV archive ${name}`);
+  writeFileSync(archivePath, image);
   const { originalDiscArchiveId } = access.archiveJobs.publish(job, {
-    archivePath, sizeBytes: 4096,
-    boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+    archivePath, sizeBytes: image.length,
+    boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(image.length),
     integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-tv-policy"),
   });
   if (!originalDiscArchiveId) throw new Error("Missing synthetic Original Disc Archive");
+  recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), originalDiscArchiveId, image);
   return originalDiscArchiveId;
 }
 

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,6 +7,7 @@ const standaloneRoot = resolve(".next/standalone");
 const standaloneAppRoot = resolve(standaloneRoot, "apps/web");
 const staticDestination = resolve(standaloneAppRoot, ".next/static");
 
+execFileSync("sh", [resolve("../../scripts/copy-standalone-sharp-libraries.sh"), resolve("../.."), standaloneRoot]);
 mkdirSync(staticDestination, { recursive: true });
 cpSync(resolve(".next/static"), staticDestination, { recursive: true });
 cpSync(resolve("public"), resolve(standaloneAppRoot, "public"), { recursive: true });

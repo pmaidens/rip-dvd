@@ -3,12 +3,14 @@ import { basename, resolve } from "node:path";
 import type { EncodeJob } from "@rip-dvd/data-access";
 import { expect, test } from "@playwright/test";
 
+import { recordArchiveContentId } from "./archive-content-fixture";
 import { inspectDvd } from "./disc-inspection-fixture";
 
 function writeArchiveFixture(archivePath: string, sizeBytes: number) {
   const bytes = Buffer.alloc(sizeBytes);
   bytes.write(basename(archivePath));
   writeFileSync(archivePath, bytes);
+  return bytes;
 }
 
 test("finds a historical Encode Job from a migrated Disc Selection", async ({ page }, info) => {
@@ -22,9 +24,10 @@ test("finds a historical Encode Job from a migrated Disc Selection", async ({ pa
     const { disc } = await inspectDvd(access, drive.id, fixture, 2300);
     access.catalog.updateDetectedDiscStatus(disc.id, "approved");
     const archivePath = resolve(root, "originals", `${fixture}.iso`);
-    writeArchiveFixture(archivePath, 4096);
+    const image = writeArchiveFixture(archivePath, 4096);
     const archive = access.catalog.createOriginalDiscArchive({ detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
       archivePath, fingerprint: disc.fingerprint });
+    recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
     const movie = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic History Film" });
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.id,
       sourceIdentity: { kind: "main_feature" }, label: "Synthetic original feature selection" });
@@ -183,12 +186,13 @@ test("opens the linked Disc Catalog from a saved archive", async ({ page }, info
     const { discRecordId, mediaCapacityBytes } = inspection;
     if (!discRecordId || !mediaCapacityBytes) throw new Error("Expected a complete synthetic Disc Inspection");
     const archivePath = resolve(root, "originals", `synthetic-review-${info.project.name}.iso`);
-    writeArchiveFixture(archivePath, mediaCapacityBytes);
+    const image = writeArchiveFixture(archivePath, mediaCapacityBytes);
     access.catalog.updateDetectedDiscStatus(disc.id, "approved");
     const archive = access.catalog.createOriginalDiscArchive({
       detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
       archivePath, fingerprint: disc.fingerprint, sizeBytes: mediaCapacityBytes,
     });
+    recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
 
     await page.goto(`/discs/archives/${archive.id}/review`);

@@ -1,13 +1,12 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 
+import { recordArchiveContentId } from "./archive-content-fixture";
 import { inspectDvd } from "./disc-inspection-fixture";
 
 test("finds the separate workflows and rejects old requests after refreshing a browser tab", async ({ page }, info) => {
   const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
-  const { createRawDvdContentIdHasher } = await import("@rip-dvd/data-access/dvd-content-id");
   const root = resolve("test-results/catalog-review-browser-data");
   const databasePath = resolve(root, "rip-dvd.sqlite");
   const access = createLegacySidecarDataAccess({ databasePath });
@@ -28,15 +27,7 @@ test("finds the separate workflows and rejects old requests after refreshing a b
     });
     // Pair the metadata fingerprint with the saved image's content identity so
     // subsequent Archiving tests do not inherit an unresolved legacy archive.
-    const content = createRawDvdContentIdHasher(image.length);
-    content.update(image);
-    const fixture = new DatabaseSync(databasePath);
-    try {
-      fixture.prepare("INSERT INTO original_disc_archive_content_ids (original_disc_archive_id, content_id) VALUES (?, ?)")
-        .run(archive.id, content.digest());
-    } finally {
-      fixture.close();
-    }
+    recordArchiveContentId(databasePath, archive.id, image);
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
     access.catalog.upsertOpticalDrive({ devicePath, isPresent: false, isEnabled: false });
     const record = inspection.discRecordId!;
