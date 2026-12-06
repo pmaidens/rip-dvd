@@ -54,9 +54,10 @@ test("confirms archive-only and reopens after recovering a lost response", async
   const { item: recovery } = await response.json();
   const { DatabaseSync } = await import("node:sqlite");
   const database = new DatabaseSync(resolve("test-results/catalog-review-browser-data/rip-dvd.sqlite"));
-  const setStatus = database.prepare("UPDATE archive_recoveries SET status = ? WHERE id = ?");
-  setStatus.run("completed", recoveryId);
   try {
+    database.prepare(`UPDATE archive_recoveries SET status = 'stopped', stop_operation_id = ?,
+      stop_requested_at = updated_at, stopped_at = updated_at WHERE id = ?`)
+      .run(`synthetic-browser-review-stop-${variant}`, recoveryId);
     await page.goto(`/discs/archives/${recovery.originalDiscArchiveId}/review`);
     const open = page.getByRole("button", { name: "Keep archive only" });
     await open.click();
@@ -94,7 +95,8 @@ test("confirms archive-only and reopens after recovering a lost response", async
     await expect(history.getByText("Keep archive only", { exact: true })).toHaveCount(1);
     await expect(history.getByText("Reopen Archive Review", { exact: true })).toHaveCount(1);
   } finally {
-    setStatus.run("running", recoveryId);
+    database.prepare(`UPDATE archive_recoveries SET status = 'running', stop_operation_id = NULL,
+      stop_requested_at = NULL, stopped_at = NULL WHERE id = ?`).run(recoveryId);
     database.close();
   }
 });

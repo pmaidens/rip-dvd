@@ -50,6 +50,9 @@ function ReviewDecision({ api, review, refresh, stale }: {
   const [working, setWorking] = useState(false);
   const [feedback, setFeedback] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
+  const decisionButton = useRef<HTMLButtonElement>(null);
+  const pendingButton = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const action = review.review.outcome === "archive_only" ? "reopen" : "archive_only";
   const available = review.actions.find((item) => item.action === action);
   const shownAction = pending?.action ?? preview?.action;
@@ -101,20 +104,27 @@ function ReviewDecision({ api, review, refresh, stale }: {
   }
 
   return <section className={styles.panel} aria-labelledby="archive-review-decision">
-    <h2 id="archive-review-decision">Review decision</h2>
+    <h2 id="archive-review-decision" ref={heading} tabIndex={-1}>Review decision</h2>
     <p>{outcomeLabels[review.review.outcome]}</p>
     {available?.available
-      ? <button type="button" disabled={stale || working || pending !== null} onClick={() => void start()}>{actionLabels[action]}</button>
+      ? <button type="button" ref={decisionButton} disabled={stale || working || pending !== null} onClick={() => void start()}>{actionLabels[action]}</button>
       : <Reasons reasons={available?.reasons ?? []} />}
-    {pending && <button type="button" disabled={working} onClick={() => dialog.current?.showModal()}>Resolve pending decision</button>}
+    {pending && <button type="button" ref={pendingButton} disabled={working} onClick={() => dialog.current?.showModal()}>Resolve pending decision</button>}
     {feedback && !pending && <p role="status">{feedback}</p>}
     <dialog ref={dialog} className={styles.sourceDialog} aria-labelledby="archive-review-confirm"
       onCancel={(event) => { if (working) event.preventDefault(); }}
-      onClose={() => setPreview(null)}>
+      onClose={() => {
+        setPreview(null);
+        requestAnimationFrame(() => {
+          const target = pendingButton.current ?? decisionButton.current;
+          if (target && !target.disabled) target.focus();
+          else heading.current?.focus();
+        });
+      }}>
       {shownAction && <>
         <h2 id="archive-review-confirm">{actionLabels[shownAction]}</h2>
         <p>{shownAction === "archive_only"
-          ? "Keep the saved archive and block fresh Encoding from this source. This decision does not accept source damage."
+          ? "Keep the saved archive and block fresh Encoding from this source. Damage acceptance requires its own review."
           : "Open this saved source for review again. Cataloging stays as it is."}</p>
         {feedback && pending && <p role="status">{feedback}</p>}
         <div className={styles.controls}>
