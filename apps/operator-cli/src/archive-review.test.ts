@@ -229,7 +229,8 @@ it("keeps the saved source readable while its linked Disc Catalog is drafted and
       evidence: { checkpoint: null },
     } });
     access.discIdentification.save({
-      discRecordId: id, mutationKey: "synthetic-review-correct-identification", expectedDecisionRevision: 1,
+      discRecordId: id, mutationKey: "synthetic-review-correct-identification",
+      expectedDecisionRevision: completed.identification.decisionRevision,
       identity: { kind: "movie", title: "Synthetic Corrected Feature", seasonNumber: null },
     });
     expect(await read()).toMatchObject({ exitCode: 0, result: {
