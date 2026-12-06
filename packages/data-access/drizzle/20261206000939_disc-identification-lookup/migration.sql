@@ -10,9 +10,9 @@ CREATE TABLE `disc_identification_lookups` (
 	`available_at` integer NOT NULL,
 	`claim_token` text,
 	`provider_paused_until` integer,
-	CONSTRAINT `disc_identification_lookups_id_not_null` CHECK ("id" is not null),
 	CONSTRAINT `fk_disc_identification_lookups_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_identification_lookups_disc_inspection_id_disc_inspections_id_fk` FOREIGN KEY (`disc_inspection_id`) REFERENCES `disc_inspections`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_disc_identification_lookups_disc_inspection_id_disc_inspections_id_fk` FOREIGN KEY (`disc_inspection_id`) REFERENCES `disc_inspections`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "disc_identification_lookups_id_not_null" CHECK("id" is not null)
 );
 --> statement-breakpoint
 ALTER TABLE `disc_records` ADD `identification_automatic_evidence` text;--> statement-breakpoint
@@ -20,6 +20,7 @@ CREATE UNIQUE INDEX `disc_identification_lookups_input` ON `disc_identification_
 CREATE UNIQUE INDEX `disc_identification_lookups_current` ON `disc_identification_lookups` (`disc_record_id`) WHERE "disc_identification_lookups"."is_current" = 1;--> statement-breakpoint
 CREATE INDEX `disc_identification_lookups_ready` ON `disc_identification_lookups` (`available_at`) WHERE "disc_identification_lookups"."is_current" = 1 and "disc_identification_lookups"."state" in ('pending', 'searching');--> statement-breakpoint
 CREATE INDEX `disc_identification_lookups_paused` ON `disc_identification_lookups` (`provider_paused_until`) WHERE "disc_identification_lookups"."provider_paused_until" is not null;
+
 --> statement-breakpoint
 -- Queue discs with a current successful inspection. Historical records can
 -- queue on reinsertion without delaying current Archiving behind old lookups.

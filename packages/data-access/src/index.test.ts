@@ -9853,7 +9853,7 @@ describe("data-access facade", () => {
     sqlite.exec(`
       DROP TABLE disc_identification_lookups;
       ALTER TABLE disc_records DROP COLUMN identification_automatic_evidence;
-      DELETE FROM __drizzle_migrations WHERE name = '20261205223244_disc-identification-lookup';
+      DELETE FROM __drizzle_migrations WHERE name = '20261206000939_disc-identification-lookup';
     `);
     sqlite.close();
 
@@ -10091,13 +10091,13 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 30",
+          "select name from __drizzle_migrations order by id desc limit 31",
         )
         .all(),
       ).toEqual([
+        { name: "20261206000939_disc-identification-lookup" },
         { name: "20261206000650_disc-catalog-persistence" },
         { name: "20261205224632_artwork-preview-cache" },
-        { name: "20261205223244_disc-identification-lookup" },
         { name: "20261205202335_disc-identification-candidate-signing" },
         { name: "20261205181438_disc-identification" },
         { name: "20261205160916_disc-records" },

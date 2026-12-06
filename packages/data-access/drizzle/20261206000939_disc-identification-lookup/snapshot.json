@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "6f904a72-015c-40c9-82e2-660f7d8bcc97",
+  "id": "2b61f783-5d1c-4900-a27e-8b68a7392aa9",
   "prevIds": [
-    "6742eb82-bd17-46a9-85cf-6a4f41d89a84"
+    "34dce6dc-cfcc-4a9d-8cd9-e13705bed888"
   ],
   "ddl": [
     {
@@ -32,6 +32,14 @@
     },
     {
       "name": "archiving_settings",
+      "entityType": "tables"
+    },
+    {
+      "name": "artwork_preview_discoveries",
+      "entityType": "tables"
+    },
+    {
+      "name": "artwork_versions",
       "entityType": "tables"
     },
     {
@@ -1437,6 +1445,176 @@
       "name": "automatically_archive_inserted_dvds",
       "entityType": "columns",
       "table": "archiving_settings"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "media_type",
+      "entityType": "columns",
+      "table": "artwork_preview_discoveries"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "tmdb_id",
+      "entityType": "columns",
+      "table": "artwork_preview_discoveries"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "version_id",
+      "entityType": "columns",
+      "table": "artwork_preview_discoveries"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "checked_at",
+      "entityType": "columns",
+      "table": "artwork_preview_discoveries"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "version_id",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "provider",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "media_type",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "tmdb_id",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "kind",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "provider_asset_id",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "rendition",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "digest",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "language",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "content_type",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "width",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "height",
+      "entityType": "columns",
+      "table": "artwork_versions"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "acquired_at",
+      "entityType": "columns",
+      "table": "artwork_versions"
     },
     {
       "type": "text",
@@ -7419,6 +7597,21 @@
     },
     {
       "columns": [
+        "version_id"
+      ],
+      "tableTo": "artwork_versions",
+      "columnsTo": [
+        "version_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "nameExplicit": false,
+      "name": "fk_artwork_preview_discoveries_version_id_artwork_versions_version_id_fk",
+      "entityType": "fks",
+      "table": "artwork_preview_discoveries"
+    },
+    {
+      "columns": [
         "original_disc_archive_id"
       ],
       "tableTo": "original_disc_archives",
@@ -8633,6 +8826,16 @@
     },
     {
       "columns": [
+        "media_type",
+        "tmdb_id"
+      ],
+      "nameExplicit": false,
+      "name": "artwork_preview_discoveries_pk",
+      "entityType": "pks",
+      "table": "artwork_preview_discoveries"
+    },
+    {
+      "columns": [
         "title_identity_id",
         "disc_selection_id"
       ],
@@ -8713,6 +8916,15 @@
       "nameExplicit": false,
       "name": "archiving_settings_pk",
       "table": "archiving_settings",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "version_id"
+      ],
+      "nameExplicit": false,
+      "name": "artwork_versions_pk",
+      "table": "artwork_versions",
       "entityType": "pks"
     },
     {
