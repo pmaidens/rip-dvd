@@ -73,6 +73,7 @@ it("completes an unarchived disc atomically and preserves an unmapped roster ent
     expect(() => access.discCatalog.save({ ...input, edits: input.edits.slice(0, 1) }))
       .toThrow(expect.objectContaining({ code: "CATALOGING_INCOMPLETE" }));
     expect(access.discCatalog.read(id)).toEqual(before);
+    expect(access.catalog.listMediaItems()).toEqual([]);
 
     const saved = access.discCatalog.save(input);
     expect(saved).toMatchObject({

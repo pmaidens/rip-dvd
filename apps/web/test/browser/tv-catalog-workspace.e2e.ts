@@ -12,12 +12,11 @@ async function openAccess() {
     originalsLibraryPath: resolve(root, "originals"), mediaLibraryPath: resolve(root, "media") });
 }
 
-async function inspectDisc(access: DataAccess, fixture: string, project: string, durations: number[], seasonNumber: number | null,
-  providerId?: number) {
+async function inspectDisc(access: DataAccess, fixture: string, project: string, durations: number[], seasonNumber: number | null | undefined,
+  providerLabel?: string) {
   const { createDvdMetadataFingerprint } = await import("@rip-dvd/data-access/dvd-metadata-fingerprint");
   const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-${fixture}-${project}`, isPresent: true, isEnabled: true });
-  const range = fixture === "later-harbour" ? "S1D2_E1-E1" : "S1D1_E1-E2";
-  const volumeLabel = providerId ? `SYNTHETIC_HARBOUR_${range}_${project}` : `Synthetic ${fixture} ${project}`;
+  const volumeLabel = providerLabel ? `${providerLabel}_${project}` : `Synthetic ${fixture} ${project}`;
   const titles = durations.map((durationSeconds, index) => ({ number: index + 1, durationSeconds,
     chapters: durationSeconds <= 3 ? 1 : 2, audioStreams: [], subtitles: [], }));
   const fingerprint = createDvdMetadataFingerprint({ volumeLabel, titles, sizeBytes: 4096 });
@@ -35,16 +34,39 @@ async function inspectDisc(access: DataAccess, fixture: string, project: string,
   const inspection = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id, publishScanned: true });
   const id = inspection.discRecordId;
   if (!id) throw new Error("Missing Disc Record");
-  const title = providerId ? "Synthetic Harbour" : `Synthetic ${fixture} ${project}`;
-  const subject = providerId ? { source: "tmdb", kind: "tv_show", id: providerId } as const : undefined;
-  const queryId = "synthetic-browser-query";
-  access.discIdentification.save({ discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,
-    identity: { kind: "tv_show", title, seasonNumber, subject },
-    ...(subject ? { candidateReview: { queryId, token: access.discIdentification.signCandidate({
-      discRecordId: id, expectedDecisionRevision: 0, queryId, subject, title,
-    }) } } : {}),
-  });
+  const title = `Synthetic ${fixture} ${project}`;
+  if (seasonNumber !== undefined) {
+    access.discIdentification.save({ discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,
+      identity: { kind: "tv_show", title, seasonNumber },
+    });
+  }
   return { id, drive, disc, inspection, title };
+}
+
+async function selectHarbour(page: Page, project: string, season: string) {
+  const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+  await dialog.getByLabel("Title search").fill(`Synthetic Harbour ${project}`);
+  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await dialog.getByRole("group", { name: "TMDB" }).getByRole("radio", { name: /Synthetic Harbour/ }).check();
+  await dialog.getByRole("spinbutton", { name: "Season (optional)" }).fill(season);
+  return dialog;
+}
+
+async function publishDisc(access: DataAccess, fixture: Awaited<ReturnType<typeof inspectDisc>>, name: string) {
+  const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
+  const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
+  access.archiveRequests.submit({ detectedDiscId: fixture.disc.id, mutationKey: `archive-${name}` });
+  const job = access.archiveJobs.startForInspection(fixture.inspection.id, "synthetic-tv-cataloging");
+  if (!job) throw new Error("Missing synthetic Archive Job");
+  const archivePath = resolve(root, "originals", `synthetic-${name}.iso`);
+  writeFileSync(archivePath, Buffer.alloc(4096));
+  const { originalDiscArchiveId } = access.archiveJobs.publish(job, {
+    archivePath, sizeBytes: 4096,
+    boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+    integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-tv-policy"),
+  });
+  if (!originalDiscArchiveId) throw new Error("Missing synthetic Original Disc Archive");
+  return originalDiscArchiveId;
 }
 
 async function capture(page: Page, info: TestInfo, name: string) {
@@ -54,19 +76,23 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: resolve(directory, `${name}-${info.project.name}.png`), animations: "disabled", fullPage: true });
 }
 
-test("reviews explainable proposals and completes a TV Disc Catalog with one confirmation", async ({ page }, info) => {
+test("identifies two discs in one Season and completes Cataloging on either side of Archiving", async ({ page }, info) => {
   test.setTimeout(90_000);
   const access = await openAccess();
   try {
-    const providerId = info.project.name === "desktop" ? 8101 : 8102;
-    const { id, drive, disc, inspection } = await inspectDisc(access, "harbour", info.project.name, [2, 1440, 1500], 1, providerId);
-    access.archiveRequests.create({ detectedDiscId: disc.id });
-    const job = access.archiveJobs.startForInspection(inspection.id, "synthetic-tv-cataloging")!;
+    const first = await inspectDisc(access, "harbour", info.project.name, [2, 1440, 1500], undefined,
+      "SYNTHETIC_HARBOUR_S1D1_E1-E2");
+    const { id } = first;
     const baseUrl = info.config.metadata.identificationBaseURL;
     await page.goto(`${baseUrl}/catalog/discs/${id}`);
+    await page.getByRole("button", { name: "Identify disc", exact: true }).click();
+    const firstIdentification = await selectHarbour(page, info.project.name, "1");
+    await firstIdentification.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(firstIdentification).toBeHidden();
     const inbox = page.getByRole("region", { name: "Disc inbox" });
     const roster = page.getByRole("region", { name: "Season Roster" });
-    await expect(page.getByRole("region", { name: "Archive Review" })).toContainText("Archiving in progress");
+    await expect(page.getByRole("region", { name: "Archive Review" })).toContainText("No saved archive");
+    await expect(page.getByRole("region", { name: "Season pass" })).toContainText("New Show");
     await expect(inbox.getByText("Proposed dismissal", { exact: true })).toBeVisible();
     await expect(roster.getByText("The Ferry")).toBeVisible();
     await expect(roster.getByText("Missing from discs")).toBeVisible();
@@ -84,9 +110,13 @@ test("reviews explainable proposals and completes a TV Disc Catalog with one con
     await expect(page.getByRole("button", { name: "Confirm & complete" })).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
     await capture(page, info, "review-proposed-placements");
-    await page.getByRole("button", { name: "Confirm & complete" }).click();
+    await roster.getByRole("button", { name: "Edit Episode details for The Bridge" }).click();
+    await page.getByLabel("Episode name").fill("The Harbour Bridge");
+    await page.getByRole("button", { name: "Save Episode details" }).click();
+    await page.getByRole("button", { name: "Complete Cataloging" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Cataloging complete." })).toBeVisible();
     await expect(roster.getByText("Cataloged on this disc")).toHaveCount(2);
+    await expect(roster.getByText("The Harbour Bridge", { exact: true })).toBeVisible();
     await inbox.getByText("Why dismiss this title?").click();
     await expect(inbox.getByText("Single chapter, at most three seconds, with no audio or subtitles.")).toBeVisible();
     expect(access.discCatalog.read(id).completed?.dispositions).toHaveLength(3);
@@ -101,31 +131,18 @@ test("reviews explainable proposals and completes a TV Disc Catalog with one con
     };
     await previewEpisodeChange();
     await expect(metadataReview.getByText(/0 affected archive/)).toBeVisible();
-    const file = resolve(root, "originals", `synthetic-tv-${info.project.name}.iso`);
-    writeFileSync(file, Buffer.alloc(4096));
-    const { createCleanReadArchiveIntegrityEvidence, createNormalDvdArchiveBoundaryEvidence } = await import("@rip-dvd/data-access");
-    const archived = access.archiveJobs.publish(job, {
-      archivePath: file, sizeBytes: 4096,
-      boundaryEvidence: createNormalDvdArchiveBoundaryEvidence({
-        reportedSizeBytes: 4096, endpointProof: {
-          proofVersion: "dvd-normal-endpoint-proof-v1", confirmationCount: 2, firstExcludedLba: 2,
-          outOfRangeEvidence: { classifierVersion: "scsi-read-classifier-v2", scsiStatus: 2, hostStatus: 0, driverStatus: 8,
-            senseResponseCode: 0x72, senseKey: 0x05, asc: 0x21, ascq: 0 },
-        },
-      }),
-      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-tv-policy"),
-    });
+    const archiveId = await publishDisc(access, first, `harbour-first-${info.project.name}`);
     await metadataReview.getByRole("button", { name: "Save shared Episode details" }).click();
     await expect(metadataReview.getByRole("alert")).toContainText("preview again before saving");
     await page.keyboard.press("Escape");
     await expect(editSharedEpisode).toBeFocused();
     await expect(page.getByRole("link", { name: "Review archive", exact: true }))
-      .toHaveAttribute("href", `/discs/archives/${archived.originalDiscArchiveId}/review`, { timeout: 12_000 });
+      .toHaveAttribute("href", `/discs/archives/${archiveId}/review`, { timeout: 12_000 });
     await capture(page, info, "cataloging-complete");
     await previewEpisodeChange();
     await expect(metadataReview.getByRole("link", { name: "Disc Catalog 1" })).toHaveAttribute("href", `/catalog/discs/${id}`);
     await expect(metadataReview.getByRole("link", { name: "Saved archive 1" }))
-      .toHaveAttribute("href", `/discs/archives/${archived.originalDiscArchiveId}/review`);
+      .toHaveAttribute("href", `/discs/archives/${archiveId}/review`);
     await expect(metadataReview.getByText(/S01E01 - The Harbour Lantern\.mkv/)).toBeVisible();
     await expect(metadataReview.getByText(/Encoding can append a source qualifier/)).toBeVisible();
     await metadataReview.getByRole("button", { name: "Save shared Episode details" }).click();
@@ -137,18 +154,28 @@ test("reviews explainable proposals and completes a TV Disc Catalog with one con
     await page.getByRole("button", { name: "Review correction" }).click();
     const correction = page.getByRole("dialog", { name: "Complete Cataloging correction" });
     await expect(correction.getByRole("link", { name: "Saved archive 1" }))
-      .toHaveAttribute("href", `/discs/archives/${archived.originalDiscArchiveId}/review`);
+      .toHaveAttribute("href", `/discs/archives/${archiveId}/review`);
     await expect(correction.getByText("Current playback paths", { exact: true })).toBeVisible();
     await expect(correction.getByText("Playback paths after completion", { exact: true })).toBeVisible();
     await expect(correction.getByText(/Inspected Title 2 ·/)).toHaveCount(2);
     await expect(correction.getByText("Synthetic Harbour/Season 01/Synthetic Harbour - S01E01 - The Harbour Lantern.mkv")).toBeVisible();
     await correction.getByRole("button", { name: "Cancel", exact: true }).click();
 
-    const later = await inspectDisc(access, "later-harbour", info.project.name, [1440], 1, providerId);
+    const later = await inspectDisc(access, "later-harbour", info.project.name, [1440], undefined, "SYNTHETIC_HARBOUR_S1D2_E1-E1");
+    const laterArchiveId = await publishDisc(access, later, `harbour-later-${info.project.name}`);
     await page.goto(`${baseUrl}/catalog/discs/${later.id}`);
+    await page.getByRole("button", { name: "Identify disc", exact: true }).click();
+    const laterIdentification = await selectHarbour(page, info.project.name, "1");
+    await laterIdentification.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(laterIdentification).toBeHidden();
+    await expect(page.getByRole("link", { name: "Review archive", exact: true }))
+      .toHaveAttribute("href", `/discs/archives/${laterArchiveId}/review`);
     await expect(inbox.getByText("Needs review", { exact: true })).toBeVisible({ timeout: 15_000 });
-    await expect(roster.getByText("Cataloged on another disc", { exact: true })).toBeVisible();
-    await expect(roster.getByText("Missing from discs", { exact: true })).toBeVisible();
+    const lantern = roster.getByRole("listitem").filter({ hasText: "The Harbour Lantern" });
+    await expect(lantern).toContainText("Review alternate source");
+    await expect(lantern).toContainText("1 other disc(s)");
+    await expect(roster.getByRole("listitem").filter({ hasText: "The Harbour Bridge" })).toContainText("Cataloged on another disc");
+    await expect(roster.getByRole("listitem").filter({ hasText: "The Ferry" })).toContainText("Missing from discs");
     await capture(page, info, "review-alternate-source");
     await inbox.getByRole("button", { name: "Set disposition for Title 1" }).click();
     const dialog = page.getByRole("dialog");
@@ -156,36 +183,51 @@ test("reviews explainable proposals and completes a TV Disc Catalog with one con
     await dialog.getByRole("button", { name: "Set disposition" }).click();
     await page.getByRole("button", { name: "Complete Cataloging" }).click();
     await expect(roster.getByText("Cataloged on this disc", { exact: true })).toBeVisible();
+    const firstMapping = access.discCatalog.read(id).completed?.dispositions.find((item) => item.action === "map");
+    expect(firstMapping).toBeDefined();
     expect(access.discCatalog.read(later.id).completed?.dispositions[0]).toMatchObject({
-      action: "map", reviewedOtherSources: [{ discRecordId: id }],
+      action: "map", mediaItemId: firstMapping?.mediaItemId, seasonId: firstMapping?.seasonId,
+      reviewedOtherSources: [{ discRecordId: id }],
     });
 
-    await page.goto(`${baseUrl}/discs/candidate?drive=${drive.id}`);
-    await page.getByRole("button", { name: "Edit identification" }).click();
-    const identification = page.getByRole("dialog", { name: "Disc Identification" });
-    await identification.getByRole("button", { name: "Enter a title manually" }).click();
-    await identification.getByLabel(/Season/).fill("2");
-    await expect(identification.getByText(/requires reviewing prior title mappings/)).toBeVisible();
+    const laterRevision = access.discCatalog.read(later.id).completed!.id;
+    await page.goto(`${baseUrl}/discs/candidate?drive=${later.drive.id}`);
+    const editIdentification = page.getByRole("button", { name: "Edit identification", exact: true });
+    await editIdentification.click();
+    const correctionIdentification = await selectHarbour(page, info.project.name, "2");
+    await expect(correctionIdentification.getByText(/requires reviewing prior title mappings/)).toBeVisible();
     await capture(page, info, "identification-season-correction");
-    await identification.getByRole("button", { name: "Save and open Cataloging" }).click();
-    await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}\\?`));
+    await correctionIdentification.getByRole("button", { name: "Save and open Cataloging" }).click();
+    await expect(page).toHaveURL(new RegExp(`/catalog/discs/${later.id}\\?`));
     await expect(page.getByText(/The identified Season changed/)).toBeVisible();
     await expect(page.getByText("Correction draft open. The completed revision is still current.")).toBeVisible();
-    const prior = inbox.getByText("Prior dispositions to review", { exact: true }).locator("..")
-      .filter({ hasText: "The Harbour Lantern" });
-    await expect(prior.getByText(/The Harbour Lantern/)).toBeVisible();
-    expect(access.discCatalog.read(id)).toMatchObject({
+    const priorDispositions = inbox.locator("details").filter({ hasText: "Prior dispositions to review" });
+    await expect(priorDispositions).toContainText("The Harbour Lantern");
+    expect(access.discCatalog.read(later.id)).toMatchObject({
       identification: { identity: { seasonNumber: 2 } },
-      draft: { previousRevisionId: completedRevision },
-      completed: { id: completedRevision },
+      draft: { previousRevisionId: laterRevision },
+      completed: { id: laterRevision },
     });
     await capture(page, info, "identification-prior-mapping-review");
+
+    await expect(page.getByRole("list", { name: "Placement questions" }))
+      .toContainText("The provider roster could not be loaded.");
+    await page.getByRole("button", { name: "Add Episode" }).click();
+    await page.getByLabel("Episode number").fill("1");
+    await page.getByLabel("Episode name").fill("The Breakwater");
+    await page.getByRole("button", { name: "Save Episode details" }).click();
+    await page.getByRole("button", { name: "Save draft" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Draft saved." })).toBeVisible();
+    await page.reload();
+    await expect(roster.getByText("The Breakwater", { exact: true })).toBeVisible();
+    await expect(priorDispositions).toContainText("The Harbour Lantern");
+
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
-    await expect(page.getByRole("button", { name: "Edit identification" })).toBeFocused();
+    await expect(editIdentification).toBeFocused();
     await page.getByRole("link", { name: "Review title mappings" }).click();
     await expect(page.getByText(/The identified Season changed/)).toBeVisible();
     await page.getByRole("link", { name: "Review archive", exact: true }).click();
-    await expect(page).toHaveURL(`${baseUrl}/discs/archives/${archived.originalDiscArchiveId}/review`);
+    await expect(page).toHaveURL(`${baseUrl}/discs/archives/${laterArchiveId}/review`);
     await expect(page.getByRole("heading", { name: "Archive Review" })).toBeVisible();
   } finally { access.close(); }
 });

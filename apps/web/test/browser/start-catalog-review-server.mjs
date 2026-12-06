@@ -41,6 +41,9 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
     if (/^\/3\/tv\/(8101|8102)\/episode_groups$/.test(url.pathname)) {
       return Promise.resolve(Response.json({ results: [] }));
     }
+    if (/^\/3\/tv\/(8101|8102)\/season\/2$/.test(url.pathname)) {
+      return Promise.resolve(new Response(null, { status: 503 }));
+    }
     const catalogingShow = /^\/3\/tv\/(8101|8102)\/season\/1$/.exec(url.pathname);
     if (catalogingShow) {
       const id = Number(catalogingShow[1]);
@@ -75,6 +78,11 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
     if (url.pathname !== "/3/search/multi") return Promise.resolve(new Response(null, { status: 404 }));
     const query = url.searchParams.get("query");
     if (query === "Silent Quay") return Promise.resolve(new Response(null, { status: 503 }));
+    if (query === "Synthetic Harbour desktop" || query === "Synthetic Harbour narrow-mobile") {
+      return Promise.resolve(Response.json({ results: [
+        { id: query.endsWith("desktop") ? 8101 : 8102, media_type: "tv", name: "Synthetic Harbour" },
+      ] }));
+    }
     const results = query === "Tern Signal" ? [
       { id: 205, media_type: "tv", name: "The Tern Signal", first_air_date: "2018-04-12", original_name: "Signal of the Terns" },
     ] : query === "Paper Observatory" ? [
