@@ -2036,6 +2036,7 @@ it("discovers commands and rejects unsupported invocations without opening SQLit
       "damage-preview",
       "disc-intake",
       "disc-identification",
+      "artwork",
       "optical-drive-order",
       "archiving-settings",
       "notifications",

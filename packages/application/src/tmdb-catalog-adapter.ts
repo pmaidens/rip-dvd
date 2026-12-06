@@ -200,11 +200,12 @@ export function createTmdbRequest(
   credential: TmdbCredential,
   fetcher: CatalogMetadataFetch = fetch,
 ) {
-  return async (path: string, parameters?: Record<string, string>, signal?: AbortSignal) => {
+  return async (path: string, parameters?: Record<string, string | undefined>, signal?: AbortSignal) => {
     const url = new URL(path, "https://api.themoviedb.org/3/");
     url.searchParams.set("language", "en-US");
     for (const [name, value] of Object.entries(parameters ?? {})) {
-      url.searchParams.set(name, value);
+      if (value === undefined) url.searchParams.delete(name);
+      else url.searchParams.set(name, value);
     }
     if (credential.kind === "api_key") {
       url.searchParams.set("api_key", credential.apiKey);

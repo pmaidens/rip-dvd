@@ -21,7 +21,7 @@ export TMDB_API_KEY="" TMDB_API_TOKEN=""
 export COMPOSE_FILE="$repository_root/compose.yaml"
 export RIP_DVD_MEDIA_LIBRARY_HOST_PATH=rip-dvd-media
 export RIP_DVD_ORIGINALS_LIBRARY_HOST_PATH=rip-dvd-originals
-export TMDB_API_KEY= TMDB_API_TOKEN= TMDB_ARTWORK_PERMISSION=
+export TMDB_API_KEY= TMDB_API_TOKEN= TMDB_ARTWORK_PERMISSION= TMDB_ARTWORK_COMPOSITION_PERMISSION=
 ./install.sh --bin-dir "$temporary_directory/bin" >/dev/null
 installed_cli="$temporary_directory/bin/rip-dvd"
 
@@ -221,6 +221,8 @@ candidate_decision="$(printf '%s\n' "$search_result" | node -e '
 ')"
 printf '%s\n' "$(invoke disc-identification save "$record_id" --key synthetic-installed-select --json "$candidate_decision")" |
   assert_json_fields 'decisionRevision=3' 'identity.title=The Tern Signal' 'identity.subject.source=catalog'
+printf '%s\n' "$(invoke artwork show "$record_id" --subject-revision 3)" |
+  assert_json_fields "discRecordId=$record_id" 'subjectRevision=3' 'choice.language=en' 'poster.state=permission_unavailable'
 
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \

@@ -978,7 +978,8 @@ export const artworkVersions = sqliteTable("artwork_versions", {
   provider: text("provider", { enum: ["tmdb"] }).notNull(),
   mediaType: text("media_type", { enum: TMDB_MEDIA_TYPES }).notNull(),
   tmdbId: integer("tmdb_id").notNull(),
-  kind: text("kind", { enum: ["poster"] }).notNull(),
+  kind: text("kind", { enum: ["poster", "logo"] }).notNull(),
+  seasonNumber: integer("season_number"),
   providerAssetId: text("provider_asset_id").notNull(),
   rendition: text("rendition").notNull(),
   digest: text("digest").notNull(),
@@ -995,6 +996,22 @@ export const artworkPreviewDiscoveries = sqliteTable("artwork_preview_discoverie
   versionId: text("version_id").references(() => artworkVersions.versionId, { onDelete: "set null" }),
   checkedAt: integer("checked_at").notNull(),
 }, (table) => [primaryKey({ columns: [table.mediaType, table.tmdbId] })]);
+
+export const artworkDefaultDiscoveries = sqliteTable("artwork_default_discoveries", {
+  mediaType: text("media_type", { enum: TMDB_MEDIA_TYPES }).notNull(),
+  tmdbId: integer("tmdb_id").notNull(),
+  // -1 identifies the Movie or Show itself. Season 0 can contain TV Specials.
+  seasonNumber: integer("season_number").notNull(),
+  kind: text("kind", { enum: ["poster", "logo"] }).notNull(),
+  versionId: text("version_id").references(() => artworkVersions.versionId, { onDelete: "set null" }),
+  checkedAt: integer("checked_at").notNull(),
+  result: text("result", { enum: ["available", "no_asset", "unsuitable", "withdrawn"] }).notNull(),
+}, (table) => [primaryKey({ columns: [table.mediaType, table.tmdbId, table.seasonNumber, table.kind] })]);
+
+export const artworkWithdrawals = sqliteTable("artwork_withdrawals", {
+  // A TMDB file path identifies the provider asset across cached renditions.
+  providerAssetId: text("provider_asset_id").primaryKey(),
+});
 
 export const discCatalogRevisions = sqliteTable("disc_catalog_revisions", {
   id: text("id").notNull().primaryKey(),

@@ -25,10 +25,11 @@
 
 .fields { display: grid; gap: .8rem; min-inline-size: 0; border: 0; padding: 0; margin: 1rem 0; }
 .fields legend { padding: 0 0 .65rem; font-weight: 700; }
-.fields label { display: grid; gap: .25rem; }
+.fields label, .candidateSeason { display: grid; gap: .25rem; }
+.candidateSeason { margin: 1rem 0; }
 .fieldLabel small { font-size: .85rem; color: #b9cbc1; }
 .fields[hidden] { display: none; }
-.fields input, .fields select, .searchLabel input {
+.fields input, .fields select, .searchLabel input, .candidateSeason input {
   box-sizing: border-box;
   min-height: 2.75rem;
   width: 100%;
@@ -39,7 +40,7 @@
   border: 1px solid #617a6c;
   border-radius: .45rem;
 }
-.fields input[type="number"] { max-width: 9rem; }
+.fields input[type="number"], .candidateSeason input { max-width: 9rem; }
 .searchForm { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .65rem; margin: 1rem 0; }
 .searchLabel { display: grid; gap: .25rem; }
 .searchForm button, .results button, .dialog [aria-controls="manual-disc-identification"] { min-height: 2.75rem; }

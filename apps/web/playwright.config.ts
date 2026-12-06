@@ -14,6 +14,7 @@ const fixtureEnvironment = {
   TMDB_API_KEY: "",
   TMDB_API_TOKEN: "",
   TMDB_ARTWORK_PERMISSION: "",
+  TMDB_ARTWORK_COMPOSITION_PERMISSION: "",
 };
 const secureNotificationTests = ["notifications.e2e.ts", "notification-updates.e2e.ts"];
 

@@ -1,6 +1,6 @@
 "use client";
 
-import type { DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
+import type { DefaultArtwork, DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
 import type { DiscIdentificationDecision } from "@rip-dvd/data-access";
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
@@ -14,6 +14,7 @@ import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
 import { PreviousDiscs, type PreviousDiscReturn } from "./previous-discs";
 import { DiscIntakeActions } from "./disc-intake-actions";
+import { TmdbCredits } from "./tmdb-credits";
 import styles from "./disc-intake-candidate.module.css";
 
 const selectionKey = "rip-dvd.disc-intake.drive";
@@ -33,16 +34,62 @@ function rememberDrive(id: string) {
   catch { /* URL selection also works when browser storage is unavailable. */ }
 }
 
-function DiscFace({ drive }: { drive: DiscIntakeDrive }) {
+function DiscArtwork({ discRecordId, subjectRevision, title }: {
+  discRecordId: string;
+  subjectRevision: number;
+  title: string;
+}) {
+  const [artwork, setArtwork] = useState<DefaultArtwork | null>(null);
+  const [loadedPoster, setLoadedPoster] = useState(false);
+  const [showLogo, setShowLogo] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  useEffect(() => {
+    const request = new AbortController();
+    const url = `/api/artwork/${encodeURIComponent(discRecordId)}?subjectRevision=${subjectRevision}`;
+    void fetch(url, { cache: "no-store", signal: request.signal }).then(async (response) => {
+      if (!response.ok) return;
+      const result: DefaultArtwork = await response.json();
+      if (!request.signal.aborted && result.schemaVersion === 1 && result.discRecordId === discRecordId &&
+          result.subjectRevision === subjectRevision) {
+        setArtwork(result);
+      }
+    }).catch(() => { /* The local disc remains visible. */ });
+    return () => request.abort();
+  }, [discRecordId, subjectRevision]);
+
+  const poster = artwork?.poster.state === "available" && !posterFailed ? artwork.poster.media : null;
+  const logo = poster && artwork?.logo.state === "available" ? artwork.logo.media : null;
+  return <>
+    {poster && <img alt="" className={styles.discPoster} src={poster.url} draggable={false}
+      onLoad={() => setLoadedPoster(true)} onError={() => { setPosterFailed(true); setLoadedPoster(false); }} />}
+    {logo && <img alt="" className={styles.discLogo} src={logo.url} draggable={false}
+      data-visible={loadedPoster && showLogo}
+      onLoad={() => setShowLogo(true)} onError={() => setShowLogo(false)} />}
+    {!(loadedPoster && logo && showLogo) && <span className={styles.discTitle} data-on-poster={loadedPoster}>{title}</span>}
+  </>;
+}
+
+function DiscFace({ drive, artworkRefresh, savedRevisions }: {
+  drive: DiscIntakeDrive;
+  artworkRefresh: number;
+  savedRevisions: ReadonlyMap<string, number>;
+}) {
   const { insertion } = drive;
   const { metric, ring, status } = drive.presentation;
-  const title = insertion.state === "inserted" ? insertion.identification?.title ?? insertion.label : null;
+  const title = insertion.state === "inserted" ? insertion.identification?.title ?? insertion.label ?? "Unidentified disc" : null;
+  const recordId = insertion.state === "inserted" && insertion.discRecord.state === "associated" ? insertion.discRecord.id : null;
+  const revision = insertion.state === "inserted" ? insertion.subjectRevision : null;
+  const showArtwork = insertion.state === "inserted" && insertion.identification?.subject && recordId &&
+    revision != null && revision >= (savedRevisions.get(recordId) ?? 0);
   return (
     <span className={styles.disc} aria-hidden="true" data-tone={status.tone} data-ring={ring}
       data-inserted={insertion.state === "inserted"}
       style={{ "--progress": `${metric?.percent ?? 0}%` } as CSSProperties}>
       <span className={styles.discSurface}>
-        {title && <span className={styles.discTitle}>{title}</span>}
+        {showArtwork && title ? (
+          <DiscArtwork key={JSON.stringify([insertion.inspection.id, recordId, revision, artworkRefresh])}
+            discRecordId={recordId} subjectRevision={revision} title={title} />
+        ) : title && <span className={styles.discTitle}>{title}</span>}
         <span className={styles.discHub} />
       </span>
     </span>
@@ -148,6 +195,8 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
 
 export function DiscIntakeCandidate() {
   const [overview, setOverview] = useState<DiscIntakeOverview | null>(null);
+  const [artworkRefresh, setArtworkRefresh] = useState(0);
+  const [savedRevisions, setSavedRevisions] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [counts, setCounts] = useState<DiscIntakeOverview["counts"]>(null);
   const [observationStatus, setObservationStatus] = useState<ObservationStatus>("connecting");
   const [selection, setSelection] = useState<{ explicit: string | null; remembered: string | null } | null>(null);
@@ -220,8 +269,13 @@ export function DiscIntakeCandidate() {
         setObservationStatus(status);
       },
     });
+    const revisit = (event: PageTransitionEvent) => {
+      if (event.persisted) setArtworkRefresh((refresh) => refresh + 1);
+    };
+    window.addEventListener("pageshow", revisit);
     return () => {
       watcher.current?.dispose();
+      window.removeEventListener("pageshow", revisit);
       window.removeEventListener("popstate", readLocation);
       window.removeEventListener("pageshow", restoreCachedLocation);
       window.removeEventListener("pointerdown", cancelFocusRestore, true);
@@ -342,6 +396,7 @@ export function DiscIntakeCandidate() {
     editing.current = false;
     setEditor(null);
     if (saved) {
+      setSavedRevisions((revisions) => new Map(revisions).set(saved.discRecordId, saved.subjectRevision));
       const label = saved.identity?.title ?? editor?.label ?? "the edited disc";
       setIdentificationStatus(saved.identity ? `Identification saved for ${label}.` : `Marked ${label} unidentified.`);
     }
@@ -384,6 +439,7 @@ export function DiscIntakeCandidate() {
   const previous = multiple && selected ? adjacent(selected.id, -1) : null;
   const next = multiple && selected ? adjacent(selected.id, 1) : null;
   const unavailableTarget = overview && selection?.explicit != null && !selected;
+  const artworkProps = { artworkRefresh, savedRevisions };
 
   return (<>
     <main ref={main} className={styles.intake} onFocus={(event) => {
@@ -401,7 +457,10 @@ export function DiscIntakeCandidate() {
             {observationStatus === "current" ? "Current observations" : observationStatus === "unavailable"
               ? "Connection unavailable" : "Waiting for observations"}
           </p>
-          <button type="button" data-intake-focus="refresh" onClick={() => watcher.current?.refresh()}>
+          <button type="button" data-intake-focus="refresh" onClick={() => {
+            setArtworkRefresh((refresh) => refresh + 1);
+            watcher.current?.refresh();
+          }}>
             {observationStatus === "unavailable" ? "Retry connection" : "Refresh"}
           </button>
         </div>
@@ -452,14 +511,14 @@ export function DiscIntakeCandidate() {
               aria-label="Previous Optical Drive" onClick={() => selectDrive(previous.id)}>‹</button>}
             {previous && previous.id !== next?.id && (
               <button type="button" className={styles.neighbor} data-intake-focus="left-neighbor"
-                aria-label={`Show ${previous.name}`} onClick={() => selectDrive(previous.id)}><DiscFace drive={previous} /></button>
+                aria-label={`Show ${previous.name}`} onClick={() => selectDrive(previous.id)}><DiscFace drive={previous} {...artworkProps} /></button>
             )}
             <div className={styles.swipeArea} onPointerDown={startSwipe} onPointerUp={finishSwipe}
               onPointerCancel={() => { touchStart.current = null; }}>
-              <DiscFace drive={selected} />
+              <DiscFace drive={selected} {...artworkProps} />
             </div>
             {next && <button type="button" className={styles.neighbor} data-intake-focus="right-neighbor"
-              aria-label={`Show ${next.name}`} onClick={() => selectDrive(next.id)}><DiscFace drive={next} /></button>}
+              aria-label={`Show ${next.name}`} onClick={() => selectDrive(next.id)}><DiscFace drive={next} {...artworkProps} /></button>}
             {next && <button type="button" className={styles.arrow} data-intake-focus="next"
               aria-label="Next Optical Drive" onClick={() => selectDrive(next.id)}>›</button>}
           </div>
@@ -518,6 +577,7 @@ export function DiscIntakeCandidate() {
       {overview?.previousDiscs && <PreviousDiscs summary={overview.previousDiscs} lastKnown={lastKnown}
         driveId={selectedId} returnTo={previousReturn} onReturn={() => setPreviousReturn(null)}
         intakeHeading={intakeHeading} rememberFocus={rememberFocus} />}
+      <TmdbCredits id="disc-intake-credits" className={styles.credits} />
     </main>
     {editor && <DiscIdentificationDialog target={editor} driveMessage={driveMessage} onDismiss={dismissIdentification} />}
   </>);

@@ -378,6 +378,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
       identification: identification?.identity ?? null,
       identificationLookup: identification
         ? identificationLookupPresentation(identification, access.discIdentification.findLookup(identification.discRecordId)) : null,
+      subjectRevision: identification?.subjectRevision ?? null,
       inspection: inspectionSummary,
       detectedDisc: disc ? { id: disc.id } : null,
       archiveRequest: request ? {

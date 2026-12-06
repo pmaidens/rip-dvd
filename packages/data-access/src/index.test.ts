@@ -1348,8 +1348,10 @@ describe("data-access facade", () => {
         "archive_recovery_work",
         "archive_requests",
         "archiving_settings",
+        "artwork_default_discoveries",
         "artwork_preview_discoveries",
         "artwork_versions",
+        "artwork_withdrawals",
         "browser_renditions",
         "catalog_review_evidence_choices",
         "disc_catalog_dispositions",
@@ -1403,11 +1405,13 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(77);
+    expect(identifierTables).toHaveLength(79);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
+      ["artwork_default_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`, `season_number`, `kind`)"],
       ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],
       ["artwork_versions", "`version_id` text PRIMARY KEY"],
+      ["artwork_withdrawals", "`provider_asset_id` text PRIMARY KEY"],
       ["disc_catalog_dispositions", "PRIMARY KEY(`revision_id`, `ordinal`)"],
       ["disc_catalog_identification_subjects", "disc_catalog_identification_subjects_disc_record_id_not_null"],
       ["disc_catalogs", "disc_catalogs_disc_record_id_not_null"],
