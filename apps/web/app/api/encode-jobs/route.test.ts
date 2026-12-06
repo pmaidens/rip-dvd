@@ -1830,7 +1830,10 @@ describe("Encode Jobs API", () => {
     const conflict = await queue(secondProfile.id);
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toEqual({
-      error: "Encode Job output is already assigned: /media/movies/One owner.mkv",
+      error: {
+        code: "ENCODE_JOB_REJECTED",
+        message: "Encode Job output is already assigned: /media/movies/One owner.mkv",
+      },
     });
     expect(access.encodeJobs.list()).toHaveLength(1);
   });

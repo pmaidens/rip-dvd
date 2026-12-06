@@ -302,7 +302,8 @@ it.each([false, true])("honors a concurrent keyed enqueue after its pair goes st
 
 it("keeps a historical job inspectable when current Catalog evidence is unreadable", async () => {
   const cli = createOperatorWorkflowFixture();
-  const { access, movie, selection, profile } = await seedReviewedMovieEncoding(cli);
+  const { access, movie, selection, profile, pair, pairArgs } = await seedReviewedMovieEncoding(cli);
+  const healthy = await seedReviewedMovieEncoding(cli, "-healthy");
   try {
     const job = access.encodeJobs.enqueue({
       discSelectionId: selection.id, encodingProfileId: profile.id,
@@ -323,8 +324,17 @@ it("keeps a historical job inspectable when current Catalog evidence is unreadab
           blockingReasons: [expect.objectContaining({ code: "CONSISTENCY_FAULT" })],
         })]) } },
     });
+    expect(await cli.run(["encode-resolve", "--encoding-profile-id", profile.id,
+      ...healthy.pairArgs, ...pairArgs, ...healthy.pairArgs])).toMatchObject({
+      exitCode: 0, result: { resolvedBindings: [
+        { ...healthy.pair, blockingReasons: [], current: { sourceReady: true } },
+        { ...pair, logicalJob: null, current: null, blockingReasons: [{ code: "CONSISTENCY_FAULT" }] },
+        { ...healthy.pair, blockingReasons: [], current: { sourceReady: true } },
+      ] },
+    });
   } finally {
     access.close();
+    healthy.access.close();
     cli.dispose();
   }
 });

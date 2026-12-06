@@ -1,5 +1,6 @@
 import {
   createEncodeWorkConflictCurrent,
+  DomainInvariantError,
   discSelectionSourceDescription,
   encodingProfileQueueBlockingReasons,
   ENCODE_WORK_CONFLICT,
@@ -20,7 +21,7 @@ import { defaultArchiveImageOwnership, type ArchiveImageOwnership } from "@rip-d
 import {
   createEncodingBindingReader, describeEncodingBindings, encodeCheckpointKey, EncodeBindingRejectedError,
   InvalidEncodeJobInputError, observeEncodingCheckpoints, parseEncodeBinding,
-  requiredEncodeId, requireEligibleEncodingBinding, unavailableEncodingProfile, type EncodeSourceContext,
+  requiredEncodeId, requireEligibleEncodingBinding, unavailableEncodingProfile, unreadableEncodingBinding, type EncodeSourceContext,
 } from "./encode-binding.js";
 import { parseEncodeSourceDecision } from "./encode-source-decision.js";
 import { inspectEncodingReadiness } from "./encoding-readiness.js";
@@ -61,6 +62,11 @@ function requireSchedulingProfile(snapshot: ConsistentReadAccess, id: EncodingPr
 }
 
 export { EncodeBindingRejectedError, InvalidEncodeJobInputError, parseEncodeBindingPairs } from "./encode-binding.js";
+
+export function encodeJobRejectionCode(error: Error) {
+  return error instanceof DomainInvariantError && error.message.includes("preview is stale")
+    ? "STALE_ENCODE_PREVIEW" : "ENCODE_JOB_REJECTED";
+}
 
 interface FreshEncodeInput {
   bindingId: unknown;
@@ -187,10 +193,12 @@ export async function previewEncodeRequeue(
     if (job === null) throw new RecordNotFoundError("Encode Job", encodeJobId);
     const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId], includeHistorical: true });
     const source = selection && snapshot.archivePlayback.readEncodingSource(selection.originalDiscArchiveId);
-    const binding = source && source.playback.items.find(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId);
+    const binding = source?.playback.items.find(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId);
     const readiness = source && describeEncodingBindings(snapshot, source, context)(binding);
     const reasons = [...(readiness?.blockingReasons ?? [])];
-    if (!binding && reasons.length === 0) {
+    if (source === null) {
+      reasons.push(unreadableEncodingBinding);
+    } else if (!binding && reasons.length === 0) {
       reasons.push({ code: "ENCODE_JOB_BINDING_UNAVAILABLE",
         message: "No current binding matches this Encode Job's original playback and Media Item.", details: {} });
     }
@@ -544,6 +552,7 @@ export async function inspectEncodingReadinessWithBindings(
   }
   const catalog = access.readConsistentSnapshot((snapshot) => {
     const source = snapshot.archivePlayback.readEncodingSource(historical.current.originalDiscArchiveId);
+    if (!source) return { current: null, blockingReasons: [unreadableEncodingBinding], bindings: [] };
     const describe = describeEncodingBindings(snapshot, source, context);
     const summary = describe();
     return {

@@ -6181,19 +6181,7 @@ export function createDataAccessInternal(
       }, { behavior: "immediate" }),
     progressDetailsChanged: (current, previous) =>
       current?.phase !== previous?.phase,
-    requeue: (id, expectedStatus, current, update, options) => {
-      const effectiveOutputPath =
-        expectedStatus === "completed" || current.replaceExistingOutput
-          ? current.outputPath
-          : options?.outputPath;
-      const keepsOutputPath =
-        effectiveOutputPath === undefined ||
-        effectiveOutputPath === current.outputPath;
-      const preservesTerminalReplacement =
-        expectedStatus !== "completed" &&
-        keepsOutputPath &&
-        current.replaceExistingOutput;
-      const targetOutputPath = effectiveOutputPath ?? current.outputPath;
+    requeue: (id, expectedStatus, _current, update, options) => {
       return database.transaction((transaction) => {
         const semanticInput = encodeRequeueSemanticInput(id, options);
         const replay = replayEncodeMutation(
@@ -6202,30 +6190,19 @@ export function createDataAccessInternal(
         );
         if (replay) return replay;
         options?.assertSourceDecision?.();
-        requireDvdRecoveryEvidenceEncodingAvailableForEncodeJob(
-          transaction,
-          id,
-        );
-        if (
-          options?.mutationKey !== undefined &&
-          (expectedStatus === "completed" || current.replaceExistingOutput)
-        ) {
-          const latest = transaction.select({
-            status: encodeJobs.status,
-            replaceExistingOutput: encodeJobs.replaceExistingOutput,
-            updatedAt: encodeJobs.updatedAt,
-          }).from(encodeJobs).where(eq(encodeJobs.id, id)).get();
+        requireDvdRecoveryEvidenceEncodingAvailableForEncodeJob(transaction, id);
+        const current = transaction.select().from(encodeJobs).where(eq(encodeJobs.id, id)).get();
+        if (current?.status !== expectedStatus) return undefined;
+        const replacesOutput = current.status === "completed" || current.replaceExistingOutput;
+        const effectiveOutputPath = replacesOutput ? current.outputPath : options?.outputPath;
+        const keepsOutputPath = effectiveOutputPath === undefined || effectiveOutputPath === current.outputPath;
+        const preservesTerminalReplacement = current.status !== "completed" && current.replaceExistingOutput;
+        const targetOutputPath = effectiveOutputPath ?? current.outputPath;
+        if (options?.mutationKey !== undefined && replacesOutput) {
           if (options.acknowledgeReplacement !== true || !options.expectedRevision) {
-            throw new DomainInvariantError(
-              "Encode Job replacement consequences must be acknowledged",
-            );
+            throw new DomainInvariantError("Encode Job replacement consequences must be acknowledged");
           }
-          if (
-            latest === undefined ||
-            latest.status !== expectedStatus ||
-            latest.replaceExistingOutput !== current.replaceExistingOutput ||
-            latest.updatedAt.toISOString() !== options.expectedRevision
-          ) {
+          if (current.updatedAt.toISOString() !== options.expectedRevision) {
             throw new DomainInvariantError("Encode Job replacement preview is stale");
           }
           if (options.outputPath !== undefined && options.outputPath !== targetOutputPath) {

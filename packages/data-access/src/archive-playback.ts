@@ -116,7 +116,7 @@ export interface ArchiveEncodingSource {
 
 export interface ArchivePlaybackReadAccess {
   read(id: OriginalDiscArchiveId): ArchivePlaybackSnapshot;
-  readEncodingSource(id: OriginalDiscArchiveId): ArchiveEncodingSource;
+  readEncodingSource(id: OriginalDiscArchiveId): ArchiveEncodingSource | null;
   listEncodingCandidates(): (EncodeCatalogBinding & { discSelectionId: DiscSelectionId; label: string | null })[];
   encodingContextForRevision(revisionId: string): {
     archiveIds: OriginalDiscArchiveId[];

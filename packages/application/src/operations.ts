@@ -12,7 +12,6 @@ import {
   archiveRecoveryWorkIdentity,
   createEncodeWorkConflictCurrent,
   DomainInvariantError,
-  RecordNotFoundError,
   DVD_ARCHIVE_EVIDENCE_HEADER_BATCH_LIMIT,
   ENCODE_WORK_CONFLICT,
   encodingProfileQueueBlockingReasons,
@@ -60,7 +59,7 @@ import {
 } from "@rip-dvd/worker-runtime";
 
 import { describeArchiveRequestWaitingStatus } from "./archive-request-waiting-status.js";
-import { unavailableEncodingProfile } from "./encode-binding.js";
+import { unavailableEncodingProfile, unreadableEncodingBinding } from "./encode-binding.js";
 import {
   encodeOutputArtifactReferences,
   retainedEncodeOutputArtifactIdentity,
@@ -685,19 +684,11 @@ export function createEncodeRequeueAvailabilityReader(access: ConsistentReadAcce
     const archiveId = selection.originalDiscArchiveId;
     let source = sources.get(archiveId);
     if (source === undefined) {
-      try {
-        source = access.archivePlayback.readEncodingSource(archiveId);
-      } catch (error) {
-        if (!(error instanceof DomainInvariantError || error instanceof RecordNotFoundError ||
-          error instanceof SyntaxError || error instanceof TypeError)) throw error;
-        source = null;
-      }
+      source = access.archivePlayback.readEncodingSource(archiveId);
       sources.set(archiveId, source);
     }
     if (source === null) {
-      return encodeRequeueAvailability(access, job, false, {
-        code: "CONSISTENCY_FAULT", message: "The current playback binding could not be verified.",
-      });
+      return encodeRequeueAvailability(access, job, false, unreadableEncodingBinding);
     }
     const recovery = access.catalog.findArchiveRecovery(archiveId);
     const conflict = recovery?.work == null ? null : {

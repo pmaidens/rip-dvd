@@ -1,5 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { createApplicationOperations } from "../../../packages/application/dist/index.js";
+import { withEncodeSourceDecision } from "../../../packages/application/dist/encode-source-decision.js";
 import { createDataAccessInternal } from "../../../packages/data-access/dist/internal/create-data-access.js";
 import { createLegacySidecarImportAccess } from "../../../packages/data-access/dist/internal/legacy-sidecar-migration.js";
 
@@ -36,10 +36,14 @@ try {
         } });
       };
     }
-    const operations = createApplicationOperations(access);
-    const result = await (operation === "enqueue"
-      ? operations.enqueueEncodeJob({ ...input, mediaLibraryPath, originalsLibraryPath })
-      : operations.requeueEncodeJob({ ...input, mediaLibraryPath, originalsLibraryPath }));
+    // This fixture opens the evidence-format gate only for the storage
+    // exclusion test. Public scheduling keeps the gate closed.
+    const discSelectionId = operation === "enqueue"
+      ? input.discSelectionId : access.encodeJobs.find(input.encodeJobId).discSelectionId;
+    const result = await withEncodeSourceDecision(access, discSelectionId, input.expectedSourceDecision,
+      originalsLibraryPath, (assertSourceDecision) => operation === "enqueue"
+        ? access.encodeJobs.enqueue(input, assertSourceDecision)
+        : access.encodeJobs.requeue(input.encodeJobId, { ...input, assertSourceDecision }));
     parentPort.postMessage({ type: "result", value: { outcome: "queued", id: result.id } });
   }
 } catch (error) {

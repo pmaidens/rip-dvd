@@ -3727,6 +3727,36 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
     ]);
     expect(requeued.exitCode).toBe(0);
     expect(requeued.result).toMatchObject({ job: (await webRequeued.json()).job });
+    const claim = access.encodeJobs.claimNext("synthetic-encode-parity-worker")!;
+    access.encodeJobs.complete(claim);
+    const staleKey = "synthetic-encode-parity-stale-preview";
+    const expectedRevision = "synthetic-stale-completion";
+    const staleWeb = await createEncodeJobsRoute(request({
+      ...pair, action: "requeue", encodeJobId: jobId, mutationKey: staleKey, expectedRevision,
+      acknowledgeReplacement: true,
+    }, "PATCH"), () => access, config);
+    const staleCli = await fixture.run(["encode-requeue", "--key", staleKey, "--encode-job-id", jobId,
+      ...pairArgs, "--revision", expectedRevision, "--acknowledge"]);
+    expect(staleWeb.status).toBe(409);
+    expect(await staleWeb.json()).toEqual(staleCli.result);
+    expect(staleCli).toMatchObject({ exitCode: 2, result: { error: { code: "STALE_ENCODE_PREVIEW" } } });
+
+    const alternate = access.encodingProfiles.create({
+      key: "synthetic-encoding-parity-alternate", displayName: "Synthetic alternate",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" },
+    });
+    const collisionKey = "synthetic-encode-parity-output-collision";
+    const collisionWeb = await createEncodeJobsRoute(request({
+      ...pair, mutationKey: collisionKey, encodingProfileId: alternate.id, outputPath,
+    }), () => access, config);
+    const collisionCli = await fixture.run(["encode-enqueue", "--key", collisionKey, ...pairArgs,
+      "--encoding-profile-id", alternate.id, "--output-path", outputPath]);
+    expect(collisionWeb.status).toBe(409);
+    expect(await collisionWeb.json()).toEqual(collisionCli.result);
+    expect(collisionCli).toMatchObject({ exitCode: 2, result: { error: {
+      code: "ENCODE_JOB_REJECTED", message: expect.stringContaining("already assigned"),
+    } } });
+
     access.encodingProfiles.setActive({ id: profile.id, mediaDomain: "dvd_video", isActive: false });
     const inactiveKey = "synthetic-encode-profile-inactive";
     const httpInactive = await createEncodeJobsRoute(request({

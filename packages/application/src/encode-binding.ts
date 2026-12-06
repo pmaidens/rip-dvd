@@ -52,6 +52,12 @@ export function unavailableEncodingProfile(id: EncodingProfileId) {
   };
 }
 
+export const unreadableEncodingBinding = {
+  code: "CONSISTENCY_FAULT",
+  message: "The current playback binding could not be verified.",
+  details: {},
+};
+
 export interface EncodeSourceContext {
   originalsLibraryPath: string;
   ownership: ArchiveImageOwnership;
@@ -159,7 +165,7 @@ export function describeEncodingBindings(
 }
 
 export function createEncodingBindingReader(snapshot: ConsistentReadAccess, context: EncodeSourceContext) {
-  const sources = new Map<OriginalDiscArchiveId, ArchiveEncodingSource>();
+  const sources = new Map<OriginalDiscArchiveId, ArchiveEncodingSource | null>();
   const readinessByArchive = new Map<OriginalDiscArchiveId, ReturnType<typeof describeEncodingBindings>>();
   function readiness(current: ArchiveEncodingSource, binding?: ArchivePlaybackBinding) {
     let describe = readinessByArchive.get(current.archiveId);
@@ -173,7 +179,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
   const revisions = new Map<string, ReturnType<ConsistentReadAccess["archivePlayback"]["encodingContextForRevision"]>>();
   function source(archiveId: OriginalDiscArchiveId) {
     const cached = sources.get(archiveId);
-    if (cached) return cached;
+    if (cached !== undefined) return cached;
     const result = snapshot.archivePlayback.readEncodingSource(archiveId);
     sources.set(archiveId, result);
     return result;
@@ -188,6 +194,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
     const archives = archiveId === undefined ? revision?.archiveIds ?? [] : [archiveId];
     for (const id of archives) {
       const current = source(id);
+      if (!current) continue;
       const binding = current.playback.items.find(({ id }) => id === pair.bindingId);
       if (binding && current.playback.expected.completedRevisionId === pair.completedRevisionId) {
         return { ...readiness(current, binding), matches: true };
@@ -195,7 +202,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
     }
     const historical = snapshot.archivePlayback.findBindingHistory(pair.bindingId);
     const currentArchiveId = archiveId ?? historical?.archiveId ??
-      archives.find((id) => source(id).playback.items.some((binding) => binding.id === pair.bindingId));
+      archives.find((id) => source(id)?.playback.items.some((binding) => binding.id === pair.bindingId));
     const currentSource = currentArchiveId === undefined ? null : source(currentArchiveId);
     const items = currentSource?.playback.items ?? [];
     const selected = items.find((binding) =>
@@ -203,6 +210,8 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
       (historical?.archiveId === currentArchiveId && binding.mapping.mappingId === historical?.mappingId)) ??
       (items.length === 1 ? items[0] : undefined);
     const currentReadiness = currentSource && readiness(currentSource, selected);
+    const projectionFault = currentArchiveId === undefined
+      ? archives.some((id) => source(id) === null) : currentSource === null;
     const draftReasons = revision?.completed === false ? [{
       code: "PLAYBACK_BINDING_UNRESOLVED",
       message: "Playback binding requires a completed Disc Catalog revision.",
@@ -212,7 +221,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
       matches: false,
       current: currentReadiness?.current ?? null,
       discSelectionId: null,
-      blockingReasons: orderEncodingReadinessReasons([{
+      blockingReasons: orderEncodingReadinessReasons([projectionFault ? unreadableEncodingBinding : {
         code: "STALE_ENCODE_BINDING",
         message: "Choose a playback binding and revision from the current completed Disc Catalog.",
         details: {},

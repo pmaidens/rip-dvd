@@ -62,6 +62,7 @@ import {
   InvalidEncodeJobInputError,
   InvalidLegacyCatalogMigrationInputError,
   EncodeBindingRejectedError,
+  encodeJobRejectionCode,
   parseEncodeBindingPairs,
   InvalidEncodeSourceDecisionError,
   serializeJob,
@@ -2723,14 +2724,11 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
     if (error instanceof InvalidEncodeJobInputError) {
       throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
     }
-    if (error instanceof DomainInvariantError && error.message.includes("preview is stale")) {
-      throw new CommandFailure("STALE_ENCODE_PREVIEW", error.message, 2);
-    }
     if (error instanceof RecordNotFoundError) {
       throw new CommandFailure("NOT_FOUND", error.message, 2);
     }
     if (error instanceof DomainInvariantError || error instanceof InvalidStatusTransitionError) {
-      throw new CommandFailure("ENCODE_JOB_REJECTED", error.message, 2);
+      throw new CommandFailure(encodeJobRejectionCode(error), error.message, 2);
     }
     throw new CommandFailure("ENCODE_JOB_UNAVAILABLE", "Encode Job operation is unavailable.", 1);
   }

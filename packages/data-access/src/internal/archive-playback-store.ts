@@ -3,7 +3,7 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { ArchivePlaybackError } from "../archive-playback.js";
 import type {
-  ArchiveEncodingSource, ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackExpected, ArchivePlaybackHistoryItem,
+  ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackExpected, ArchivePlaybackHistoryItem,
   ArchivePlaybackReadAccess, ArchivePlaybackReason, ArchivePlaybackRequest, ArchivePlaybackReviewEvidence, ArchivePlaybackSnapshot, CatalogMapping,
 } from "../archive-playback.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
@@ -433,15 +433,23 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     return { count: total, items };
   };
   const readEncodingSource: ArchivePlaybackReadAccess["readEncodingSource"] = (archiveId) => {
-    const playback = read(archiveId, database);
-    const selections = readLegacySelections(database, archiveId);
-    const selectionIdsByBinding = new Map(playback.items.flatMap((binding) => {
-      const path = binding.playback;
-      if (!path) return [];
-      const matching = selections.filter((item) => matchesLegacySelection(item, binding.mapping, path));
-      return matching.length === 1 ? [[binding.id, matching[0]!.id] as const] : [];
-    }));
-    return { archiveId, playback, selectionIdsByBinding };
+    try {
+      const playback = read(archiveId, database);
+      const selections = readLegacySelections(database, archiveId);
+      const selectionIdsByBinding = new Map(playback.items.flatMap((binding) => {
+        const path = binding.playback;
+        if (!path) return [];
+        const matching = selections.filter((item) => matchesLegacySelection(item, binding.mapping, path));
+        return matching.length === 1 ? [[binding.id, matching[0]!.id] as const] : [];
+      }));
+      return { archiveId, playback, selectionIdsByBinding };
+    } catch (error) {
+      // Scope malformed evidence to this archive so another saved source for
+      // the same Disc Record can still be read or scheduled.
+      if (error instanceof DomainInvariantError || error instanceof RecordNotFoundError ||
+          error instanceof SyntaxError || error instanceof TypeError) return null;
+      throw error;
+    }
   };
   const snapshot: ArchivePlaybackReadAccess = {
     read: (id) => read(id, database),
@@ -461,16 +469,8 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
           dependencies.legacyEncodingSource)).all();
       return archives.flatMap(({ id }) => {
         if (!linkedArchives.has(id)) return [];
-        let source: ArchiveEncodingSource;
-        try {
-          source = readEncodingSource(id);
-        } catch (error) {
-          // An unreadable archive cannot supply a candidate. Other sources
-          // still contribute to the queue and its counts.
-          if (error instanceof DomainInvariantError || error instanceof RecordNotFoundError ||
-              error instanceof SyntaxError || error instanceof TypeError) return [];
-          throw error;
-        }
+        const source = readEncodingSource(id);
+        if (!source) return [];
         const { playback, selectionIdsByBinding } = source;
         const completedRevisionId = playback.expected.completedRevisionId;
         if (completedRevisionId === null || playback.admissionReasons.length > 0) return [];
