@@ -185,7 +185,7 @@ test("reviews explainable proposals and completes a TV Disc Catalog with one con
     await page.getByRole("link", { name: "Review title mappings" }).click();
     await expect(page.getByText(/The identified Season changed/)).toBeVisible();
     await page.getByRole("link", { name: "Review archive", exact: true }).click();
-    await expect(page).toHaveURL(`/discs/archives/${archived.originalDiscArchiveId}/review`);
+    await expect(page).toHaveURL(`${baseUrl}/discs/archives/${archived.originalDiscArchiveId}/review`);
     await expect(page.getByRole("heading", { name: "Archive Review" })).toBeVisible();
   } finally { access.close(); }
 });

@@ -312,6 +312,12 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
         { kind: "legacy_issue", reason: "unsupported_tv_chapters" },
       ] },
     } });
+    expect(await fixture.run(["disc-identification", "save", firstId, "--key", "synthetic-correct-to-movie", "--json",
+      JSON.stringify({ expectedDecisionRevision: identified.decisionRevision + 2, kind: "movie", title: "Synthetic Ridge Film" }),
+    ])).toMatchObject({ exitCode: 0, result: { discRecordId: firstId, identity: { kind: "movie" } } });
+    expect(await fixture.run(["disc-identification", "show", firstId])).toMatchObject({ exitCode: 0, result: {
+      cataloging: { mappingReviewReason: "identification_changed", completedRevisionId: completed.completed!.id },
+    } });
   } finally {
     access.close();
     fixture.dispose();

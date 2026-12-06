@@ -83,6 +83,17 @@ it("shows shared lifecycle actions on an unarchived Movie Disc Record and replay
     } });
     expect(await fixture.run(["disc-identification", "show", replacement.inspection.discRecordId!]))
       .toMatchObject({ exitCode: 0, result: { identity: null, decisionRevision: 0 } });
+    const expectedAfterCorrection = access.discCatalog.read(id).expected;
+    const menu = saved.layout!.titles[1]!;
+    expect(await fixture.run(["disc-catalog", "save-movie", id, "--key", "synthetic-review-menu", "--json", JSON.stringify({
+      kind: "movie", intent: "save_draft", expected: expectedAfterCorrection, subject: { create: { title: "Synthetic Island" } },
+      edits: [{ action: "dismiss", layoutTitleId: menu.layoutTitleId, reason: "Reviewed menu" }],
+    })])).toMatchObject({ exitCode: 0, result: {
+      draft: { reviewRequiredDispositions: [{ action: "map", mediaItemId: movie.id }] }, completed,
+    } });
+    expect(await fixture.run(["disc-identification", "show", id])).toMatchObject({ exitCode: 0, result: {
+      cataloging: { ...cataloging, identificationRevision: "4" },
+    } });
   } finally {
     access.close();
     fixture.dispose();

@@ -358,6 +358,28 @@ export function reviewContext(
   return { carry, review };
 }
 
+function identificationBeforeReview(reader: Reader, active: DiscCatalogRevision | null, identificationRevision: string) {
+  if (!active) return null;
+  if (active.identificationRevision !== identificationRevision) return active;
+  if (!active.reviewRequiredDispositions.length || !active.previousRevisionId) return null;
+
+  // Partial saves adopt the current identification revision but can leave some
+  // dispositions for review. Follow those drafts to the last earlier context.
+  const previousContext = sql`with recursive prior as (
+    select * from ${discCatalogRevisions} where ${discCatalogRevisions.id} = ${active.previousRevisionId}
+    union all
+    select parent.* from ${discCatalogRevisions} as parent
+    join prior on parent.id = prior.previous_revision_id
+    where prior.identification_revision = ${identificationRevision}
+      and json_array_length(prior.review_required_dispositions) > 0
+  ) select id from prior where identification_revision <> ${identificationRevision}`;
+  return reader.select({
+    kind: discCatalogRevisions.kind,
+    subjectId: discCatalogRevisions.subjectId,
+    identifiedSeasonNumber: discCatalogRevisions.identifiedSeasonNumber,
+  }).from(discCatalogRevisions).where(eq(discCatalogRevisions.id, sql`(${previousContext})`)).get() ?? null;
+}
+
 export function createDiscCatalogAccess(database: Database, dependencies: {
   findIdentification: (id: DiscRecordId, reader: Reader) => DiscIdentificationDecision | null;
   insertItem: InsertCatalogItem;
@@ -397,11 +419,18 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .orderBy(asc(legacyCatalogSelectionLinks.selectionId))
       .all().flatMap(({ outcome }) => outcome.status === "unresolved" ? [outcome] : []);
     const archiveIds = readDiscCatalogArchiveLinks(reader, [id]).map((archive) => archive.id);
+    const prior = identificationBeforeReview(reader, active, identificationRevision);
+    const identity = identification.identity;
+    const currentSubjectId = resolvedSubjectId ?? (prior && identified?.source === "tmdb"
+      ? providerSubjectId(reader, { mediaType: identified.kind, tmdbId: identified.id }) : null);
+    const seasonChanged = prior?.kind === "tv_show" && identity?.kind === "tv_show" &&
+      (!currentSubjectId || currentSubjectId === prior.subjectId) && prior.identifiedSeasonNumber !== identity.seasonNumber;
     const state = {
       discRecordId: id, identification, resolvedSubjectId, layout, draft, completed, archiveIds,
       expected: { identificationRevision, layoutRevision: layout?.revision ?? null, draftRevision: draft?.id ?? null },
       reviewRequired: review.length > 0 || (!completed && migrationIssues.length > 0) || (active !== null && (active.identificationRevision !== identificationRevision ||
         active.layoutRevision !== layout?.revision)),
+      mappingReviewReason: prior ? (seasonChanged ? "season_changed" as const : "identification_changed" as const) : null,
       reviewRequiredDispositions: review,
       unresolvedLayoutTitleIds: unresolvedTitles(layout, carry),
       migrationIssues,
