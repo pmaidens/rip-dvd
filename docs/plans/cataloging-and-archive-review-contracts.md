@@ -258,7 +258,8 @@ remain available in `archive-review history --collection bindings`.
 
 The correction completion preview compares the prior binding evidence with
 the proposed paths on each saved archive. It also shows outstanding Encode
-Jobs and suggested output names relative to the Media library. Output
+Jobs and suggested output names relative to the Media library. The preview
+flags duplicate names for source qualification before scheduling. Output
 reservation and collision checks still apply when requesting an Encode Job.
 
 A source mutation guards `archiveReviewRevision`, `sourceRevision`,

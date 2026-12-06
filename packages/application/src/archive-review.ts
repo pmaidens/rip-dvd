@@ -206,8 +206,11 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       actions: source.actions,
       expected: { ...expected, completedRevisionId: playback.expected.completedRevisionId },
       encodingReadiness: {
-        state: playback.readinessReasons.length === 0 ? "ready" as const : "blocked" as const,
+        state: playback.readinessReasons.length === 0 && playback.admissionReasons.length === 0 ? "ready" as const : "blocked" as const,
+        sourceReady: playback.readinessReasons.length === 0,
+        admissionAvailable: playback.admissionReasons.length === 0,
         reasons: playback.readinessReasons,
+        admissionReasons: playback.admissionReasons,
       },
     };
   });

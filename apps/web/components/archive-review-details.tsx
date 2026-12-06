@@ -151,10 +151,17 @@ function playbackLabel(path: ArchivePlaybackPath) {
   return `Title ${path.titleNumber}${chapters}, angle ${path.effectiveAngle}`;
 }
 
+function inspectedSelection(item: ArchiveReview["binding"]["items"][number]) {
+  if (item.inspectedTitleNumber === null) return "Inspected title unavailable";
+  const source = item.mapping.source;
+  const chapters = source.kind === "chapter_range" ? `, chapters ${source.chapterStart} to ${source.chapterEnd}` : "";
+  return `Inspected title ${item.inspectedTitleNumber}${chapters}`;
+}
+
 function PlaybackBindings({ api, review, stale, refresh }: {
   api: string; review: ArchiveReview; stale: boolean; refresh: () => void;
 }) {
-  type Preview = ArchivePlaybackRequest & { previewToken: string };
+  type Preview = { request: ArchivePlaybackRequest & { previewToken: string }; media: string; inspected: string };
   const [preview, setPreview] = useState<Preview | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
@@ -163,11 +170,11 @@ function PlaybackBindings({ api, review, stale, refresh }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
-  async function start(mappingId: string, playback: ArchivePlaybackPath, button: HTMLButtonElement) {
+  async function start(item: ArchiveReview["binding"]["items"][number], playback: ArchivePlaybackPath, button: HTMLButtonElement) {
     trigger.current = button;
     setWorking(true);
     setFeedback("");
-    const request = { action: "bind_playback" as const, expected: review.expected, mappingId, playback };
+    const request = { action: "bind_playback" as const, expected: review.expected, mappingId: item.mapping.mappingId, playback };
     try {
       const result = await postDecision<Extract<ArchiveReviewPreview, { action: "bind_playback" }>>(`${api}/preview`, request);
       if (!result.previewToken) {
@@ -175,7 +182,8 @@ function PlaybackBindings({ api, review, stale, refresh }: {
         refresh();
         return;
       }
-      setPreview({ ...request, previewToken: result.previewToken });
+      setPreview({ request: { ...request, previewToken: result.previewToken },
+        media: item.mediaTitle ?? item.mapping.label ?? words(item.mapping.role), inspected: inspectedSelection(item) });
       dialog.current?.showModal();
     } catch (error) {
       setFeedback(error instanceof DecisionRejection ? error.message : "The playback preview is unavailable. Try again.");
@@ -191,7 +199,7 @@ function PlaybackBindings({ api, review, stale, refresh }: {
     setWorking(true);
     setFeedback("");
     try {
-      await postDecision(`${api}/decisions`, { ...plan, mutationKey, acknowledge: true });
+      await postDecision(`${api}/decisions`, { ...plan.request, mutationKey, acknowledge: true });
       setPendingKey(null);
       setPreview(null);
       setFeedback("Playback binding recorded.");
@@ -216,13 +224,14 @@ function PlaybackBindings({ api, review, stale, refresh }: {
     <h3 ref={heading} tabIndex={-1}>Playback selections</h3>
     <ol className={styles.items}>
       {review.binding.items.map((item) => <li key={item.mapping.mappingId} className={styles.attempt}>
-        <strong>{item.mapping.label || words(item.mapping.role)}</strong>
+        <strong>{item.mediaTitle ?? item.mapping.label ?? words(item.mapping.role)}</strong>
+        <p>{inspectedSelection(item)}</p>
         <p>{item.playback ? playbackLabel(item.playback) : "Playback unresolved"}</p>
         {item.reviewed && <p className={styles.current}>Binding reviewed</p>}
         <Reasons reasons={item.readinessReasons} />
         {item.candidates.map(({ playback, proof }) => <button key={proof.id} type="button"
           disabled={stale || working || pendingKey !== null}
-          onClick={(event) => void start(item.mapping.mappingId, playback, event.currentTarget)}>
+          onClick={(event) => void start(item, playback, event.currentTarget)}>
           Review binding for {playbackLabel(playback)}
         </button>)}
       </li>)}
@@ -240,8 +249,9 @@ function PlaybackBindings({ api, review, stale, refresh }: {
       }}>
       {preview && <>
         <h2 id="archive-playback-confirm">Confirm playback binding</h2>
-        <p>{playbackLabel(preview.playback)}</p>
-        {preview.expected.checkpoint && <p>Checkpoint {preview.expected.checkpoint.revision}</p>}
+        <p>{preview.media} · {preview.inspected}</p>
+        <p>{playbackLabel(preview.request.playback)}</p>
+        {preview.request.expected.checkpoint && <p>Checkpoint {preview.request.expected.checkpoint.revision}</p>}
         {feedback && pendingKey && <p role="status">{feedback}</p>}
         <div className={styles.controls}>
           <button type="button" autoFocus disabled={working} onClick={() => dialog.current?.close()}>{pendingKey ? "Close" : "Cancel"}</button>
@@ -424,6 +434,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
           <div><dt>Playback binding</dt><dd>{review.binding.state}</dd></div>
         </dl>
         <Reasons reasons={[...review.association.reasons, ...review.cataloging.reasons, ...review.binding.reasons]} />
+        <Reasons reasons={review.encodingReadiness.admissionReasons} />
         {review.association.catalogHref && <Link href={review.association.catalogHref}>Open Disc Catalog</Link>}
         {review.binding.items.length > 0 && <PlaybackBindings api={api} review={review} refresh={read.reload} stale={stale} />}
       </section>

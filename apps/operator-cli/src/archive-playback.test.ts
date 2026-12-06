@@ -3,7 +3,7 @@ import type { ArchiveReview } from "@rip-dvd/application";
 import type { ArchivePlaybackPath } from "@rip-dvd/data-access";
 import { expect, it } from "vitest";
 
-import { advanceCommittedArchiveEvidence } from "./archive-evidence.test-support.js";
+import { advanceCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
 import { seedArchivePlayback, seedCheckpointPlayback } from "./archive-playback.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
@@ -47,7 +47,7 @@ it.each(["unique", "ambiguous", "changed"])("rechecks %s paths when Recovery adv
     const initial = await run("show");
     expect(initial).toMatchObject({ exitCode: 0, result: {
       binding: { state: "compatible", items: [{ playback: { titleNumber: 1, effectiveAngle: 1 } }] },
-      encodingReadiness: { state: "blocked", reasons: expect.arrayContaining([{ code: "DVD_RECOVERY_EVIDENCE_ENCODING_UNAVAILABLE",
+      encodingReadiness: { state: "blocked", admissionAvailable: false, admissionReasons: expect.arrayContaining([{ code: "DVD_RECOVERY_EVIDENCE_ENCODING_UNAVAILABLE",
         message: expect.any(String) }]) },
     } });
     const { expected: before, binding: { items: [first] } } = initial.result as ArchiveReview;
@@ -177,6 +177,124 @@ it("previews a correction against saved bindings, retains prior evidence, and ch
         binding: { mapping: { mappingId: first.mappingId }, playback: { titleNumber: 1 } } }] },
     });
     expect(access.encodeJobs.find(job.id)).toMatchObject({ status: "queued", discSelectionId: selection.id, outputPath: job.outputPath });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("retains automatic proof when a new Disc Identification invalidates the completed mapping", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, movie, saveArchive } = seedArchivePlayback(cli);
+  try {
+    const completed = movie.complete("complete", "synthetic-original-identification");
+    const archive = await saveArchive();
+    access.discIdentification.save({
+      discRecordId: movie.id, mutationKey: "synthetic-change-identification",
+      expectedDecisionRevision: completed.identification.decisionRevision,
+      identity: { kind: "movie", title: "Synthetic Retitled Feature", seasonNumber: null },
+    });
+    expect(await cli.run(["archive-review", "show", archive.id])).toMatchObject({
+      exitCode: 0, result: { binding: { state: "unresolved", items: [{ reasons: [{ code: "MAPPING_REVIEW_REQUIRED" }] }] } },
+    });
+    expect(await cli.run(["archive-review", "history", archive.id, "--collection", "bindings"])).toMatchObject({
+      exitCode: 0, result: { items: [{ current: false, binding: { state: "compatible", playback: { titleNumber: 1 } } }] },
+    });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("flags duplicate future names for distinct chapter selections mapped to one extra", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, movie } = seedArchivePlayback(cli);
+  try {
+    const completed = movie.complete("complete", "synthetic-duplicates-completed");
+    const draft = access.discCatalog.reopen({
+      discRecordId: movie.id, expected: completed.expected, completedRevisionId: completed.completed!.id, mutationKey: "synthetic-duplicates-reopen",
+    });
+    const extra = access.catalog.createMediaItem({ kind: "bonus_feature", title: "Synthetic Split Extra", parentId: movie.movie.id });
+    const layoutTitleId = draft.layout!.titles[1]!.layoutTitleId;
+    const input = { kind: "movie", intent: "complete", expected: draft.expected, edits: [1, 2].map((chapter) => ({
+      action: "map", role: "bonus_feature",
+      source: { kind: "chapter_range", layoutTitleId, chapterStart: chapter, chapterEnd: chapter },
+      target: { mediaItemId: extra.id },
+    })) };
+    const result = await cli.run(["disc-catalog", "preview", movie.id, "--json", JSON.stringify(input)]);
+    expect(result).toMatchObject({ exitCode: 0, result: { futureOutputs: [
+      { role: "main_feature", requiresDistinctName: false },
+      { role: "bonus_feature", requiresDistinctName: true },
+      { role: "bonus_feature", requiresDistinctName: true },
+    ] } });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("keeps a source decision current only for its exact binding set and preserves its earlier evidence", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, archive, completed, movie, observation, ownership, recordObservations, recordInitialStructure } = await seedCheckpointPlayback(cli);
+  try {
+    const { items: [observed] } = recordObservations([observation(1)]);
+    access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 }, mediaItemId: movie.movie.id });
+    await recordInitialStructure();
+    withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+      db.prepare(`UPDATE archive_recoveries SET status = 'stopped', stop_operation_id = 'synthetic-stop',
+        stop_requested_at = updated_at, stopped_at = updated_at WHERE original_disc_archive_id = ?`).run(archive.id);
+    });
+    const assessment = await access.assessDvdTitleDamage(archive.id, ownership, async () => [{
+      titleIdentityObservationId: observed!.observation.id,
+      sourceReferences: [{ kind: "navigation", startLba: 0, sectorCount: 1 }],
+      mappingCoverage: { state: "complete", policyVersion: "synthetic-title-map-v1", unknownReasons: [] },
+      timingEvidence: { policyVersion: "dvd-title-damage-timing-v1", occurrences: [{
+        playbackOccurrence: 1, spans: [], unknownReasons: [{ code: "TIMING_UNAVAILABLE", message: "No synthetic playback timing." }],
+      }] },
+    }]);
+    expect(assessment).not.toBeNull();
+    const preview = await cli.run(["catalog-review", "preview-damage-acceptance", archive.id]);
+    expect(preview).toMatchObject({ exitCode: 0, result: { available: true, previewToken: expect.any(String) } });
+    const plan = preview.result as {
+      previewToken: string; assessmentIdentity: string; reviewSetIdentity: string; catalogMappingProjectionId: string;
+      reviewedContentIdentity: string; current: { checkpoint: { revision: number; manifestDigest: string } };
+    };
+    const result = await cli.run(["catalog-review", "accept-damage", archive.id, "--key", "synthetic-accept-binding-damage",
+      "--json", JSON.stringify({
+        operator: "Synthetic operator", previewToken: plan.previewToken, checkpointRevision: plan.current.checkpoint.revision,
+        checkpointDigest: plan.current.checkpoint.manifestDigest, assessmentIdentity: plan.assessmentIdentity,
+        reviewSetIdentity: plan.reviewSetIdentity, catalogMappingProjectionId: plan.catalogMappingProjectionId,
+        reviewedContentIdentity: plan.reviewedContentIdentity, excludedTitleIdentityIds: [], mainFeatureResolutions: [],
+        damageAcknowledgement: true,
+      })]);
+    expect(result.exitCode).toBe(0);
+    const show = () => cli.run(["archive-review", "show", archive.id]);
+    const original = await show();
+    expect(original).toMatchObject({ exitCode: 0, result: { binding: { reviewEvidence: { titleDamage: { state: "accepted",
+      currentDecisionId: expect.any(String) } } }, encodingReadiness: { sourceReady: true, admissionAvailable: false } } });
+    const old = (original.result as ArchiveReview).binding.reviewEvidence.titleDamage!;
+    const current = access.discCatalog.read(movie.id);
+    const draft = access.discCatalog.reopen({
+      discRecordId: movie.id, expected: current.expected, completedRevisionId: completed.id, mutationKey: "synthetic-reopen-damage-catalog",
+    });
+    const prior = completed.dispositions.find((item) => item.action === "map")!;
+    const changes = { discRecordId: movie.id, kind: "movie", intent: "complete", expected: draft.expected, edits: [
+      { action: "remove_disposition", layoutTitleId: prior.source.layoutTitleId, mappingId: prior.mappingId },
+      { action: "map", role: "bonus_feature", source: prior.source, target: { createExtra: { title: "Synthetic Cut" } } },
+    ] } as const;
+    const correction = await cli.run(["disc-catalog", "preview", movie.id, "--json", JSON.stringify(changes)]);
+    expect(correction.exitCode).toBe(0);
+    access.discCatalog.save({ ...changes, mutationKey: "synthetic-save-damage-correction",
+      previewToken: (correction.result as { previewToken: string }).previewToken, acknowledge: true });
+    expect(await show()).toMatchObject({ exitCode: 0, result: {
+      binding: { state: "compatible", reviewEvidence: { titleDamage: { state: "binding_review_required",
+        currentDecisionId: null, latestDecisionId: old.currentDecisionId } } },
+      encodingReadiness: { sourceReady: false, admissionAvailable: false, reasons: [{ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }] },
+    } });
+    expect(await cli.run(["archive-review", "history", archive.id, "--collection", "bindings"])).toMatchObject({
+      exitCode: 0, result: { items: [{ current: false, reviewEvidence: { titleDamage: { currentDecisionId: old.currentDecisionId } } }] },
+    });
   } finally {
     access.close();
     cli.dispose();

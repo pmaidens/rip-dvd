@@ -66,7 +66,7 @@ export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperat
         outcome: "valid", reason: null, evidenceReference: "synthetic-navigation-sector",
       })),
     }));
-    return { access, archive, completed, manifest, recordInitialStructure, recordObservations, observation };
+    return { access, archive, completed, manifest, movie, ownership, recordInitialStructure, recordObservations, observation };
   } catch (error) {
     access.close();
     throw error;

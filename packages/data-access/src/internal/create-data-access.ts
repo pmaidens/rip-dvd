@@ -1,9 +1,8 @@
-import type { ArchivePlaybackReviewEvidence } from "../archive-playback.js";
 import { createArchivePlaybackAccess } from "./archive-playback-store.js";
 import type { CatalogAccess } from "../types.js";
 import type { ArchiveReviewHistoryCollection } from "../types.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
-import { findArchiveDiscRecordIds } from "./disc-catalog-archive-links.js";
+import { findArchiveDiscRecordIds, readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { StaleArchivingReviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
@@ -114,6 +113,7 @@ import {
   discCatalogDispositions,
   discCatalogIdentificationSubjects,
   discCatalogRevisions,
+  discCatalogs,
   legacyCatalogMigrationReceipts,
   episodeRosterMetadata,
   discSelections,
@@ -10010,13 +10010,11 @@ export function createDataAccessInternal(
     };
   }
 
-  function assertPersistedDvdTitleIdentitySet(
+  function validateTitleIdentityEndpoint(
     set: typeof dvdTitleIdentitySets.$inferSelect,
     rows: readonly (typeof dvdTitleIdentityObservations.$inferSelect)[],
     acceptedEndLbaExclusive: number,
-    validatedManifestIds = new Set<string>(),
-  ): void {
-    if (validatedManifestIds.has(set.manifestId)) return;
+  ) {
     if (set.policyVersion !== DVD_TITLE_IDENTITY_CONTINUITY_VERSION) {
       throw new DomainInvariantError(
         "Title Identity evidence uses an unsupported continuity policy",
@@ -10041,16 +10039,12 @@ export function createDataAccessInternal(
         "Title Identity checkpoint set does not match its evidence manifest",
       );
     }
+    const identities = rows.length ? new Set(database.select({ id: dvdTitleIdentities.id }).from(dvdTitleIdentities)
+      .where(and(eq(dvdTitleIdentities.originalDiscArchiveId, set.originalDiscArchiveId),
+        inArray(dvdTitleIdentities.id, rows.map((row) => row.titleIdentityId)))).all().map(({ id }) => id)) : new Set();
     const observations = rows.map((row) => {
-      const identity = database.select({
-        originalDiscArchiveId: dvdTitleIdentities.originalDiscArchiveId,
-      }).from(dvdTitleIdentities).where(eq(
-        dvdTitleIdentities.id,
-        row.titleIdentityId,
-      )).get();
       if (
-        row.manifestId !== set.manifestId || identity === undefined ||
-        identity.originalDiscArchiveId !== set.originalDiscArchiveId
+        row.manifestId !== set.manifestId || !identities.has(row.titleIdentityId)
       ) {
         throw new DomainInvariantError(
           "Title Identity observation does not belong to its checkpoint set",
@@ -10087,6 +10081,29 @@ export function createDataAccessInternal(
         "Title Identity observation-set digest does not match its evidence",
       );
     }
+    return observations;
+  }
+
+  function readTitleIdentityEndpoint(checkpoint: DvdStructuralCheckpoint): DvdTitleIdentityObservation[] {
+    const set = database.select().from(dvdTitleIdentitySets).where(eq(dvdTitleIdentitySets.manifestId, checkpoint.manifestId)).get();
+    if (!set) return [];
+    if (set.originalDiscArchiveId !== checkpoint.originalDiscArchiveId || set.manifestRevision !== checkpoint.manifestRevision ||
+      set.manifestDigest !== checkpoint.manifestDigest) throw new DomainInvariantError("Title Identity endpoint does not match the saved checkpoint");
+    const rows = database.select().from(dvdTitleIdentityObservations).where(eq(dvdTitleIdentityObservations.manifestId, set.manifestId))
+      .orderBy(asc(dvdTitleIdentityObservations.displayTitleNumber), asc(dvdTitleIdentityObservations.id)).limit(MAX_DVD_TITLES + 1).all();
+    if (rows.length > MAX_DVD_TITLES) throw new DomainInvariantError("Title Identity endpoint exceeds the title limit");
+    validateTitleIdentityEndpoint(set, rows, checkpoint.acceptedEndLbaExclusive);
+    return rows.map((row) => presentDvdTitleIdentityObservation(row, set));
+  }
+
+  function assertPersistedDvdTitleIdentitySet(
+    set: typeof dvdTitleIdentitySets.$inferSelect,
+    rows: readonly (typeof dvdTitleIdentityObservations.$inferSelect)[],
+    acceptedEndLbaExclusive: number,
+    validatedManifestIds = new Set<string>(),
+  ): void {
+    if (validatedManifestIds.has(set.manifestId)) return;
+    const observations = validateTitleIdentityEndpoint(set, rows, acceptedEndLbaExclusive);
     validatedManifestIds.add(set.manifestId);
     for (const row of rows) {
       if (row.previousObservationId === null) continue;
@@ -12429,36 +12446,34 @@ export function createDataAccessInternal(
     checkStagedSources: legacyCatalogMigration.stagedSourcesCurrent,
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
     readArchivePlayback: (id, reader) => archivePlayback.read(id, reader),
-    retainArchivePlayback: (transaction, id, timestamp) => archivePlayback.retain(transaction, id, timestamp),
+    retainArchivePlayback: (transaction, id, timestamp, previous) => archivePlayback.retain(transaction, id, timestamp, previous),
   });
   const archivePlayback = createArchivePlaybackAccess(database, {
     readCatalog: discCatalog.readFrom,
     readEvidence(id, hasMappings) {
       const header = access.catalog.findDvdArchiveEvidenceHeader(id);
-      let review: DvdTitleIdentityReviewSet | null = null;
+      let observations: DvdTitleIdentityObservation[] = [];
       let titleEvidenceInvalid = false;
       try {
-        if (header && hasMappings) review = readDvdTitleIdentityReviewSet(id);
+        if (header && hasMappings) observations = readTitleIdentityEndpoint({
+          originalDiscArchiveId: id, manifestId: header.currentManifestId, manifestRevision: header.currentManifestRevision,
+          manifestDigest: header.currentManifestDigest, acceptedEndLbaExclusive: header.acceptedEndLbaExclusive,
+        });
       } catch (error) {
         if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
         titleEvidenceInvalid = true;
       }
-      let titleDamage: ArchivePlaybackReviewEvidence["titleDamage"] = null;
-      if (review) {
+      let damageDecision: DvdTitleDamageDecisionInspection | null = null;
+      if (header && hasMappings) {
         try {
-          const decision = inspectDvdTitleDamageDecision(id);
-          titleDamage = {
-            state: decision.state, currentDecisionId: decision.current?.id ?? null, latestDecisionId: decision.latest?.id ?? null,
-            assessmentId: decision.currentIdentities.assessmentIdentity, reviewSetId: decision.currentIdentities.reviewSetIdentity,
-          };
+          damageDecision = inspectDvdTitleDamageDecision(id);
         } catch (error) {
           if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
-          titleDamage = { state: "unavailable", currentDecisionId: null, latestDecisionId: null, assessmentId: null, reviewSetId: null };
         }
       }
-      return { header, observations: review?.items.filter((item) => item.presentAtCurrentCheckpoint)
-        .map((item) => item.observation) ?? [], titleDamage, titleEvidenceInvalid };
+      return { header, observations, damageDecision, titleEvidenceInvalid };
     },
+    readOriginalObservations: readTitleIdentityEndpoint,
     readInitialStructure(checkpoint) {
       try {
         const attempt = findLatestDvdStructuralAttempt(checkpoint.originalDiscArchiveId, checkpoint, "completed");
@@ -12662,6 +12677,12 @@ export function createDataAccessInternal(
           const subjectRevision = current.subjectRevision + Number(subjectChanged);
           const decisionRevision = current.decisionRevision + 1;
           const decidedAt = now();
+          if (subjectChanged && transaction.select({ id: discCatalogs.completedRevisionId }).from(discCatalogs)
+            .where(eq(discCatalogs.discRecordId, discRecordId)).get()?.id) {
+            for (const archive of readDiscCatalogArchiveLinks(transaction, [discRecordId])) {
+              archivePlayback.retain(transaction, archive.id, decidedAt);
+            }
+          }
           transaction.update(discRecords).set({
             identificationIdentity: identity,
             identificationAutomaticEvidence: null,

@@ -188,6 +188,7 @@ export interface DiscCatalogCompletionPreview {
     source: DiscCatalogSource;
     role: Extract<TitleDisposition, { action: "map" }>["role"];
     relativePath: string | null;
+    requiresDistinctName: boolean;
   }[];
   proposedRosterEntries: TmdbRosterSnapshot["entries"];
   affectedWork: readonly {

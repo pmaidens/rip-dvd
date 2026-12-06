@@ -40,6 +40,8 @@ export interface ArchivePlaybackCandidate {
 export interface ArchivePlaybackBinding {
   id: string;
   mapping: CatalogMapping;
+  mediaTitle: string | null;
+  inspectedTitleNumber: number | null;
   candidates: readonly ArchivePlaybackCandidate[];
   reasons: readonly ArchivePlaybackReason[];
   state: "compatible" | "unresolved";
@@ -52,7 +54,7 @@ export interface ArchivePlaybackBinding {
 export interface ArchivePlaybackReviewEvidence {
   outcome: CatalogReviewOutcome;
   titleDamage: {
-    state: DvdTitleDamageDecisionInspection["state"] | "unavailable";
+    state: DvdTitleDamageDecisionInspection["state"] | "binding_review_required" | "unavailable";
     currentDecisionId: string | null;
     latestDecisionId: string | null;
     assessmentId: string | null;
@@ -63,6 +65,7 @@ export interface ArchivePlaybackReviewEvidence {
 export interface ArchivePlaybackSnapshot {
   expected: ArchivePlaybackExpected;
   items: readonly ArchivePlaybackBinding[];
+  admissionReasons: readonly ArchivePlaybackReason[];
   readinessReasons: readonly ArchivePlaybackReason[];
   decisionRevision: string;
   reviewEvidence: ArchivePlaybackReviewEvidence;
@@ -73,6 +76,7 @@ export interface ArchivePlaybackHistoryItem {
   recordedAt: string;
   expected: ArchivePlaybackExpected;
   binding: ArchivePlaybackBinding;
+  admissionReasons: readonly ArchivePlaybackReason[];
   readinessReasons: readonly ArchivePlaybackReason[];
   decisionRevision: string;
   reviewEvidence: ArchivePlaybackReviewEvidence;
@@ -92,6 +96,7 @@ export interface ArchivePlaybackAccess extends ArchivePlaybackReadAccess {
     expected: ArchivePlaybackExpected;
     mappingId: string;
     playback: ArchivePlaybackPath;
+    proof: ArchivePlaybackCandidate["proof"] | null;
     previewToken: string | null;
     requiresAcknowledgement: boolean;
     blockingReasons: readonly ArchivePlaybackReason[];

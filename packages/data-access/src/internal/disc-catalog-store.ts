@@ -310,7 +310,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
   checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean;
   ensureTmdbIdentity: (transaction: Transaction, item: MediaItem, identity: TmdbIdentity, timestamp: Date) => void;
   readArchivePlayback: (id: OriginalDiscArchiveId, reader: Reader) => ArchivePlaybackSnapshot;
-  retainArchivePlayback: (transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date) => void;
+  retainArchivePlayback: (transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, previous: ArchivePlaybackSnapshot) => void;
 }): DiscCatalogAccess & {
   readFrom(id: DiscRecordId, reader: Reader): DiscCatalogState;
   snapshot: DiscCatalogReadAccess & {
@@ -545,6 +545,15 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         id = item.parentId;
       }
     }
+    const outputs = mappings.map(({ source, role, mediaItemId }) => ({
+      source, role, relativePath: suggestedMediaOutputRelativePath({
+        item: media.get(mediaItemId)!, mediaItemsById: media, selectionQualifier: null,
+      }),
+    }));
+    const paths = new Map<string, number>();
+    for (const { relativePath } of outputs) {
+      if (relativePath) paths.set(relativePath, (paths.get(relativePath) ?? 0) + 1);
+    }
     return { ...effects,
       affectedBindings: priorBindings.map(({ archiveId, before }) => ({
         archiveId, before,
@@ -552,11 +561,8 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
           state, playback, proof, reasons, readinessReasons, source: mapping.source, role: mapping.role,
         })),
       })),
-      futureOutputs: mappings.map(({ source, role, mediaItemId }) => ({
-        source, role, relativePath: suggestedMediaOutputRelativePath({
-          item: media.get(mediaItemId)!, mediaItemsById: media, selectionQualifier: null,
-        }),
-      })),
+      futureOutputs: outputs.map((output) => ({ ...output, requiresDistinctName: output.relativePath !== null &&
+        (paths.get(output.relativePath) ?? 0) > 1 })),
     };
   }
 
@@ -668,7 +674,9 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         if (prior) {
           if (!preview || acknowledge !== true || preview.operation !== completionPreviewOperation ||
             preview.semanticInput !== canonicalJson(write)) throw stalePreview();
-          for (const archiveId of state.archiveIds) dependencies.retainArchivePlayback(transaction, archiveId, timestamp);
+          for (const { archiveId, before } of prior.priorBindings) {
+            dependencies.retainArchivePlayback(transaction, archiveId, timestamp, before);
+          }
         }
         const next = writeRevision(transaction, state, changes, edits, timestamp);
         if (prior && preview) {
