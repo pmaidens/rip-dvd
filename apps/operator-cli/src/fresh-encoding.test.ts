@@ -2,7 +2,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
+import {
+  createCleanReadArchiveIntegrityEvidence, type DiscCatalogChanges, type DiscRecordId, type MediaItemId,
+} from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 import { expect, it } from "vitest";
 
@@ -220,55 +222,136 @@ it("keeps published output and original job references when a correction changes
   }
 });
 
-it("suggests outputs using the locally approved TV Season and Episode numbers", async () => {
+it("gates two Episode sources independently and reserves distinct output paths", async () => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();
   try {
     const title = "Synthetic Lighthouse";
-    const tmdbId = 25;
-    const { disc, inspection } = inspectSyntheticDvd(access, { driveName: "approved-episode", volumeLabel: title });
-    const discRecordId = inspection.discRecordId!;
-    const subject = { source: "tmdb", kind: "tv_show", id: tmdbId } as const;
-    const candidate = { discRecordId, expectedDecisionRevision: 0, queryId: "synthetic-candidate", subject, title };
-    access.discIdentification.save({
-      discRecordId, expectedDecisionRevision: 0, mutationKey: "synthetic-tv-encoding-identify",
-      identity: { kind: "tv_show", title, subject, seasonNumber: 4 },
-      candidateReview: { queryId: candidate.queryId, token: access.discIdentification.signCandidate(candidate) },
-    });
-    const show = access.catalog.createMediaItem({ kind: "tv_show", title, year: 2020,
-      tmdbIdentity: { mediaType: "tv_show", tmdbId } });
-    const season = access.catalog.createMediaItem({ kind: "season", title: "Locally named season",
+    const show = access.catalog.createMediaItem({ kind: "tv_show", title, year: 2020 });
+    const season = access.catalog.createMediaItem({ kind: "season", title: "Locally named Season",
       parentId: show.id, seasonNumber: 4 });
     const episode = access.catalog.createMediaItem({ kind: "episode", title: "Arrival",
       parentId: season.id, episodeNumber: 12 });
-    const catalog = access.discCatalog.read(discRecordId);
-    const completed = access.discCatalog.save({
-      discRecordId, kind: "tv_show", intent: "complete", expected: catalog.expected,
-      mutationKey: "synthetic-tv-encoding-catalog",
-      season: { seasonId: season.id, expectedRosterRevision: access.discCatalog.readRoster(season.id).rosterRevision },
-      edits: [{ action: "map", role: "episode", target: { episodeId: episode.id },
-        source: { kind: "whole_title", layoutTitleId: catalog.layout!.titles[0]!.layoutTitleId } }],
+    const profile = access.encodingProfiles.create({
+      key: "synthetic-tv-encoding", displayName: "Synthetic DVD", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" },
     });
-    const request = await cli.run(["submit-archive-request", "--key", "synthetic-tv-encoding-copy", "--detected-disc-id", disc.id]);
-    expect(request.exitCode).toBe(0);
-    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-tv-copy")!;
-    const archive = access.archiveJobs.publish(claim, {
-      archivePath: join(cli.originalsLibraryPath, "synthetic-episode.iso"), sizeBytes: 4096,
-      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
-      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-tv-copy"),
-    });
-    const archiveId = archive.originalDiscArchiveId!;
-    access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: episode.id,
-      sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
-    access.catalog.completeCatalogReview(
-      archiveId, access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt,
-      "reviewed_with_selections",
-    );
-    expect(await cli.run(["encode-queue"])).toMatchObject({ exitCode: 0, result: { selections: [{
-      completedRevisionId: completed.completed!.id, mediaItemId: episode.id,
-      suggestedOutputPath: join(cli.mediaLibraryPath, "Synthetic Lighthouse (2020)", "Season 04",
-        "Synthetic Lighthouse (2020) - S04E12 - Arrival.mkv"),
+
+    function identifyDisc(label: string, durationSeconds: number) {
+      const { disc, inspection } = inspectSyntheticDvd(access, { driveName: label, volumeLabel: label, durationSeconds });
+      const id = inspection.discRecordId!;
+      const subject = { source: "catalog", kind: "tv_show", id: show.id } as const;
+      const candidate = { discRecordId: id, expectedDecisionRevision: 0, queryId: "synthetic-candidate", subject, title };
+      access.discIdentification.save({
+        discRecordId: id, expectedDecisionRevision: 0, mutationKey: `identify-${label}`,
+        identity: { kind: "tv_show", title, subject, seasonNumber: 4 },
+        candidateReview: { queryId: candidate.queryId, token: access.discIdentification.signCandidate(candidate) },
+      });
+      return { id, disc, inspection };
+    }
+
+    async function saveArchive({ disc, inspection }: ReturnType<typeof identifyDisc>, name: string) {
+      expect((await cli.run(["submit-archive-request", "--key", `copy-${name}`, "--detected-disc-id", disc.id])).exitCode).toBe(0);
+      const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-tv-copy")!;
+      const archivePath = join(cli.originalsLibraryPath, `${name}.iso`);
+      writeFileSync(archivePath, Buffer.alloc(4096));
+      return access.archiveJobs.publish(claim, {
+        archivePath, sizeBytes: 4096,
+        boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+        integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-tv-copy"),
+      }).originalDiscArchiveId!;
+    }
+
+    async function complete(discRecordId: DiscRecordId, label: string, reviewedOtherSources: DiscCatalogChanges["reviewedOtherSources"] = []) {
+      const catalog = access.discCatalog.read(discRecordId);
+      const result = await cli.run(["disc-catalog", "save-tv", discRecordId, "--key", `complete-${discRecordId}`, "--json", JSON.stringify({
+        kind: "tv_show", intent: "complete", expected: catalog.expected,
+        season: { seasonId: season.id, expectedRosterRevision: access.discCatalog.readRoster(season.id).rosterRevision },
+        edits: [{ action: "map", role: "episode", target: { episodeId: episode.id }, label,
+          source: { kind: "whole_title", layoutTitleId: catalog.layout!.titles[0]!.layoutTitleId } }],
+        reviewedOtherSources,
+      })]);
+      expect(result).toMatchObject({ exitCode: 0, result: { completed: { dispositions: [{ mediaItemId: episode.id }] } } });
+      return (result.result as { completed: { id: string } }).completed.id;
+    }
+
+    function reviewLegacySource(archiveId: Awaited<ReturnType<typeof saveArchive>>, mediaItemId: MediaItemId) {
+      const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId,
+        sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
+      const archive = access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!;
+      access.catalog.completeCatalogReview(archiveId, archive.updatedAt, "reviewed_with_selections");
+      // A reviewed legacy selection supplies exact source evidence for the synthetic ISO.
+      const playback = access.archivePlayback.read(archiveId);
+      return { id: selection.id, bindingId: playback.items[0]!.id, completedRevisionId: playback.expected.completedRevisionId! };
+    }
+
+    const archiveReview = (id: string) => cli.run(["archive-review", "show", id]);
+    const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
+    const first = identifyDisc("synthetic-lighthouse-first", 1440);
+    const firstRevision = await complete(first.id, "Disc One");
+    expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+
+    const firstArchive = await saveArchive(first, "synthetic-lighthouse-first");
+    expect(await archiveReview(firstArchive)).toMatchObject({ exitCode: 0, result: {
+      association: { state: "linked", discRecordId: first.id },
+      cataloging: { state: "completed", completedRevisionId: firstRevision, draftRevisionId: null },
+      archive: { integrity: "clean_read" },
+      encodingReadiness: { state: "blocked", reasons: expect.arrayContaining([
+        expect.objectContaining({ code: "ARCHIVE_REVIEW_REQUIRED" }),
+      ]) },
+    } });
+    expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+
+    const firstSelection = reviewLegacySource(firstArchive, episode.id);
+    expect(await archiveReview(firstArchive)).toMatchObject({ exitCode: 0, result: {
+      binding: { items: [{ proof: { kind: "original_full_copy" }, playback: { titleNumber: 1 } }] },
+      encodingReadiness: { state: "ready" },
+    } });
+    const directory = join(cli.mediaLibraryPath, "Synthetic Lighthouse (2020)", "Season 04");
+    const episodeStem = "Synthetic Lighthouse (2020) - S04E12 - Arrival";
+    expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [{
+      ...firstSelection, mediaItemId: episode.id, suggestedOutputPath: join(directory, `${episodeStem}.mkv`),
     }] } });
+
+    const second = identifyDisc("synthetic-lighthouse-second", 1460);
+    const secondArchive = await saveArchive(second, "synthetic-lighthouse-second");
+    expect(await archiveReview(secondArchive)).toMatchObject({ exitCode: 0, result: {
+      association: { state: "linked", discRecordId: second.id },
+      cataloging: { state: "missing", completedRevisionId: null, reasons: [{ code: "CATALOGING_INCOMPLETE" }] },
+      encodingReadiness: { state: "blocked" },
+    } });
+    const secondRevision = await complete(second.id, "Disc Two", [
+      { episodeId: episode.id, sources: access.discCatalog.readEpisodeCoverage([episode.id]) },
+    ]);
+    const unrelatedEpisode = access.catalog.createMediaItem({ kind: "episode", title: "Departure",
+      parentId: season.id, episodeNumber: 13 });
+    reviewLegacySource(secondArchive, unrelatedEpisode.id);
+    expect(await archiveReview(secondArchive)).toMatchObject({ exitCode: 0, result: {
+      cataloging: { state: "completed", completedRevisionId: secondRevision },
+      review: { outcome: "reviewed_with_selections" },
+      encodingReadiness: { state: "blocked", reasons: [{ code: "PLAYBACK_REVIEW_REQUIRED" }] },
+    } });
+    expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [firstSelection] } });
+    const secondSelection = reviewLegacySource(secondArchive, episode.id);
+
+    const firstPath = join(directory, `${episodeStem} - Disc One ${firstSelection.id.slice(-8)}.mkv`);
+    const secondPath = join(directory, `${episodeStem} - Disc Two ${secondSelection.id.slice(-8)}.mkv`);
+    expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: expect.arrayContaining([
+      expect.objectContaining({ ...firstSelection, suggestedOutputPath: firstPath, queueAction: expect.objectContaining({ eligible: true }) }),
+      expect.objectContaining({ ...secondSelection, suggestedOutputPath: secondPath, queueAction: expect.objectContaining({ eligible: true }) }),
+    ]), page: { total: 2 } } });
+
+    const enqueue = (pair: typeof firstSelection, path: string, key: string) => cli.run([
+      "encode-enqueue", ...encodePairArgs(pair), "--encoding-profile-id", profile.id, "--output-path", path, "--key", key,
+    ]);
+    expect(await enqueue(firstSelection, firstPath, "encode-lighthouse-first")).toMatchObject({ exitCode: 0, result: {
+      job: { discSelectionId: firstSelection.id, outputPath: firstPath, status: "queued" },
+    } });
+    const collision = await enqueue(secondSelection, firstPath, "encode-lighthouse-collision");
+    expect(collision).toMatchObject({ exitCode: 2, result: { error: { code: "ENCODE_JOB_REJECTED", message: /output path/i } } });
+    expect(await enqueue(secondSelection, secondPath, "encode-lighthouse-second")).toMatchObject({ exitCode: 0, result: {
+      job: { discSelectionId: secondSelection.id, outputPath: secondPath, status: "queued" },
+    } });
   } finally {
     access.close();
     cli.dispose();

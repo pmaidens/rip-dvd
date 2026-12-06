@@ -233,6 +233,77 @@ it("leaves similar runtimes, extras and combined layouts open and falls back dur
   }
 });
 
+it("resolves equally plausible Episodes on a later disc without losing a saved dismissal", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const lookup = provider([["Arrival", 32], ["Junction", 24], ["Departure", 24]]);
+    const first = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1_E1-E1", [1920]);
+    const firstProposal = (await suggest(fixture, first, lookup)).result as Suggestion;
+    expect(firstProposal.acceptance).not.toBeNull();
+    const initial = access.discCatalog.save({ ...firstProposal.acceptance!, mutationKey: "complete-first-disc" });
+    const roster = access.discCatalog.readRoster(initial.seasonId!);
+    const later = seedDisc(access, "SYNTHETIC_RAILWAY_S1D2", [1440, 180]);
+    const [episodeTitle, extraTitle] = access.discCatalog.read(later).layout!.titles;
+    const dismissal = { action: "dismiss", layoutTitleId: extraTitle!.layoutTitleId, reason: "Verified navigation menu" };
+    const save = (key: string, input: object) => fixture.run([
+      "disc-catalog", "save-tv", later, "--key", key, "--json", JSON.stringify(input),
+    ]);
+    const season = { seasonId: roster.season.id, expectedRosterRevision: roster.rosterRevision };
+    expect(await save("save-later-dismissal", { kind: "tv_show", intent: "save_draft",
+      season, expected: access.discCatalog.read(later).expected, edits: [dismissal],
+    })).toMatchObject({ exitCode: 0, result: { draft: { dispositions: [dismissal] } } });
+    expect(await suggest(fixture, later, lookup)).toMatchObject({ exitCode: 0, result: {
+      acceptance: null,
+      titles: [{
+        titleNumber: 1, action: "review", alternativeCount: 2,
+        alternatives: expect.arrayContaining([
+          expect.objectContaining({ episodeNumber: 2, title: "Junction" }),
+          expect.objectContaining({ episodeNumber: 3, title: "Departure" }),
+        ]),
+      }, { titleNumber: 2, action: "retained" }],
+    } });
+
+    const departure = roster.episodes.find(({ episodeNumber }) => episodeNumber === 3)!;
+    expect(await save("complete-later-disc", { kind: "tv_show", intent: "complete",
+      season, expected: access.discCatalog.read(later).expected,
+      edits: [{ action: "map", role: "episode", target: { episodeId: departure.id },
+        source: { kind: "whole_title", layoutTitleId: episodeTitle!.layoutTitleId } }],
+    })).toMatchObject({ exitCode: 0, result: { completed: { dispositions: [
+      { action: "map", mediaItemId: departure.id, seasonId: roster.season.id }, dismissal,
+    ] }, unresolvedLayoutTitleIds: [] } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("keeps a completed Episode mapping for review after a manual Season correction", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const id = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1_E1-E1", [1440]);
+    const proposal = (await suggest(fixture, id, provider([["Arrival", 24]]))).result as Suggestion;
+    expect(proposal.acceptance).not.toBeNull();
+    const completed = access.discCatalog.save({ ...proposal.acceptance!, mutationKey: "complete-before-season-correction" }).completed!;
+    const mapping = completed.dispositions.find((item) => item.action === "map")!;
+    const identified = access.discIdentification.find(id)!;
+    expect(await fixture.run(["disc-identification", "save", id, "--key", "correct-season-manually", "--json", JSON.stringify({
+      expectedDecisionRevision: identified.decisionRevision, kind: "tv_show", title: showTitle, seasonNumber: 2,
+    })])).toMatchObject({ exitCode: 0, result: { identity: { kind: "tv_show", title: showTitle, seasonNumber: 2 } } });
+    expect(await fixture.run(["disc-identification", "show", id])).toMatchObject({ exitCode: 0, result: {
+      cataloging: { mappingReviewReason: "season_changed", completedRevisionId: completed.id },
+    } });
+    expect(await fixture.run(["disc-catalog", "show", id, "--collection", "titles"])).toMatchObject({ exitCode: 0, result: {
+      state: "needs_mapping_review", completedRevisionId: completed.id, season: { number: 2 },
+      page: { items: [{ titleNumber: 1, reviewRequiredDispositions: [{ action: "map", mediaItemId: mapping.mediaItemId }] }] },
+    } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("asks for missing identification details and leaves holes in the provider roster open", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();

@@ -79,6 +79,9 @@ test("confirms a Movie proposal in one action and reverses a dismissal in a corr
       upstream.hostname = "127.0.0.1";
       const result = await route.fetch({ url: upstream.href, headers: { ...await route.request().allHeaders(), host } });
       expect(result.ok()).toBe(true);
+      expect(await result.json()).toMatchObject({ draft: null, completed: { dispositions: [
+        { action: "map", role: "main_feature" }, { action: "dismiss", reason: "Brief silent clip" },
+      ] } });
       await route.abort();
     }, { times: 1 });
     await confirm.click();
