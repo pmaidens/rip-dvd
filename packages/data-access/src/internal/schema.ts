@@ -946,6 +946,29 @@ export const mediaItemTmdbIdentities = sqliteTable(
   ],
 );
 
+export const artworkVersions = sqliteTable("artwork_versions", {
+  versionId: text("version_id").primaryKey(),
+  provider: text("provider", { enum: ["tmdb"] }).notNull(),
+  mediaType: text("media_type", { enum: TMDB_MEDIA_TYPES }).notNull(),
+  tmdbId: integer("tmdb_id").notNull(),
+  kind: text("kind", { enum: ["poster"] }).notNull(),
+  providerAssetId: text("provider_asset_id").notNull(),
+  rendition: text("rendition").notNull(),
+  digest: text("digest").notNull(),
+  language: text("language"),
+  contentType: text("content_type", { enum: ["image/jpeg", "image/png", "image/webp"] }).notNull(),
+  width: integer("width").notNull(),
+  height: integer("height").notNull(),
+  acquiredAt: integer("acquired_at").notNull(),
+});
+
+export const artworkPreviewDiscoveries = sqliteTable("artwork_preview_discoveries", {
+  mediaType: text("media_type", { enum: TMDB_MEDIA_TYPES }).notNull(),
+  tmdbId: integer("tmdb_id").notNull(),
+  versionId: text("version_id").references(() => artworkVersions.versionId, { onDelete: "set null" }),
+  checkedAt: integer("checked_at").notNull(),
+}, (table) => [primaryKey({ columns: [table.mediaType, table.tmdbId] })]);
+
 export const discSelections = sqliteTable(
   "disc_selections",
   {

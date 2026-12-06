@@ -89,7 +89,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
       expect((await dialog.boundingBox())?.height).toBeGreaterThan(page.viewportSize()!.height * 0.95);
     }
     await page.keyboard.press("Shift+Tab");
-    await expect(save).toBeFocused();
+    await expect(dialog.getByRole("link", { name: "TMDB Credits" })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(close).toBeFocused();
     await page.keyboard.press("Escape");
@@ -368,6 +368,120 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByText("Identification saved for Silent Quay.")).toBeVisible();
+  } finally {
+    access.close();
+  }
+});
+
+test("selects a result during poster loading, reaches Credits and ignores superseded previews", async ({ page }, info) => {
+  const access = await openAccess();
+  try {
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-poster-${info.project.name}`, displayName: "Synthetic poster drive",
+      isEnabled: true, isPresent: true,
+    });
+    await inspectDvd(access, drive.id, "TERN_SIGNAL", info.project.name === "desktop" ? 3480 : 3490);
+    const { identificationBaseURL } = info.config.metadata;
+    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.getByRole("button", { name: "Identify disc", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+    const provider = dialog.getByRole("group", { name: "TMDB" });
+    const match = provider.getByRole("radio", { name: /The Tern Signal/ });
+    const poster = provider.locator("[data-poster]");
+    const query = dialog.getByLabel("Title search");
+    const search = dialog.getByRole("button", { name: "Search", exact: true });
+
+    let releaseImage!: () => void;
+    let startImage!: () => void;
+    const heldImage = new Promise<void>((resolve) => { releaseImage = resolve; });
+    const imageStarted = new Promise<void>((resolve) => { startImage = resolve; });
+    let firstImageUrl: string | undefined;
+    let failedImageRequests = 0;
+    await page.route("**/api/artwork/media/*", async (route) => {
+      const url = route.request().url();
+      if (firstImageUrl) {
+        if (url === firstImageUrl) return route.continue();
+        failedImageRequests += 1;
+        return route.abort();
+      }
+      firstImageUrl = url;
+      startImage();
+      await heldImage;
+      await route.continue();
+    });
+    await expect(query).toHaveValue("Tern Signal");
+    await search.click();
+    await match.scrollIntoViewIfNeeded();
+    await imageStarted;
+    await expect(poster).toHaveAttribute("data-poster", "placeholder");
+    await match.check();
+    await expect(match).toBeChecked();
+    await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    await capture(page, `identification-poster-${info.project.name}-loading`);
+
+    releaseImage();
+    await expect(poster).toHaveAttribute("data-poster", "available");
+    const image = poster.locator("img");
+    await expect(image).toHaveAttribute("src", /^\/api\/artwork\/media\/[a-f0-9]{64}$/);
+    await expect(image).toHaveCSS("object-fit", "contain");
+    await expect(match).toBeChecked();
+    await capture(page, `identification-poster-${info.project.name}-loaded`);
+
+    const credits = dialog.getByRole("link", { name: "TMDB Credits", exact: true });
+    await credits.click();
+    await expect(dialog.getByRole("heading", { name: "Credits", exact: true })).toBeFocused();
+    await expect(dialog.getByText("This product uses the TMDB API but is not endorsed or certified by TMDB.")).toBeVisible();
+    const logo = dialog.getByRole("img", { name: "The Movie Database (TMDB)" });
+    await expect(logo).toHaveAttribute("src", "/credits/tmdb.svg");
+    await expect.poll(() => logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await capture(page, `identification-poster-${info.project.name}-credits`);
+    await credits.click();
+
+    let releasePreview!: () => void;
+    let startPreview!: () => void;
+    let finishPreview!: () => void;
+    const heldPreview = new Promise<void>((resolve) => { releasePreview = resolve; });
+    const previewStarted = new Promise<void>((resolve) => { startPreview = resolve; });
+    const previewFinished = new Promise<void>((resolve) => { finishPreview = resolve; });
+    let holdOlderPreview = true;
+    await page.route("**/api/disc-identification/*", async (route) => {
+      const url = new URL(route.request().url());
+      if (!holdOlderPreview || !url.searchParams.get("preview")?.startsWith("movie.206.")) return route.continue();
+      holdOlderPreview = false;
+      const host = url.host;
+      url.hostname = "127.0.0.1";
+      const response = await route.fetch({ url: url.href, headers: { ...await route.request().allHeaders(), host } });
+      expect(await response.json()).toMatchObject({ state: "available" });
+      startPreview();
+      await heldPreview;
+      await route.fulfill({ response }).catch(() => {});
+      finishPreview();
+    });
+    await query.fill("Paper Observatory");
+    await search.click();
+    const older = provider.getByRole("radio", { name: /The Paper Observatory/ });
+    await older.scrollIntoViewIfNeeded();
+    await previewStarted;
+
+    await query.fill("Tern Signal");
+    await search.click();
+    await match.scrollIntoViewIfNeeded();
+    releasePreview();
+    await previewFinished;
+    await expect(older).toHaveCount(0);
+    await expect(match).toBeChecked();
+    expect(failedImageRequests).toBe(0);
+
+    // Request a different version because Chromium can reuse the decoded first poster.
+    await query.fill("Paper Observatory");
+    await search.click();
+    await older.scrollIntoViewIfNeeded();
+    await expect.poll(() => failedImageRequests).toBe(1);
+    await expect(poster).toHaveAttribute("data-poster", "placeholder");
+    await expect(poster.locator("img")).toHaveCount(0);
+    await older.check();
+    await expect(older).toBeChecked();
+    await capture(page, `identification-poster-${info.project.name}-fallback`);
   } finally {
     access.close();
   }

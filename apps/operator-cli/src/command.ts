@@ -206,11 +206,12 @@ const commandDefinitions = [
   },
   {
     name: "disc-identification",
-    description: "Read, search, or save the identification of a durable Disc Record.",
-    usage: "rip-dvd disc-identification show <disc-record-id> [--inspection <disc-inspection-id>] | search <disc-record-id> --query <title> [--source <local|provider|both>] | save|mark-unidentified <disc-record-id> --key <key> (--json <object>|--stdin|--file <path>)",
+    description: "Read or save Disc Identification, search for candidates, and resolve permitted poster previews.",
+    usage: "rip-dvd disc-identification show <disc-record-id> [--inspection <disc-inspection-id>] | search <disc-record-id> --query <title> [--source <local|provider|both>] | preview <disc-record-id> --query-id <query-id> --handle <preview-handle> | save|mark-unidentified <disc-record-id> --key <key> (--json <object>|--stdin|--file <path>)",
     inputs: {
-      arguments: ["show|search|save|mark-unidentified", "disc-record-id"],
-      options: ["--inspection (show)", "--query (search)", "--source (search, defaults to both)", "--key", "--json", "--stdin", "--file"],
+      arguments: ["show|search|preview|save|mark-unidentified", "disc-record-id"],
+      options: ["--inspection (show)", "--query (search)", "--source (search, defaults to both)",
+        "--query-id (from search)", "--handle (the result row's previewHandle)", "--key", "--json", "--stdin", "--file"],
       saveBody: { expectedDecisionRevision: "non-negative integer", kind: "movie|tv_show", title: "required", seasonNumber: "optional non-negative integer for TV" },
       candidateSaveBody: { expectedDecisionRevision: "non-negative integer", candidate: "selection object from a search result" },
       markUnidentifiedBody: ["expectedDecisionRevision"],
@@ -1832,8 +1833,15 @@ async function runDiscIdentification(args: readonly string[], io: CommandIO) {
           id, { query: options.get("--query"), source: options.get("--source") }, getLookup,
         ));
     }
+    if (action === "preview") {
+      const options = parseNamedOptions(flags, ["--query-id", "--handle"], invalidOptions);
+      return await withAccessAsync(io.openAccess, (access) =>
+        createApplicationOperations(access).resolveDiscIdentificationPreview(id, {
+          queryId: options.get("--query-id"), handle: options.get("--handle"),
+        }));
+    }
     if (action !== "save" && action !== "mark-unidentified") {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-identification show, search, save or mark-unidentified.", 2);
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected disc-identification show, search, preview, save or mark-unidentified.", 2);
     }
     const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], invalidOptions);
     const mutationKey = mutationKeyFromOptions(options);

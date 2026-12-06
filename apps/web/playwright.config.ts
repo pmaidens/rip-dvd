@@ -13,6 +13,7 @@ const fixtureEnvironment = {
   RIP_DVD_ORIGINALS_LIBRARY_PATH: resolve(browserDataRoot, "originals"),
   TMDB_API_KEY: "",
   TMDB_API_TOKEN: "",
+  TMDB_ARTWORK_PERMISSION: "",
 };
 const secureNotificationTests = ["notifications.e2e.ts", "notification-updates.e2e.ts"];
 

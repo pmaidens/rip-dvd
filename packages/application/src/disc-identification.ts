@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 import {
   normalizeMediaItemSearchTitle,
@@ -11,8 +11,10 @@ import {
   type DiscInspectionId,
   type DiscRecordId,
   type MediaItemId,
+  type TmdbIdentity,
 } from "@rip-dvd/data-access";
 
+import { resolveArtworkPreview } from "./artwork-previews.js";
 import { catalogDiscLabelHints, type CatalogMetadataLookup } from "./catalog-automation.js";
 import { archivingMetric } from "./disc-intake-presentation.js";
 import { parseMutationKey } from "./mutation-key.js";
@@ -23,6 +25,7 @@ const searchLimit = 20;
 const queryLengthLimit = 256;
 const controlCharacters = /[\u0000-\u001f\u007f]/u;
 const digestPattern = /^[a-f0-9]{64}$/;
+const previewHandlePattern = /^(movie|tv_show)\.([1-9]\d{0,15})\.([a-f0-9]{64})$/u;
 const genericLabelPhrase = /\b(?:dvd (?:video recorder|video|rom|volume|vr|rw|r)|video (?:title set|ts)|no name)\b/gu;
 const genericLabelWord = /^(?:dvd(?:video|rom|volume|vr|r|rw)?|video(?:ts)?|vts|ts|disc|disk|volume|vol|side|title|generic|unknown|untitled|unlabeled|label|no|new|cd(?:rom)?|data|s|season|d|of|\d+)$/u;
 
@@ -115,25 +118,29 @@ export async function searchDiscIdentification(
     const matches = source === "provider" ? [] : snapshot.catalog.searchMediaItems({
       query, limit: searchLimit, kinds: ["movie", "tv_show"],
     });
-    return { decision, matches };
+    const local = matches.map((match) => ({ ...match, tmdb: snapshot.catalog.findTmdbIdentityByMediaItemId(match.id) }));
+    return { decision, matches: local };
   });
   const queryId = createHash("sha256").update(JSON.stringify([discRecordId, query])).digest("hex");
   function reviewedCandidate(
-    subject: DiscIdentificationSubject, title: string, year: number | null, titleVariant: string | null,
+    subject: DiscIdentificationSubject, title: string, year: number | null, titleVariant: string | null, tmdb: TmdbIdentity | null,
   ): DiscIdentificationCandidate {
     const token = access.discIdentification.signCandidate({
       discRecordId, expectedDecisionRevision: decision.decisionRevision, queryId, subject, title,
     });
-    return { subject, title, year, titleVariant, previewHandle: null, selection: { queryId, token, subject, title } };
+    const previewHandle = tmdb
+      ? `${tmdb.mediaType}.${tmdb.tmdbId}.${access.discIdentification.signPreview(discRecordId, queryId, tmdb)}`
+      : null;
+    return { subject, title, year, titleVariant, previewHandle, selection: { queryId, token, subject, title } };
   }
   function results(candidates: DiscIdentificationCandidate[]): DiscIdentificationSearchResults {
     return { state: candidates.length ? "results" : "no_results", candidates };
   }
 
   const local = source === "provider" ? { state: "not_requested" as const, candidates: [] } :
-    results(matches.flatMap(({ id, kind, title, year }) =>
+    results(matches.flatMap(({ id, kind, title, year, tmdb }) =>
       (kind === "movie" || kind === "tv_show") && validTitle(title.trim())
-        ? [reviewedCandidate({ source: "catalog", id, kind }, title.trim(), year, null)] : []));
+        ? [reviewedCandidate({ source: "catalog", id, kind }, title.trim(), year, null, tmdb)] : []));
   let provider: DiscIdentificationSearchResults = { state: "not_requested", candidates: [] };
   if (source !== "local") {
     const lookup = getLookup();
@@ -150,7 +157,8 @@ export async function searchDiscIdentification(
           if (!Number.isSafeInteger(id) || id <= 0 || (kind !== "movie" && kind !== "tv_show") ||
               !validTitle(title.trim()) || seen.has(key)) return [];
           seen.add(key);
-          return [reviewedCandidate({ source: "tmdb", id, kind }, title.trim(), year, titleVariant ?? null)];
+          return [reviewedCandidate({ source: "tmdb", id, kind }, title.trim(), year, titleVariant ?? null,
+            { mediaType: kind, tmdbId: id })];
         }));
       }
     }
@@ -159,6 +167,26 @@ export async function searchDiscIdentification(
 }
 
 export type DiscIdentificationSearch = Awaited<ReturnType<typeof searchDiscIdentification>>;
+
+export async function resolveDiscIdentificationPreview(
+  access: DataAccess, id: string | undefined, { queryId, handle }: { queryId?: string; handle?: string },
+) {
+  const discRecordId = requireId(id, "Disc Record") as DiscRecordId;
+  const invalid = () => new InvalidDiscIdentificationInputError("Provide a preview handle from this Disc Record and search query.");
+  const match = handle?.match(previewHandlePattern);
+  if (!queryId || !digestPattern.test(queryId) || !match) throw invalid();
+  const [, kind, providerId, signature] = match;
+  const tmdbId = Number(providerId);
+  if ((kind !== "movie" && kind !== "tv_show") || !Number.isSafeInteger(tmdbId) || !signature) throw invalid();
+  if (!access.discIdentification.find(discRecordId)) throw new RecordNotFoundError("Disc Record", discRecordId);
+  const subject: TmdbIdentity = { mediaType: kind, tmdbId };
+  const expected = access.discIdentification.signPreview(discRecordId, queryId, subject);
+  if (!timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex"))) throw invalid();
+  return { schemaVersion: 1 as const, discRecordId, queryId, handle,
+    ...await resolveArtworkPreview(access.artworkCache, subject) };
+}
+
+export type DiscIdentificationPreview = Awaited<ReturnType<typeof resolveDiscIdentificationPreview>>;
 
 function validTitle(title: string) {
   return title !== "" && title.length <= 500 && !controlCharacters.test(title);

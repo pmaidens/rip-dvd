@@ -337,6 +337,19 @@ suggest` with `--tmdb-id <id> --media-type <movie|tv_show>`. Create or update
 manual catalog records through `rip-dvd media-item`; run
 `rip-dvd help media-item` for its JSON inputs.
 
+Disc Identification can show uncropped posters alongside title search results.
+Set `TMDB_ARTWORK_PERMISSION=true` only when your terms or agreement permit
+acquiring and retaining the provider renditions and image metadata indefinitely.
+Compose passes this setting to both the web and CLI. With permission off, the
+dialog uses local placeholders and the media endpoint withholds cached art.
+
+Use the search result's `queryId` and the candidate's `previewHandle` with
+`rip-dvd disc-identification preview <disc-record-id> --query-id <query-id>
+--handle <preview-handle>`. Preview files live in `artwork/v1` beside the SQLite
+database on the persistent application volume. The database indexes immutable
+versions. Refreshing discovery leaves earlier versions available, and the cache
+has no automatic expiration or eviction. Removal after withdrawal is manual.
+
 ## Installing as a command
 
 The installed wrapper runs the production `operator-cli` image from this

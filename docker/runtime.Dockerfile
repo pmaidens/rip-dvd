@@ -206,6 +206,7 @@ ENV HOSTNAME="0.0.0.0"
 ENV PORT="3000"
 COPY --from=web-builder --chown=node:node /app/apps/web/.next/standalone ./
 COPY --from=web-builder --chown=node:node /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=web-builder --chown=node:node /app/apps/web/public ./apps/web/public
 COPY --from=shared-builder --chown=node:node /app/packages/data-access/drizzle ./packages/data-access/drizzle
 # Sharp 0.35 loads libvips through the system dynamic loader. Keep the traced
 # package as the source of truth and expose its versioned shared object through

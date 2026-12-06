@@ -1,8 +1,112 @@
-import { expect, it } from "vitest";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { expect, it, vi } from "vitest";
 
 import { inspectSyntheticDvd } from "../../../../../operator-cli/src/disc-record.test-support";
 import { createOperatorWorkflowFixture } from "../../../../../operator-cli/src/operator-workflow.test-support";
+import { createArtworkMediaResponse } from "../../artwork/media/[versionId]/route";
 import { createDiscIdentificationRoute } from "./route";
+
+it("shares poster versions with the CLI and serves the immutable provider bytes", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  const firstBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mMwqiwEAAH9AR1GV+5fAAAAAElFTkSuQmCC", "base64");
+  const newerBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADklEQVR42mO4MzODAYgBD9gDu/N6RXEAAAAASUVORK5CYII=", "base64");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-token");
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  let providerDown = false;
+  let currentBytes = firstBytes.subarray(0, 48);
+  const fetcher = vi.fn(async (input: string | URL) => {
+    if (providerDown) return new Response(null, { status: 503 });
+    const url = new URL(input);
+    if (url.pathname === "/3/tv/62") return Response.json({ poster_path: "/synthetic.png" });
+    if (url.pathname === "/3/configuration") return Response.json({ images: {
+      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["original", "w154"],
+    } });
+    if (url.pathname === "/t/p/w154/synthetic.png") {
+      return new Response(new Uint8Array(currentBytes), { headers: { "Content-Type": "image/png" } });
+    }
+    throw new Error("Unexpected provider URL");
+  });
+  vi.stubGlobal("fetch", fetcher);
+
+  try {
+    vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "http-poster-preview" });
+    const id = inspection.discRecordId!;
+    const lookup = { search: async () => [{ kind: "tv_show" as const, id: 62, title: "Sparrow Harbour", year: 2021 }],
+      getTvDetails: vi.fn(), getTvSeason: vi.fn() };
+    const search = (await fixture.run(["disc-identification", "search", id, "--query", "Sparrow Harbour"], lookup)).result as {
+      queryId: string; provider: { candidates: { previewHandle: string }[] };
+    };
+    const { queryId } = search;
+    const { previewHandle } = search.provider.candidates[0]!;
+    const runPreview = () => fixture.run(["disc-identification", "preview", id, "--query-id", queryId, "--handle", previewHandle]);
+    const params = new URLSearchParams({ queryId, preview: previewHandle });
+    const httpPreview = () => createDiscIdentificationRoute(
+      new Request(`http://operator.example/api/disc-identification/${id}?${params}`), id, () => access,
+    );
+    const media = (versionId: string) => createArtworkMediaResponse(versionId, () => access);
+
+    expect(await runPreview()).toMatchObject({ exitCode: 0, result: { state: "fetch_failed" } });
+    currentBytes = firstBytes;
+    const original = (await runPreview()).result as { media: { versionId: string } };
+    const originalId = original.media.versionId;
+    providerDown = true;
+    fetcher.mockClear();
+    const response = await httpPreview();
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual(original);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const image = await media(originalId);
+    expect(image.status).toBe(200);
+    expect(image.headers.get("Content-Type")).toBe("image/png");
+    expect(image.headers.get("Cache-Control")).toBe("no-store");
+    expect(Buffer.from(await image.arrayBuffer())).toEqual(firstBytes);
+    expect((await media("../synthetic.png")).status).toBe(404);
+    expect((await media("a".repeat(64))).status).toBe(404);
+
+    vi.setSystemTime(new Date("2026-02-01T12:00:00Z"));
+    expect(await (await httpPreview()).json()).toEqual(original);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    providerDown = false;
+    expect(await (await httpPreview()).json()).toEqual(original);
+    vi.setSystemTime(new Date("2026-03-10T12:00:00Z"));
+    currentBytes = newerBytes;
+    const newer = await (await httpPreview()).json();
+    expect(newer.media.versionId).not.toBe(originalId);
+    expect(newer.provenance.language).toBeNull();
+    expect((await runPreview()).result).toEqual(newer);
+    expect(Buffer.from(await (await media(originalId)).arrayBuffer())).toEqual(firstBytes);
+    expect(Buffer.from(await (await media(newer.media.versionId)).arrayBuffer())).toEqual(newerBytes);
+
+    const cachePath = (id: string) => join(dirname(fixture.databasePath), "artwork", "v1", id.slice(0, 2), id);
+    await writeFile(cachePath(newer.media.versionId), firstBytes);
+    expect((await media(newer.media.versionId)).status).toBe(404);
+    expect(await (await httpPreview()).json()).toEqual(newer);
+    expect(Buffer.from(await (await media(newer.media.versionId)).arrayBuffer())).toEqual(newerBytes);
+
+    await unlink(cachePath(originalId));
+    expect((await media(originalId)).status).toBe(404);
+    await mkdir(cachePath(originalId)); // Make replacing the old version's path fail.
+    vi.setSystemTime(new Date("2026-04-11T12:00:00Z"));
+    currentBytes = firstBytes;
+    expect(await (await httpPreview()).json()).toEqual(newer);
+    expect(Buffer.from(await (await media(newer.media.versionId)).arrayBuffer())).toEqual(newerBytes);
+
+    vi.stubEnv("TMDB_ARTWORK_PERMISSION", "");
+    expect(await (await httpPreview()).json()).toMatchObject({ state: "permission_unavailable" });
+    expect((await media(newer.media.versionId)).status).toBe(404);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    access.close();
+    fixture.dispose();
+  }
+});
 
 it("uses the CLI's persisted decision, revision guard and replay at the HTTP boundary", async () => {
   const fixture = createOperatorWorkflowFixture();

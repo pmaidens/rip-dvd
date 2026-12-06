@@ -34,9 +34,10 @@ export type { OpticalDriveOrderReview } from "./optical-drive-order.js";
 export {
   InvalidDiscIdentificationInputError,
   type DiscIdentificationCandidate, type DiscIdentificationReview,
-  type DiscIdentificationSearch, type DiscIdentificationSearchResults,
+  type DiscIdentificationSearch, type DiscIdentificationSearchResults, type DiscIdentificationPreview,
 } from "./disc-identification.js";
-import { readDiscIdentification, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
+import { readDiscIdentification, resolveDiscIdentificationPreview, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
+import { readArtworkMedia } from "./artwork-previews.js";
 import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
@@ -405,6 +406,9 @@ export function createApplicationOperations(
       id: string | undefined, input: { query?: string; source?: string },
       getLookup: () => Pick<CatalogMetadataLookup, "search"> | null,
     ) => searchDiscIdentification(access, id, input, getLookup),
+    resolveDiscIdentificationPreview: (id: string | undefined, input: { queryId?: string; handle?: string }) =>
+      resolveDiscIdentificationPreview(access, id, input),
+    readArtworkMedia: (versionId: string) => readArtworkMedia(access.artworkCache, versionId),
     saveDiscIdentification: (id: string | undefined, action: "save" | "mark-unidentified", input: unknown) =>
       saveDiscIdentification(access, id, action, input),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),
@@ -1197,7 +1201,7 @@ export * from "./dvd-title-damage-acceptance-withdrawal-preview-token.js";
 export * from "./archive-request-input.js";
 export type { MediaItemCommand } from "./media-item-operations.js";
 export * from "./catalog-automation.js";
-export * from "./tmdb-catalog-adapter.js";
+export { configuredTmdbCatalogLookup, createTmdbCatalogLookup, tmdbCredentialFromEnvironment, type TmdbCredential } from "./tmdb-catalog-adapter.js";
 export { suggestCatalogReview } from "./catalog-suggestion.js";
 export { executeDiscSelectionCommand, previewDiscSelection, previewDiscSelectionChange } from "./disc-selection-operations.js";
 export { InvalidEncodeJobInputError } from "./encode-jobs.js";

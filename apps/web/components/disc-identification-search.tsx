@@ -7,10 +7,11 @@ import type {
 } from "@rip-dvd/application";
 import { useEffect, useRef, useState } from "react";
 
+import { DiscIdentificationPoster } from "./disc-identification-poster";
 import styles from "./disc-identification-dialog.module.css";
 
 type Source = "local" | "provider";
-type Outcome = DiscIdentificationSearchResults | { state: "idle" | "searching" };
+type Outcome = (DiscIdentificationSearchResults & { queryId?: string }) | { state: "idle" | "searching" };
 
 function statusMessage(source: Source, outcome: Outcome) {
   const local = source === "local";
@@ -31,8 +32,9 @@ function candidateKey({ subject }: DiscIdentificationCandidate) {
   return `${subject.source}:${subject.kind}:${subject.id}`;
 }
 
-export function DiscIdentificationSearchFields({ url, query, onQueryChange, selected, choose, disabled }: {
+export function DiscIdentificationSearchFields({ url, discRecordId, query, onQueryChange, selected, choose, disabled }: {
   url: string;
+  discRecordId: string;
   query: string;
   onQueryChange(value: string): void;
   selected: DiscIdentificationCandidate | null;
@@ -66,11 +68,12 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
       }
       if (!response.ok) throw new Error("Search unavailable");
       const result: DiscIdentificationSearch = await response.json();
+      if (result.discRecordId !== discRecordId || result.query !== search.query) throw new Error("Search results expired");
       if (active.current === search) {
         if (source === "provider" && result.provider.state !== "failed" && document.activeElement === retryButton.current) {
           titleInput.current?.focus();
         }
-        update(result[source]);
+        update({ ...result[source], queryId: result.queryId });
       }
     } catch {
       if (active.current === search && !search.controller.signal.aborted) update({ state: "failed", candidates: [] });
@@ -123,6 +126,9 @@ export function DiscIdentificationSearchFields({ url, query, onQueryChange, sele
           return <label key={key} className={styles.candidate}>
             <input type="radio" name="identification-candidate" checked={selected?.selection.token === candidate.selection.token}
               onChange={() => choose(candidate)} />
+            {"queryId" in outcome && outcome.queryId && <DiscIdentificationPoster
+              key={`${outcome.queryId}:${candidate.previewHandle}`} url={url} discRecordId={discRecordId}
+              queryId={outcome.queryId} handle={candidate.previewHandle} />}
             <span>
               <strong>{candidate.title}</strong>
               <small>{candidate.subject.kind === "movie" ? "Movie" : "TV Show"}{candidate.year !== null && ` · ${candidate.year}`}</small>

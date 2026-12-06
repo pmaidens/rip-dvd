@@ -47,6 +47,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const saveButton = useRef<HTMLButtonElement>(null);
   const unidentifiedButton = useRef<HTMLButtonElement>(null);
   const keepEditing = useRef<HTMLButtonElement>(null);
+  const creditsHeading = useRef<HTMLHeadingElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
   const finishing = useRef(false);
   const receipt = useRef<DiscIdentificationDecision | null>(null);
@@ -63,6 +64,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const [confirming, setConfirming] = useState(false);
   const [saveState, setSaveState] = useState<"ready" | "saving" | "retry" | "conflict">("ready");
   const [saveError, setSaveError] = useState("");
+  const [showCredits, setShowCredits] = useState(false);
   const url = `/api/disc-identification/${encodeURIComponent(target.discRecordId)}`;
   const initial = draftFor(review?.identity ?? null);
   const fields = draft ?? initial;
@@ -84,6 +86,10 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   useLayoutEffect(() => {
     if (confirming) keepEditing.current?.focus();
   }, [confirming]);
+
+  useLayoutEffect(() => {
+    if (showCredits) creditsHeading.current?.focus();
+  }, [showCredits]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -157,7 +163,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   function trapTab(event: KeyboardEvent<HTMLDialogElement>) {
     if (event.key !== "Tab") return;
     const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
-      "button:enabled, input:enabled, select:enabled",
+      "button:enabled, input:enabled, select:enabled, a[href]",
     )).filter((control) => control.getClientRects().length > 0);
     const first = controls[0];
     const last = controls[controls.length - 1];
@@ -248,7 +254,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
       <p role="status" className={styles.driveMessage}>{driveMessage}</p>
       {!review && <p role="status">{readFailed ? "Disc Identification is unavailable. Retrying…" : "Loading identification…"}</p>}
       {review && <>
-        <DiscIdentificationSearchFields url={url} query={query} onQueryChange={setQueryDraft} selected={manual ? null : candidate}
+        <DiscIdentificationSearchFields url={url} discRecordId={target.discRecordId} query={query} onQueryChange={setQueryDraft} selected={manual ? null : candidate}
           choose={(choice) => { setCandidate(choice); setManual(false); }} disabled={saving} />
         {!manual && candidate && <p className={styles.selection} role="status">Selected candidate · {candidate.title} · {candidate.subject.kind === "movie" ? "Movie" : "TV Show"}
           {candidate.year !== null && ` · ${candidate.year}`}</p>}
@@ -282,6 +288,17 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
           <button ref={saveButton} type="submit" className={styles.save} aria-disabled={!canSaveIdentity}>Save</button>
         </div>
         </form>
+        <footer className={styles.credits}>
+          <a href="#disc-identification-credits" aria-controls="disc-identification-credits" aria-expanded={showCredits}
+            onClick={(event) => { event.preventDefault(); setShowCredits(!showCredits); }}>TMDB Credits</a>
+          <section id="disc-identification-credits" aria-labelledby="disc-identification-credits-heading" hidden={!showCredits}>
+            <h3 id="disc-identification-credits-heading" ref={creditsHeading} tabIndex={-1}>Credits</h3>
+            {showCredits && <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer">
+              <img src="/credits/tmdb.svg" alt="The Movie Database (TMDB)" width="100" height="13" />
+            </a>}
+            <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+          </section>
+        </footer>
       </>}
     </div>
   </dialog>;
