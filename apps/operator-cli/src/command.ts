@@ -60,6 +60,7 @@ import {
   type CatalogReviewPageCoordinates,
   type EncodeOutputMediaProbe,
   InvalidEncodeJobInputError,
+  InvalidLegacyCatalogMigrationInputError,
   EncodeSourceDecisionRejectedError,
   InvalidEncodeSourceDecisionError,
   serializeJob,
@@ -111,7 +112,7 @@ import { runRearchiveAcceptance } from "./rearchive-acceptance.js";
 export type CommandExitCode = 0 | 1 | 2 | 3;
 
 interface CommandIO {
-  openAccess(): DataAccess;
+  openAccess(catalogMigration?: "plan" | "apply"): DataAccess;
   encodeOutputMediaProbe?: EncodeOutputMediaProbe;
   browserRenditionsEnabled?: boolean;
   mediaLibraryPath?(): string;
@@ -223,12 +224,20 @@ const commandDefinitions = [
     inputs: {
       arguments: ["list|show|history|damage|preview|commit", "archive-id (except list)"],
       options: ["--view", "--query", "--outcome", "--collection", "--revision (history)", "--history-id", "--limit", "--cursor", "--key (commit)", "--json", "--stdin", "--file"],
-      history: ["checkpoints", "structural-assessments", "title-damage-assessments", "decisions", "recovery-passes"],
+      history: ["checkpoints", "structural-assessments", "title-damage-assessments", "decisions", "recovery-passes",
+        "bindings", "legacy-selections", "encode-jobs", "committed-outcomes"],
       damage: ["title-assessments", "source-ranges"],
       preview: ["action (archive_only or reopen)", "expected (from show)"],
       commit: ["action", "expected", "previewToken", "acknowledge: true", "--key"],
     },
     example: "rip-dvd archive-review show synthetic-archive",
+  },
+  {
+    name: "legacy-catalog-migration",
+    description: "Plan and stage Legacy Disc Selection migration during offline maintenance.",
+    usage: "rip-dvd legacy-catalog-migration plan | apply (--json <unit>|--stdin|--file <path>)",
+    inputs: { arguments: ["plan|apply"], options: ["--json", "--stdin", "--file"] },
+    example: "rip-dvd legacy-catalog-migration plan",
   },
   {
     name: "disc-catalog",
@@ -1966,6 +1975,28 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
   }
 }
 
+function runLegacyCatalogMigration(args: readonly string[], io: CommandIO) {
+  const [verb, ...flags] = args;
+  try {
+    if (verb === "plan" && flags.length === 0) {
+      return withAccess(() => io.openAccess("plan"), (access) => createApplicationOperations(access).planLegacyCatalogMigration());
+    }
+    if (verb === "apply") {
+      const options = parseNamedOptions(flags, ["--json", "--stdin", "--file"], "Invalid migration apply options.");
+      const input = readStructuredObject(options, io);
+      return withAccess(() => io.openAccess("apply"), (access) => createApplicationOperations(access).applyLegacyCatalogMigration(input));
+    }
+    throw new CommandFailure("INVALID_ARGUMENTS", "Expected migration plan or apply.", 2);
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof StructuredInputError || error instanceof InvalidLegacyCatalogMigrationInputError) {
+      throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    }
+    if (error instanceof DiscCatalogError) throw new CommandFailure(error.code, error.message, 2, undefined, error.details);
+    throw new CommandFailure("LEGACY_CATALOG_MIGRATION_UNAVAILABLE", "The migration database could not be read or staged.", 1);
+  }
+}
+
 async function runDiscCatalog(args: readonly string[], io: CommandIO) {
   const [action, ...rest] = args;
   const [id, ...targetFlags] = rest;
@@ -2758,6 +2789,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "disc-catalog") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : await runDiscCatalog(rest, io));
+      return 0;
+    }
+    if (name === "legacy-catalog-migration") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : runLegacyCatalogMigration(rest, io));
       return 0;
     }
     if (name === "disc-identification") {

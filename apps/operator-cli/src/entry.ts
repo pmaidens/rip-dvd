@@ -10,7 +10,7 @@ process.exitCode = await runCommand(process.argv.slice(2), {
   readFile: (path) => readFileSync(path, "utf8"),
   mediaLibraryPath: () => loadConfig().mediaLibraryPath,
   originalsLibraryPath: () => loadConfig().originalsLibraryPath,
-  openAccess: () => {
+  openAccess: (catalogMigration) => {
     let config;
     try {
       config = loadConfig();
@@ -23,6 +23,7 @@ process.exitCode = await runCommand(process.argv.slice(2), {
     }
     return createDataAccess({
       databasePath: config.databasePath,
+      catalogMigration,
       mediaLibraryPath: config.mediaLibraryPath,
       originalsLibraryPath: config.originalsLibraryPath,
     });

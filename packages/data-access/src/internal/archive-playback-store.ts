@@ -262,9 +262,11 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   }
 
   function read(id: OriginalDiscArchiveId, reader: Reader,
-    preferred?: { mappingId: string; candidate: ArchivePlaybackCandidate }): ArchivePlaybackSnapshot {
+    preferred?: { mappingId: string; candidate: ArchivePlaybackCandidate },
+    association?: { discRecordId: DiscRecordId | null },
+  ): ArchivePlaybackSnapshot {
     const archive = requireRow(reader.select().from(originalDiscArchives).where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
-    const ids = findArchiveDiscRecordIds(reader, id);
+    const ids = association ? association.discRecordId ? [association.discRecordId] : [] : findArchiveDiscRecordIds(reader, id);
     const catalog = ids.length === 1 ? dependencies.readCatalog(ids[0]!, reader) : undefined;
     const checkpointJob = reader.select({ id: archiveJobs.id }).from(archiveJobs).where(and(
       eq(archiveJobs.originalDiscArchiveId, id), eq(archiveJobs.evidenceFormat, DVD_RECOVERY_EVIDENCE_FORMAT),

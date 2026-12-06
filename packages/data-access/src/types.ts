@@ -3344,6 +3344,7 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
+  readonly legacyCatalogHistory: ReturnType<typeof import("./internal/legacy-catalog-history.js").createLegacyCatalogHistory>;
   readonly archivePlayback: import("./archive-playback.js").ArchivePlaybackReadAccess;
   readonly seasonWorkspace: import("./internal/season-workspace-read.js").SeasonWorkspaceReadAccess;
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;

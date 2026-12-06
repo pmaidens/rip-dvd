@@ -157,6 +157,13 @@ it("previews, accepts, and replays Re-archive Acceptance through JSON CLI", asyn
       status: "queued",
     }],
   });
+  for (const archive of [seeded.sourceArchive, seeded.targetArchive]) {
+    const history = await current.run(["archive-review", "history", archive.id,
+      "--collection", "committed-outcomes", "--history-id", "00000000-0000-4000-8000-000000000552"]);
+    expect(history).toMatchObject({ exitCode: 0, result: { items: [{ operation: "rearchive.accept", outcome: {
+      sourceArchive: { id: seeded.sourceArchive.id }, targetArchive: { id: seeded.targetArchive.id },
+    } }] } });
+  }
 });
 
 it("accepts an omitted replacement plan without media-library configuration", async () => {

@@ -2036,6 +2036,7 @@ it("discovers commands and rejects unsupported invocations without opening SQLit
       "damage-preview",
       "disc-intake",
       "archive-review",
+      "legacy-catalog-migration",
       "disc-catalog",
       "disc-identification",
       "artwork",

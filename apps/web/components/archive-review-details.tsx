@@ -262,7 +262,8 @@ function PlaybackBindings({ api, review, stale, refresh }: {
   </>;
 }
 
-type RecordedHistoryPage = Exclude<ArchiveReviewHistory, RecoveryHistoryPage>;
+type LegacyHistoryPage = Extract<ArchiveReviewHistory, { collection: "legacy-selections" | "encode-jobs" | "committed-outcomes" }>;
+type RecordedHistoryPage = Exclude<ArchiveReviewHistory, RecoveryHistoryPage | LegacyHistoryPage>;
 type RangePage = Extract<ArchiveReviewDamage, { collection: "source-ranges" }>;
 type TitleEvidencePage = Extract<ArchiveReviewDamage, { collection: "title-assessments"; scope: "recorded" }>;
 
@@ -306,7 +307,52 @@ function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevisio
         </ol>}
       </DetailHistoryPage>
     </EvidenceDisclosure>)}
+    <LegacyHistory api={api} href={href} reviewRevision={reviewRevision} />
   </section>;
+}
+
+function LegacyHistory({ api, href, reviewRevision }: { api: string; href: string; reviewRevision: string }) {
+  const params = useSearchParams();
+  const selected = params.get("legacyHistory");
+  const historyId = params.get("historyId");
+  const collections = [
+    { value: "legacy-selections", label: "Legacy Disc Selections" },
+    { value: "encode-jobs", label: "Encode Job history" },
+    { value: "committed-outcomes", label: "Committed outcomes" },
+  ];
+  return collections.map(({ value, label }) => {
+    const filtered = selected === value && historyId;
+    const query = new URLSearchParams({ collection: value });
+    if (filtered) query.set("historyId", historyId);
+    return <EvidenceDisclosure key={query.toString()} label={label} initiallyOpen={Boolean(filtered)}>
+      {filtered && <Link href={`${href}#archive-review-history`}>Show all {label.toLowerCase()}</Link>}
+      <DetailHistoryPage<LegacyHistoryPage> url={`${api}/history?${query}`} label={label} refreshable binding={reviewRevision}>
+        {({ items }) => <ol className={styles.items}>
+          {items.map((item) => <li className={styles.attempt} key={item.id}>
+            {"selection" in item ? <>
+              <strong>{item.selection?.label ?? item.id}</strong>
+              {item.selection?.label && <p>{item.id}</p>}
+              {item.migration && <p>{words(item.migration.status)}
+                {"reason" in item.migration && ` · ${words(item.migration.reason)}`}</p>}
+              {item.encodeJobIds.map((jobId) => <p key={jobId}>
+                <Link href={`${href}?${new URLSearchParams({ legacyHistory: "encode-jobs", historyId: jobId })}#archive-review-history`}>
+                  View Encode Job {jobId}
+                </Link>
+              </p>)}
+            </> : "job" in item ? <>
+              <strong>{item.id}</strong>
+              <p>{words(item.job.status)}</p>
+              <p>{item.job.outputPath}</p>
+            </> : <>
+              <strong>{words(item.operation.replace(".", " "))}</strong>
+              <p>{item.id}</p>
+              <pre>{JSON.stringify(item.outcome, null, 2)}</pre>
+            </>}
+          </li>)}
+        </ol>}
+      </DetailHistoryPage>
+    </EvidenceDisclosure>;
+  });
 }
 
 function StructuralFindings({ assessment }: {

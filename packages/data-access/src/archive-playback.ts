@@ -72,6 +72,15 @@ export interface ArchivePlaybackSnapshot {
   reviewEvidence: ArchivePlaybackReviewEvidence;
 }
 
+export function describeArchivePlaybackReadiness(playback: ArchivePlaybackSnapshot) {
+  const sourceReady = playback.readinessReasons.length === 0;
+  const admissionAvailable = playback.admissionReasons.length === 0;
+  return {
+    state: sourceReady && admissionAvailable ? "ready" as const : "blocked" as const,
+    sourceReady, admissionAvailable, reasons: playback.readinessReasons, admissionReasons: playback.admissionReasons,
+  };
+}
+
 export interface ArchivePlaybackHistoryItem {
   id: string;
   recordedAt: string;

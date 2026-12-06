@@ -1,4 +1,4 @@
-import type { ArchivePlaybackSnapshot, ArchivePlaybackBinding } from "./archive-playback.js";
+import type { ArchivePlaybackSnapshot, ArchivePlaybackBinding, describeArchivePlaybackReadiness } from "./archive-playback.js";
 import { canonicalJson } from "./canonical-json.js";
 import type { DvdTitle } from "./dvd-scan.js";
 import type {
@@ -290,7 +290,7 @@ export type LegacyCatalogSelectionOutcome = {
   archiveId: OriginalDiscArchiveId;
   mediaItemId: MediaItemId;
 } & (
-  | { status: "historical"; reason: "superseded" | "inactive" | "deleted_during_staging" }
+  | { status: "historical"; reason: "superseded" | "inactive" | "deleted_before_staging" | "deleted_during_staging" }
   | {
     status: "unresolved";
     reason: "incomparable_fingerprint" | "layout_unavailable" | "unsupported_tv_chapters"
@@ -306,6 +306,8 @@ export type LegacyCatalogSelectionOutcome = {
 export interface LegacyCatalogMigrationUnit {
   key: string;
   revision: string;
+  inputRevision?: string;
+  completedRevisionId?: string | null;
   associationEpoch: number;
   sourceRevision: string;
   archiveIds: readonly OriginalDiscArchiveId[];
@@ -313,16 +315,24 @@ export interface LegacyCatalogMigrationUnit {
   association: "comparable_fingerprint" | "incomparable_fingerprint";
   selections: readonly LegacyCatalogSelectionOutcome[];
   unresolvedTitleIds: readonly string[];
-  /** Within the staged projection a linked selection still needs completed Cataloging and Archive Review. */
   eligibility: readonly {
     archiveId: OriginalDiscArchiveId;
     legacyReview: string;
     legacyQueueSelectionIds: readonly DiscSelectionId[];
-    replacement: "cataloging_incomplete" | "association_unresolved" | "archive_review_required";
+    replacement: "cataloging_incomplete" | "association_unresolved" | "archive_review_required" | "ready";
+    readiness: ReturnType<typeof describeArchivePlaybackReadiness>;
+    selectionResults: readonly {
+      selectionId: DiscSelectionId;
+      legacyEligible: boolean;
+      replacement: "historical" | "unresolved" | "blocked" | "ready";
+      bindingId: string | null;
+      reasons: ArchivePlaybackSnapshot["readinessReasons"];
+    }[];
   }[];
 }
 
 export interface LegacyCatalogMigrationAccess {
   plan(): LegacyCatalogMigrationUnit[];
-  apply(reviewed: Pick<LegacyCatalogMigrationUnit, "key" | "revision" | "archiveIds" | "associationEpoch">): LegacyCatalogMigrationUnit;
+  planWithProgress(): (LegacyCatalogMigrationUnit & { applied: boolean })[];
+  apply(reviewed: Pick<LegacyCatalogMigrationUnit, "key" | "revision">): LegacyCatalogMigrationUnit;
 }
