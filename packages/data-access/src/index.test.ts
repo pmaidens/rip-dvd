@@ -8656,15 +8656,24 @@ describe("data-access facade", () => {
       seasonNumber: 0,
       episodeNumber: 1,
     });
+    const nextSeason = access.catalog.createMediaItem({
+      parentId: show.id,
+      kind: "season",
+      title: "Season Two",
+      seasonNumber: 2,
+    });
+    expect(() =>
+      access.catalog.updateMediaItem(episode.id, { parentId: show.id }),
+    ).toThrow("An Episode requires an approved number and a numbered Season under a TV Show.");
     expect(
       access.catalog.updateMediaItem(episode.id, {
-        parentId: show.id,
+        parentId: nextSeason.id,
         title: "The Pilot",
         episodeNumber: 2,
       }),
     ).toMatchObject({
       id: episode.id,
-      parentId: show.id,
+      parentId: nextSeason.id,
       title: "The Pilot",
       episodeNumber: 2,
     });
@@ -8840,7 +8849,7 @@ describe("data-access facade", () => {
   it("rejects reparenting a maximum-depth Media Item subtree", () => {
     const access = openTestDatabase();
     const root = access.catalog.createMediaItem({
-      kind: "tv_show",
+      kind: "other",
       title: "Hierarchy root",
     });
     let parent = root;
@@ -8858,7 +8867,7 @@ describe("data-access facade", () => {
 
     expect(() =>
       access.catalog.updateMediaItem(root.id, { parentId: newRoot.id })
-    ).toThrow(DomainInvariantError);
+    ).toThrow("Media Item hierarchy exceeds the supported depth");
     expect(access.catalog.listMediaItems({ ids: [root.id] })[0]).toMatchObject({
       id: root.id,
       parentId: null,
@@ -8870,7 +8879,7 @@ describe("data-access facade", () => {
     const databasePath = createTestDatabasePath();
     const access = openTestDatabase(databasePath);
     const root = access.catalog.createMediaItem({
-      kind: "tv_show",
+      kind: "other",
       title: "Concurrent hierarchy root",
     });
     let parent = root;
@@ -8923,6 +8932,7 @@ describe("data-access facade", () => {
     expect(access.catalog.listMediaItems()).toHaveLength(
       MAX_MEDIA_ITEM_HIERARCHY_DEPTH,
     );
+    expect(access.catalog.listMediaItems({ ids: [root.id] })[0]).toMatchObject({ parentId: newRoot.id });
     concurrentSqlite.close();
     access.close();
   });
