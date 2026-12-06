@@ -782,7 +782,7 @@ test("changes artwork on the original disc through withdrawal, restore and repla
   const alternateAsset = "/synthetic-choice-show.png";
   try {
     const variant = info.project.name;
-    const driveName = "Synthetic poster drive";
+    const driveName = `Synthetic poster drive ${variant}`;
     const drive = access.catalog.upsertOpticalDrive({
       devicePath: `/dev/synthetic-artwork-choice-${variant}`, displayName: driveName, isEnabled: true, isPresent: true,
     });
