@@ -396,7 +396,8 @@ admission where applicable:
 | `accept_title_damage` | `operator`, exact-set review input, explicit exclusions and supported main-feature resolutions by binding and Title Identity. Commit uses existing acceptance acknowledgement fields with the exact preview. |
 | `withdraw_title_damage` | `acceptedDecisionId` and `operator`, reviewed queue/claim impacts. |
 | `confirm_legacy_review`, `queue_replacements` | Explicit legacy decision where applicable and `replacementEncodes` (selected predecessor job ID, eligible binding, profile, reviewed output path and optional priority). |
-| `save_rearchive_plan`, `accept_rearchive` | Expected prior archive/source and fresh archive/source/review revisions, mapping or saved plan revision and proposed binding selections. Acceptance adds the explicitly selected replacements if any. |
+| `save_rearchive_plan` | `sourceArchiveId`, `expected.prior` and `expected.fresh` from Archive Review, and `bindings` with the `mappingId` and proved `playback` for each fresh mapping. Preview and commit on the fresh archive. |
+| `accept_rearchive` | The same source and expected revisions, the saved `planRevision`, and `replacementEncodes` with predecessor job, fresh `bindingId`, Encoding Profile, output path and optional priority. Use an empty list to adopt without queuing replacements. Preview and acknowledge acceptance separately. |
 
 For example, an operator can review evidence for a title that was renumbered in
 the saved source and submit the reviewed binding with a key:

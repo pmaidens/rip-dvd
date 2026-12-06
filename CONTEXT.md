@@ -131,8 +131,11 @@ _Avoid_: Source verification, inserted-disc verification, disc confirmation
 An operator-reviewed draft that carries active Disc Selections from a prior Original Disc Archive to a fresh re-archive generation and validates them against the fresh Disc Inspection. It does not create Disc Selections or authorize encoding.
 _Avoid_: Adopted mappings, replacement selections
 
+**Fresh-source plan**:
+An Archive Review record of the proposed fresh playback bindings and the reviewed Disc Catalog and source evidence for both Original Disc Archives. Saving the plan leaves each archive's scheduling policy in effect.
+
 **Re-archive Acceptance**:
-The later, explicit decision that adopts a reviewed Re-archive Mapping Proposal for the fresh archive and stops new encoding from the prior archive. Saving a proposal is not acceptance.
+The explicit Archive Review decision that adopts the saved fresh-source plan, blocks new Encoding from the prior archive, and can queue the selected replacement Encode Jobs. The legacy Catalog Review workflow uses a Re-archive Mapping Proposal for the same decision.
 _Avoid_: Catalog Review completion, proposal save
 
 **Archive Integrity**:

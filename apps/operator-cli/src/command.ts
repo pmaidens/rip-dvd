@@ -1935,8 +1935,8 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
       return await withAccessAsync(io.openAccess, async (access) => {
         const operations = createApplicationOperations(access);
         return verb === "preview"
-          ? operations.previewArchiveReview(id, payload)
-          : operations.commitArchiveReview(id, { ...payload, mutationKey: mutationKeyFromOptions(options) });
+          ? operations.previewArchiveReview(id, payload, () => encodeMediaLibraryPath(io))
+          : operations.commitArchiveReview(id, { ...payload, mutationKey: mutationKeyFromOptions(options) }, () => encodeMediaLibraryPath(io));
       });
     }
 

@@ -1,3 +1,6 @@
+import { acceptedRearchiveFrom, createArchiveReviewRearchiveAccess, type RearchiveReviewContext } from "./archive-review-rearchive-store.js";
+import type { ArchiveReviewRearchivePlan, RearchiveDecisionRequest, RearchiveWorkPreview } from "../archive-review-rearchive.js";
+import { DVD_RECOVERY_EVIDENCE_ENCODING } from "../dvd-recovery-evidence.js";
 import { createArchivePlaybackAccess } from "./archive-playback-store.js";
 import { archiveDamageBindings, type ArchivePlaybackExpected } from "../archive-playback.js";
 import type { CatalogAccess } from "../types.js";
@@ -7024,6 +7027,7 @@ export function createDataAccessInternal(
     evidenceEncodingCapability: DvdEvidenceReplacementEncodingCapability,
     discSelectionId: DiscSelectionId,
     timestamp: Date,
+    catalogBinding?: EncodeJob["catalogBinding"],
   ): EncodeJob {
     if (
       evidenceEncodingCapability.originalDiscArchiveId !==
@@ -7050,6 +7054,7 @@ export function createDataAccessInternal(
           id: newId<EncodeJobId>(),
           predecessorEncodeJobId: candidate.predecessor.id,
           discSelectionId,
+          catalogBinding,
           encodingProfileId: candidate.input.encodingProfileId,
           outputPath: candidate.outputPath,
           priority:
@@ -12550,6 +12555,7 @@ export function createDataAccessInternal(
   const archivePlayback = createArchivePlaybackAccess(database, {
     readCatalog: discCatalog.readFrom,
     legacyEncodingSource: sql`not ${dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id)}`,
+    isRearchiveSourceSuperseded: (reader, id) => acceptedRearchiveFrom(reader, id) !== null,
     readEvidence(id, hasMappings) {
       const header = access.catalog.findDvdArchiveEvidenceHeader(id);
       let observations: DvdTitleIdentityObservation[] = [];
@@ -12601,12 +12607,179 @@ export function createDataAccessInternal(
       }
     },
   });
+  function rearchivePredecessors(reader: CatalogReader, prior: RearchiveReviewContext["prior"],
+    plan: ArchiveReviewRearchivePlan) {
+    const selections = new Map<DiscSelectionId, string[]>();
+    for (const binding of prior.playback.items) {
+      const selectionId = prior.selectionIdsByBinding.get(binding.id);
+      const fresh = plan.bindings.find(({ mappingId }) => mappingId === binding.mapping.mappingId);
+      if (selectionId && fresh) {
+        selections.set(selectionId, [...(selections.get(selectionId) ?? []), fresh.bindingId]);
+      }
+    }
+    const rows = reader.all<{ sourceId: DiscSelectionId; jobId: EncodeJobId }>(sql`
+      with recursive lineage(source_id, selection_id) as (
+        select value, value from json_each(${JSON.stringify([...selections.keys()])})
+        union
+        select lineage.source_id, supersessions.superseded_disc_selection_id
+        from lineage join disc_selection_supersessions as supersessions
+          on supersessions.replacement_disc_selection_id = lineage.selection_id
+      )
+      select lineage.source_id as sourceId, predecessor.id as jobId
+      from lineage join encode_jobs as predecessor on predecessor.disc_selection_id = lineage.selection_id
+      where not exists (
+        select 1 from encode_jobs as replacement where replacement.predecessor_encode_job_id = predecessor.id
+      )
+      order by predecessor.created_at, predecessor.id, lineage.source_id
+    `);
+    const byJob = new Map<EncodeJobId, Set<string>>();
+    for (const { sourceId, jobId } of rows) {
+      const bindings = byJob.get(jobId) ?? new Set<string>();
+      for (const bindingId of selections.get(sourceId) ?? []) bindings.add(bindingId);
+      byJob.set(jobId, bindings);
+    }
+    return [...byJob].map(([id, bindingIds]) => ({ job: requireEncodeJob(reader, id), bindingIds: [...bindingIds] }));
+  }
+
+  function planArchiveReviewRearchiveWork(reader: CatalogReader, { prior, source }: RearchiveReviewContext,
+    plan: ArchiveReviewRearchivePlan, replacements: RearchiveDecisionRequest["replacementEncodes"]): RearchiveWorkPreview {
+    const affectedEncodeJobs = reader.select({ id: encodeJobs.id, status: encodeJobs.status, updatedAt: encodeJobs.updatedAt })
+      .from(encodeJobs).innerJoin(discSelections, eq(encodeJobs.discSelectionId, discSelections.id))
+      .where(and(eq(discSelections.originalDiscArchiveId, source.id), inArray(encodeJobs.status, ["queued", "running"])))
+      .orderBy(asc(encodeJobs.createdAt), asc(encodeJobs.id)).all()
+      .flatMap(({ id, status, updatedAt }) => status === "queued" || status === "running"
+        ? [{ id, status, revision: updatedAt.toISOString() }] : []);
+    const predecessors = rearchivePredecessors(reader, prior, plan);
+    const byId = new Map(predecessors.map((item) => [item.job.id, item]));
+    const profiles = predecessors.length > 0
+      ? reader.select().from(encodingProfiles).where(eq(encodingProfiles.mediaDomain, "dvd_video"))
+        .orderBy(asc(encodingProfiles.displayName), asc(encodingProfiles.id)).all()
+      : [];
+    const activeProfiles = new Set(profiles.filter((profile) => encodingProfileQueueBlockingReasons(profile).length === 0)
+      .map(({ id }) => id));
+    const priorProfiles = new Set(predecessors.map(({ job }) => job.encodingProfileId));
+    const jobs = new Set<EncodeJobId>();
+    const paths = new Set<string>();
+    const replacementEncodes = replacements.map((replacement) => {
+      const selected = byId.get(replacement.predecessorEncodeJobId);
+      if (!selected || !selected.bindingIds.includes(replacement.bindingId) || !isEncodeJobSafelyTerminal(selected.job)) {
+        throw new DomainInvariantError("A replacement must use an eligible predecessor and its proved fresh binding after the predecessor settles.");
+      }
+      if (replacement.encodingProfileId !== selected.job.encodingProfileId &&
+        !activeProfiles.has(replacement.encodingProfileId)) {
+        throw new DomainInvariantError("Choose the predecessor's Encoding Profile or an active DVD profile with supported settings.");
+      }
+      const validated = validateCorrectedEncodeReplacement(reader, replacement, selected.job);
+      if (jobs.has(selected.job.id) || paths.has(validated.outputPath)) {
+        throw new DomainInvariantError("Select each replacement predecessor and destination only once.");
+      }
+      jobs.add(selected.job.id);
+      paths.add(validated.outputPath);
+      return { ...replacement, replacesExistingOutput: validated.replacesExistingOutput };
+    });
+    return { affectedEncodeJobs, replacementEncodes,
+      replacementProfiles: profiles.filter(({ id }) => activeProfiles.has(id) || priorProfiles.has(id))
+        .map(({ id, displayName }) => ({ id, displayName, active: activeProfiles.has(id) })),
+      availableReplacements: predecessors.map(({ job, bindingIds }) => ({
+        predecessorEncodeJobId: job.id, bindingIds, status: job.status,
+        ready: isEncodeJobSafelyTerminal(job), encodingProfileId: job.encodingProfileId, outputPath: job.outputPath,
+        revision: job.updatedAt.toISOString(),
+      })),
+    };
+  }
+
+  const archiveReviewRearchive = createArchiveReviewRearchiveAccess(database, {
+    readPlayback: archivePlayback.readEncoding,
+    inspectFreshSource(reader, { source, fresh, prior, target }) {
+      const reasons = [...target.playback.admissionReasons];
+      if (reader.select({ id: originalDiscArchives.id }).from(originalDiscArchives)
+        .where(and(eq(originalDiscArchives.id, fresh.id), dvdRecoveryEvidenceMarkerCondition(reader, originalDiscArchives.id))).get() &&
+        !reasons.some(({ code }) => code === DVD_RECOVERY_EVIDENCE_ENCODING.code)) reasons.push(DVD_RECOVERY_EVIDENCE_ENCODING);
+      if (source.legacyCutoverPending || fresh.legacyCutoverPending) {
+        reasons.push({ code: "ARCHIVE_STAGED", message: "Complete migration for both archives before acceptance." });
+      }
+      if (acceptedRearchiveFrom(reader, source.id) !== null ||
+        (prior.playback.admissionReasons.length === 0 && source.catalogReviewOutcome === "reviewed_with_selections" &&
+          !reader.select({ id: discSelections.id }).from(discSelections)
+            .where(and(eq(discSelections.originalDiscArchiveId, source.id), eq(discSelections.isCatalogActive, true))).get())) {
+        reasons.push({ code: "REARCHIVE_SOURCE_SUPERSEDED", message: "The prior archive no longer has an adoptable source review." });
+      } else if (source.catalogReviewOutcome !== "reviewed_with_selections" && prior.playback.admissionReasons.length === 0) {
+        reasons.push({ code: "ARCHIVE_REVIEW_REQUIRED", message: "Complete review of the prior saved source before acceptance." });
+      }
+      if ([source.id, fresh.id].some((id) => findArchiveRecoveryRecord(reader, { originalDiscArchiveId: id })?.work != null)) {
+        reasons.push({ code: "RECOVERY_NOT_QUIESCENT", message: "Settle Archive Recovery work before accepting the fresh source." });
+      }
+      return reasons;
+    },
+    planWork: planArchiveReviewRearchiveWork,
+    adopt(transaction, { source, fresh, prior, target }, plan, work, timestamp) {
+      const capability = requireDvdEvidenceReplacementEncodingAvailable(transaction, fresh.id);
+      const scan = transaction.select({ scanData: detectedDiscs.scanData }).from(detectedDiscs)
+        .where(eq(detectedDiscs.id, fresh.detectedDiscId)).get()?.scanData;
+      const chapters = new Map(decodeDvdTitleMap(scan)?.titles.map((title) => [title.number, title.chapters]));
+      const mappingById = new Map(target.playback.items.map(({ mapping }) => [mapping.mappingId, mapping]));
+      const priorByMapping = new Map(prior.playback.items.map((binding) => [binding.mapping.mappingId,
+        prior.selectionIdsByBinding.get(binding.id)]));
+      const selections = new Map<string, DiscSelectionId>();
+      const selectionByBinding = new Map<string, DiscSelectionId>();
+      const linkedPrior = new Set<DiscSelectionId>();
+
+      for (const { bindingId, mappingId, playback } of plan.bindings) {
+        const mapping = requireRow(mappingById.get(mappingId), "reviewed Catalog mapping", mappingId);
+        const { titleNumber, chapterStart, chapterEnd } = playback;
+        const key = JSON.stringify([mapping.mediaItemId, titleNumber, chapterStart ?? 1, chapterEnd ?? chapters.get(titleNumber)]);
+        let selectionId = selections.get(key);
+        if (selectionId === undefined) {
+          selectionId = newId<DiscSelectionId>();
+          insertDiscSelection(transaction, { originalDiscArchiveId: fresh.id, mediaItemId: mapping.mediaItemId,
+            sourceIdentity: chapterStart === null || chapterEnd === null ? { kind: "dvd_title", titleNumber }
+              : { kind: "dvd_chapters", titleNumber, chapterStart, chapterEnd },
+            label: mapping.label ?? undefined,
+          }, selectionId, timestamp, { allowRearchiveAcceptance: true });
+          selections.set(key, selectionId);
+        }
+        selectionByBinding.set(bindingId, selectionId);
+        const priorSelectionId = priorByMapping.get(mappingId);
+        if (priorSelectionId && !linkedPrior.has(priorSelectionId)) {
+          transaction.insert(discSelectionSupersessions).values({
+            supersededDiscSelectionId: priorSelectionId, replacementDiscSelectionId: selectionId,
+            reason: "Re-archive Acceptance", createdAt: timestamp,
+          }).run();
+          linkedPrior.add(priorSelectionId);
+        }
+      }
+      archivePlayback.retain(transaction, source.id, timestamp, prior.playback);
+      transaction.update(discSelections).set({ isCatalogActive: false, updatedAt: timestamp })
+        .where(and(eq(discSelections.originalDiscArchiveId, source.id), eq(discSelections.isCatalogActive, true))).run();
+      transaction.update(originalDiscArchives).set({ updatedAt: nextCatalogMutationTimestamp(timestamp) })
+        .where(eq(originalDiscArchives.id, source.id)).run();
+      completeCatalogReviewTransition(transaction, fresh, fresh.updatedAt, "reviewed_with_selections", timestamp);
+      archivePlayback.recordAdoptedBindings(transaction, fresh.id, plan.bindings, timestamp);
+
+      const affectedEncodeJobs = work.affectedEncodeJobs.map(({ id }) => {
+        const job = requestEncodeJobCancellation(transaction, id, timestamp);
+        return { id: job.id, status: job.status };
+      });
+      const completedRevisionId = plan.expected.fresh.completedRevisionId!;
+      const replacementEncodeJobs = work.replacementEncodes.map((replacement) => {
+        const predecessor = requireEncodeJob(transaction, replacement.predecessorEncodeJobId);
+        const validated = validateCorrectedEncodeReplacement(transaction, replacement, predecessor);
+        const { bindingId } = replacement;
+        const selectionId = requireRow(selectionByBinding.get(bindingId), "adopted playback binding", bindingId);
+        const job = insertCorrectedEncodeReplacementJob(transaction, validated, fresh.id, capability, selectionId, timestamp,
+          { bindingId, completedRevisionId });
+        return { id: job.id, predecessorEncodeJobId: job.predecessorEncodeJobId, bindingId };
+      });
+      return { affectedEncodeJobs, replacementEncodeJobs };
+    },
+  });
   const seasonWorkspace = createSeasonWorkspaceReads(
     database, discCatalog.snapshot.readWithCarry, legacyCatalogMigration.stagedSourcesCurrent,
   );
   const artworkCache = createArtworkCache(database, normalizedDatabasePath);
   const access: LegacySidecarDataAccess = {
     archivePlayback: archivePlayback.access,
+    archiveReviewRearchive: archiveReviewRearchive.access,
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
     encodeOutputInspectionReceipts: createEncodeOutputInspectionReceiptAccess(sqlite, now),
@@ -16276,6 +16449,7 @@ export function createDataAccessInternal(
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
         discCatalog: discCatalog.snapshot,
         archivePlayback: archivePlayback.snapshot,
+        archiveReviewRearchive: archiveReviewRearchive.snapshot,
         discIdentification: {
           find: findDiscIdentification,
           findLookup: access.discIdentification.findLookup,
