@@ -15,18 +15,31 @@ it("resolves migrated selection, job and committed outcome IDs with the same sco
     const archive = await saveArchive();
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
       sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
+    const deletedSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 2 } });
+    const deletion = await fixture.run(["disc-selection", "preview", "delete", archive.id, deletedSelection.id]);
+    const reviewed = deletion.result as { catalogRevision: string; previewToken: string };
+    expect(await fixture.run(["disc-selection", "delete", archive.id, deletedSelection.id,
+      "--key", "synthetic-http-legacy.delete", "--revision", reviewed.catalogRevision,
+      "--preview-token", reviewed.previewToken, "--acknowledge"])).toMatchObject({ exitCode: 0, result: { deletionComplete: true } });
     const mutationKey = "synthetic-http-legacy.review";
     completeSyntheticLegacyReview(access, archive.id, mutationKey, fixture.mediaLibraryPath);
     const profile = access.encodingProfiles.create({ key: "synthetic-http-history", displayName: "Synthetic",
       mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
     const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
       outputPath: `${fixture.mediaLibraryPath}/synthetic-http-history.mkv` });
+    const claim = access.encodeJobs.claimNext("synthetic-history-worker")!;
+    const cancelKey = "synthetic-http-legacy.cancel";
+    const cancelled = access.encodeJobs.requestCancellation(job.id, cancelKey);
+    expect(cancelled.claimToken).toBe(claim.claimToken);
     const plan = await fixture.run(["legacy-catalog-migration", "plan"]);
     const { units } = plan.result as { units: unknown[] };
     expect((await fixture.run(["legacy-catalog-migration", "apply", "--json", JSON.stringify(units[0])])).exitCode).toBe(0);
     const cases = [
       ["legacy-selections", selection.id, 200], ["encode-jobs", job.id, 200],
       ["committed-outcomes", mutationKey, 200], ["legacy-selections", "synthetic-missing-selection", 404],
+      ["legacy-selections", deletedSelection.id, 200], ["committed-outcomes", deletedSelection.id, 200],
+      ["committed-outcomes", cancelKey, 200],
     ] as const;
     for (const [collection, historyId, status] of cases) {
       const query = new URLSearchParams({ collection, historyId });
@@ -34,7 +47,18 @@ it("resolves migrated selection, job and committed outcome IDs with the same sco
         { view: "history", id: archive.id }, () => access);
       const cli = await fixture.run(["archive-review", "history", archive.id, "--collection", collection, "--history-id", historyId]);
       expect(response.status).toBe(status);
-      expect(await response.json()).toEqual(cli.result);
+      const result = await response.json();
+      expect(result).toEqual(cli.result);
+      if (historyId === deletedSelection.id && collection === "legacy-selections") {
+        expect(result.items).toEqual([expect.objectContaining({ selection: expect.objectContaining({ id: historyId }),
+          migration: expect.objectContaining({ status: "historical", reason: "deleted_before_staging" }) })]);
+      }
+      if (historyId === cancelKey) {
+        const [receipt] = result.items;
+        expect(receipt.outcome).toMatchObject({ id: job.id, status: cancelled.status });
+        expect(receipt.outcome).not.toHaveProperty("claimToken");
+        expect(receipt.outcome).not.toHaveProperty("claimedBy");
+      }
     }
   } finally {
     access.close();

@@ -15,6 +15,7 @@ import { legacyArchiveLayout, legacyCatalogSourceRevision, readLegacyPlayback, r
 import { catalogDigest } from "./disc-catalog-roster.js";
 import { insertCatalogRevision, readDiscCatalogLayout, readRevision } from "./disc-catalog-store.js";
 import { readRetainedMediaHierarchy } from "./media-item-validation.js";
+import { readDeletedLegacySelections } from "./legacy-catalog-history.js";
 import { newId, requireRow } from "./persistence.js";
 import {
   discCatalogIdentificationSubjects, discCatalogs, discRecords, discSelections,
@@ -202,23 +203,29 @@ export function createLegacyCatalogMigrationAccess(
       }
       const conflictReason = !acceptedSubject && subjects.size > 1 ? "conflicting_subject" : null;
       const liveIds = new Set(rows.map(({ selection }) => selection.id));
-      const deleted = reader.select({ outcome: legacyCatalogSelectionLinks.outcome }).from(legacyCatalogSelectionLinks)
-        .where(inArray(legacyCatalogSelectionLinks.archiveId, archiveIds)).all()
-        .flatMap(({ outcome }): LegacyCatalogSelectionOutcome[] => liveIds.has(outcome.selectionId) ? [] : [{
-          selectionId: outcome.selectionId, archiveId: outcome.archiveId, mediaItemId: outcome.mediaItemId,
-          status: "historical", reason: "deleted_during_staging",
-        }]);
+      const deletedReceipts = readDeletedLegacySelections(reader, archiveIds);
+      const deleted = new Map(deletedReceipts.map(({ id, originalDiscArchiveId, mediaItemId }): [Selection["id"], LegacyCatalogSelectionOutcome] =>
+        [id, { selectionId: id, archiveId: originalDiscArchiveId, mediaItemId, status: "historical", reason: "deleted_before_staging" }]));
+      const stagedLinks = reader.select({ outcome: legacyCatalogSelectionLinks.outcome }).from(legacyCatalogSelectionLinks)
+        .where(inArray(legacyCatalogSelectionLinks.archiveId, archiveIds)).all();
+      for (const { outcome } of stagedLinks) {
+        const { selectionId, archiveId, mediaItemId } = outcome;
+        const reason = outcome.status === "historical" && outcome.reason === "deleted_before_staging"
+          ? outcome.reason : "deleted_during_staging";
+        deleted.set(selectionId, { selectionId, archiveId, mediaItemId, status: "historical", reason });
+      }
+      for (const id of liveIds) deleted.delete(id);
       const selections = [...outcomes.map((outcome): LegacyCatalogSelectionOutcome => {
         if (outcome.status !== "linked" || (!conflictReason && !conflicting.has(outcome.mappingId))) return outcome;
         const { selectionId, archiveId, mediaItemId } = outcome;
         return { selectionId, archiveId, mediaItemId, status: "unresolved", reason: conflictReason ?? "conflicting_mapping" };
-      }), ...deleted].sort((a, b) => a.selectionId.localeCompare(b.selectionId));
+      }), ...deleted.values()].sort((a, b) => a.selectionId.localeCompare(b.selectionId));
       const keptIds = new Set(selections.flatMap((outcome) => outcome.status === "linked" ? [outcome.mappingId] : []));
       const kept = possible.filter(({ value }) => keptIds.has(value.mappingId));
       const dispositions = kept.map(({ value }) => value);
       const unresolvedTitleIds = unresolvedTitles(layout, completed?.dispositions ?? dispositions);
       const sourceRevision = catalogDigest([
-        legacyCatalogSourceRevision(reader, archiveIds), layout, members, rows, [...titleEvidence], outcomes, selections,
+        legacyCatalogSourceRevision(reader, archiveIds), layout, members, rows, [...titleEvidence], outcomes, deletedReceipts, selections,
       ]);
       const eligibility = archives.flatMap((archive): LegacyCatalogMigrationUnit["eligibility"] => {
         const playback = playbackByArchive.get(archive.id);

@@ -40,7 +40,7 @@ export function completeSyntheticLegacyReview(
 ) {
   const [archive] = access.catalog.listOriginalDiscArchives({ ids: [archiveId] });
   const command = { action: "complete_review", outcome: "reviewed_with_selections", replacementEncodes: [],
-    catalogRevision: archive!.updatedAt.toISOString() } as const;
+    catalogRevision: archive!.updatedAt.toISOString() } satisfies Parameters<typeof previewCatalogReviewCompletion>[2];
   const { previewToken } = previewCatalogReviewCompletion(access, archiveId, command, mediaLibraryPath);
   return completeCatalogReview(access, archiveId, command, {
     mediaLibraryPath, mutationKey, previewToken, acknowledgedRevision: command.catalogRevision, acknowledge: true,

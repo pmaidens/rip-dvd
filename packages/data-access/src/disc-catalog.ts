@@ -290,7 +290,7 @@ export type LegacyCatalogSelectionOutcome = {
   archiveId: OriginalDiscArchiveId;
   mediaItemId: MediaItemId;
 } & (
-  | { status: "historical"; reason: "superseded" | "inactive" | "deleted_during_staging" }
+  | { status: "historical"; reason: "superseded" | "inactive" | "deleted_before_staging" | "deleted_during_staging" }
   | {
     status: "unresolved";
     reason: "incomparable_fingerprint" | "layout_unavailable" | "unsupported_tv_chapters"

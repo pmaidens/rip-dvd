@@ -8,6 +8,20 @@ export function legacyHistoryCollection(value: string) {
   return value === "legacy-selections" || value === "encode-jobs" || value === "committed-outcomes";
 }
 
+// Committed receipts predate the public history projection and can contain
+// worker credentials and filesystem identity records nested inside job results.
+const privateOutcomeFields = new Set([
+  "claimToken", "claimedBy", "partialCleanupClaimToken", "partialCleanupLeaseToken",
+  "replacementOutputIdentity", "outputValidationFilesystemIdentity", "partialCleanupOutputPath", "archivePath",
+]);
+
+function presentCommittedOutcome(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(presentCommittedOutcome);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).flatMap(([key, child]) =>
+    privateOutcomeFields.has(key) ? [] : [[key, presentCommittedOutcome(child)]]));
+}
+
 export function readLegacyArchiveHistory(
   snapshot: ConsistentReadAccess,
   id: OriginalDiscArchiveId,
@@ -30,7 +44,7 @@ export function readLegacyArchiveHistory(
 
   if (collection === "committed-outcomes") {
     return { collection, ...page(history.outcomes(id, historyId), (items) => items.map((item) => ({
-      ...item, recordedAt: item.recordedAt.toISOString(),
+      ...item, outcome: presentCommittedOutcome(item.outcome), recordedAt: item.recordedAt.toISOString(),
     }))) };
   }
   if (collection === "encode-jobs") {
@@ -46,7 +60,8 @@ export function readLegacyArchiveHistory(
       });
     }) };
   }
-  const selections = snapshot.catalog.listDiscSelections({ originalDiscArchiveId: id, includeHistorical: true })
+  const selections = [...history.deletedSelections(id),
+    ...snapshot.catalog.listDiscSelections({ originalDiscArchiveId: id, includeHistorical: true })]
     .filter((selection) => historyId === undefined || selection.id === historyId);
   const links = new Map(history.links(id).map((link) => [link.selectionId, link]));
   const ids = [...new Set([...selections.map((selection) => selection.id), ...links.keys()])]

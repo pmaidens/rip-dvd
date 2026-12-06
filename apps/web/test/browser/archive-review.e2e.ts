@@ -30,7 +30,7 @@ test("finds a historical Encode Job from a migrated Disc Selection", async ({ pa
     const mutationKey = `${fixture}-review`;
     const [review] = access.catalog.listOriginalDiscArchives({ ids: [archive.id] });
     const command = { action: "complete_review", outcome: "reviewed_with_selections", replacementEncodes: [],
-      catalogRevision: review!.updatedAt.toISOString() } as const;
+      catalogRevision: review!.updatedAt.toISOString() } satisfies Parameters<typeof previewCatalogReviewCompletion>[2];
     const mediaLibraryPath = resolve(root, "media");
     const { previewToken } = previewCatalogReviewCompletion(access, archive.id, command, mediaLibraryPath);
     completeCatalogReview(access, archive.id, command, {

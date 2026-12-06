@@ -67,7 +67,7 @@ export function serializeMediaItem(
   };
 }
 
-export function serializeDiscSelection(selection: DiscSelection) {
+export function serializeDiscSelection(selection: Pick<DiscSelection, "id" | "mediaItemId" | "sourceIdentity" | "label">) {
   return {
     id: selection.id,
     mediaItemId: selection.mediaItemId,

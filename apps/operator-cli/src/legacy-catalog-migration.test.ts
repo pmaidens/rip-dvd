@@ -102,10 +102,13 @@ it("does not use an unrelated inspection scan to construct a historical layout",
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
       sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
     inspectSql(cli.databasePath, (db) => {
-      db.prepare("UPDATE disc_inspections SET disc_record_id=NULL, media_capacity_bytes=NULL WHERE id=?")
-        .run(movie.inspection.id);
-      expect(db.prepare(`UPDATE disc_inspection_scans SET scan_data=json_set(scan_data,'$.contentId',?) WHERE disc_inspection_id=?`)
-        .run(`dvdmeta-sha256:${"e".repeat(64)}`, movie.inspection.id).changes).toBe(1);
+      db.prepare(`UPDATE disc_inspections SET disc_record_id=NULL, media_capacity_bytes=NULL,
+        settling_baseline_capacity_bytes=NULL, stable_observation_count=NULL, settling_quiet_window_started_at=NULL,
+        settling_started_at=NULL, settling_reset_count=NULL WHERE id=?`).run(movie.inspection.id);
+      db.prepare(`INSERT INTO disc_inspection_scans (disc_inspection_id, scan_data)
+        SELECT ?, json_set(scan_data, '$.contentId', ?) FROM detected_discs WHERE id=?
+        ON CONFLICT(disc_inspection_id) DO UPDATE SET scan_data=excluded.scan_data`)
+        .run(movie.inspection.id, `dvdmeta-sha256:${"e".repeat(64)}`, archive.detectedDiscId);
       db.prepare("UPDATE detected_discs SET scan_data=NULL WHERE id=?").run(archive.detectedDiscId);
     });
     const [unit] = await planFrom(cli);
