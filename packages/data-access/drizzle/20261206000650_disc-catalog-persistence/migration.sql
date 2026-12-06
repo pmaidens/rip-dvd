@@ -14,12 +14,14 @@ CREATE TABLE `disc_catalog_identification_subjects` (
 	`subject_revision` integer NOT NULL,
 	`media_item_id` text NOT NULL,
 	CONSTRAINT `fk_disc_catalog_identification_subjects_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_catalog_identification_subjects_media_item_id_media_items_id_fk` FOREIGN KEY (`media_item_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_disc_catalog_identification_subjects_media_item_id_media_items_id_fk` FOREIGN KEY (`media_item_id`) REFERENCES `media_items`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "disc_catalog_identification_subjects_disc_record_id_not_null" CHECK("disc_record_id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `disc_catalog_proposals` (
 	`id` text PRIMARY KEY,
-	`input` text NOT NULL
+	`input` text NOT NULL,
+	CONSTRAINT "disc_catalog_proposals_id_not_null" CHECK("id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `disc_catalog_revisions` (
@@ -36,7 +38,8 @@ CREATE TABLE `disc_catalog_revisions` (
 	`reason` text,
 	`created_at` integer NOT NULL,
 	CONSTRAINT `fk_disc_catalog_revisions_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_catalog_revisions_previous_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`previous_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_disc_catalog_revisions_previous_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`previous_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "disc_catalog_revisions_id_not_null" CHECK("id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `disc_catalogs` (
@@ -45,7 +48,8 @@ CREATE TABLE `disc_catalogs` (
 	`completed_revision_id` text,
 	CONSTRAINT `fk_disc_catalogs_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
 	CONSTRAINT `fk_disc_catalogs_draft_revision_disc_catalog_revisions_id_fk` FOREIGN KEY (`draft_revision`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_disc_catalogs_completed_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`completed_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_disc_catalogs_completed_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`completed_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "disc_catalogs_disc_record_id_not_null" CHECK("disc_record_id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `episode_roster_metadata` (
@@ -54,14 +58,16 @@ CREATE TABLE `episode_roster_metadata` (
 	`tmdb_episode_id` integer UNIQUE,
 	`snapshot_ref` text,
 	CONSTRAINT `fk_episode_roster_metadata_episode_id_media_items_id_fk` FOREIGN KEY (`episode_id`) REFERENCES `media_items`(`id`) ON DELETE CASCADE,
-	CONSTRAINT `fk_episode_roster_metadata_snapshot_ref_tmdb_roster_snapshots_id_fk` FOREIGN KEY (`snapshot_ref`) REFERENCES `tmdb_roster_snapshots`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_episode_roster_metadata_snapshot_ref_tmdb_roster_snapshots_id_fk` FOREIGN KEY (`snapshot_ref`) REFERENCES `tmdb_roster_snapshots`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "episode_roster_metadata_episode_id_not_null" CHECK("episode_id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `legacy_catalog_associations` (
 	`archive_id` text PRIMARY KEY,
 	`disc_record_id` text,
 	CONSTRAINT `fk_legacy_catalog_associations_archive_id_original_disc_archives_id_fk` FOREIGN KEY (`archive_id`) REFERENCES `original_disc_archives`(`id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_legacy_catalog_associations_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_legacy_catalog_associations_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "legacy_catalog_associations_archive_id_not_null" CHECK("archive_id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `legacy_catalog_association_epoch` (
@@ -73,7 +79,8 @@ CREATE TABLE `legacy_catalog_association_epoch` (
 CREATE TABLE `legacy_catalog_layouts` (
 	`disc_record_id` text PRIMARY KEY,
 	`value` text NOT NULL,
-	CONSTRAINT `fk_legacy_catalog_layouts_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_legacy_catalog_layouts_disc_record_id_disc_records_id_fk` FOREIGN KEY (`disc_record_id`) REFERENCES `disc_records`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "legacy_catalog_layouts_disc_record_id_not_null" CHECK("disc_record_id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `legacy_catalog_migration_receipts` (
@@ -91,12 +98,14 @@ CREATE TABLE `legacy_catalog_selection_links` (
 	`catalog_revision_id` text,
 	`outcome` text NOT NULL,
 	CONSTRAINT `fk_legacy_catalog_selection_links_archive_id_legacy_catalog_associations_archive_id_fk` FOREIGN KEY (`archive_id`) REFERENCES `legacy_catalog_associations`(`archive_id`) ON DELETE RESTRICT,
-	CONSTRAINT `fk_legacy_catalog_selection_links_catalog_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`catalog_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT
+	CONSTRAINT `fk_legacy_catalog_selection_links_catalog_revision_id_disc_catalog_revisions_id_fk` FOREIGN KEY (`catalog_revision_id`) REFERENCES `disc_catalog_revisions`(`id`) ON DELETE RESTRICT,
+	CONSTRAINT "legacy_catalog_selection_links_selection_id_not_null" CHECK("selection_id" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE `tmdb_roster_snapshots` (
 	`id` text PRIMARY KEY,
-	`value` text NOT NULL
+	`value` text NOT NULL,
+	CONSTRAINT "tmdb_roster_snapshots_id_not_null" CHECK("id" is not null)
 );
 --> statement-breakpoint
 CREATE INDEX `disc_catalog_dispositions_episode_idx` ON `disc_catalog_dispositions` (`episode_id`,`revision_id`);--> statement-breakpoint
