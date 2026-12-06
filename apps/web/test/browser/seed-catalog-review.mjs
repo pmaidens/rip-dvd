@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
 import { mock } from "node:test";
+import { createRawDvdContentIdHasher } from "@rip-dvd/data-access/dvd-content-id";
 import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
 
 import {
@@ -788,6 +789,11 @@ function createEncodeQueueSelection({ key, label, title, titleNumber = 1 }) {
   const mediaCapacityBytes = 4096;
   const titles = Array.from({ length: titleNumber }, (_, index) => detailedTitle(index + 1, 5400, 14));
   const fingerprint = createDvdMetadataFingerprint({ sizeBytes: mediaCapacityBytes, volumeLabel: label, titles });
+  const image = Buffer.alloc(mediaCapacityBytes);
+  image.write(key);
+  const contentId = createRawDvdContentIdHasher(mediaCapacityBytes);
+  contentId.update(image);
+  const archivePath = join(originalsLibraryPath, `${key}.iso`);
   const observation = { opticalDriveId: drive.id, mediaGeneration: key, mediaCapacityBytes };
   mock.timers.enable({ apis: ["Date"], now: Date.now() });
   try {
@@ -807,8 +813,9 @@ function createEncodeQueueSelection({ key, label, title, titleNumber = 1 }) {
     const inspection = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id, publishScanned: true });
     access.archiveRequests.create({ detectedDiscId: disc.id });
     const archiveClaim = access.archiveJobs.startForInspection(inspection.id, `${key}-copy`);
+    writeFileSync(archivePath, image);
     const job = access.archiveJobs.publish(archiveClaim, {
-      archivePath: join(originalsLibraryPath, `${key}.iso`), sizeBytes: mediaCapacityBytes,
+      archivePath, sizeBytes: mediaCapacityBytes,
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidence({
         reportedSizeBytes: mediaCapacityBytes,
         endpointProof: {
@@ -819,6 +826,14 @@ function createEncodeQueueSelection({ key, label, title, titleNumber = 1 }) {
       }),
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-queue-copy"),
     });
+    // Keep the inspection fingerprint and supply the archive's reconciled raw identity.
+    const fixtureDatabase = new DatabaseSync(databasePath);
+    try {
+      fixtureDatabase.prepare("INSERT INTO original_disc_archive_content_ids (original_disc_archive_id, content_id) VALUES (?, ?)")
+        .run(job.originalDiscArchiveId, contentId.digest());
+    } finally {
+      fixtureDatabase.close();
+    }
     const item = access.catalog.createMediaItem({ kind: "movie", title, year: 2026 });
     const selection = access.catalog.createDiscSelection({
       originalDiscArchiveId: job.originalDiscArchiveId, mediaItemId: item.id,

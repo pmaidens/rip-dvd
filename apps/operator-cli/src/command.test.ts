@@ -2210,9 +2210,10 @@ it("inspects full attempts and keeps request intent separate from job attempts",
 it("reports encode action eligibility and correction evidence through the public command", async () => {
   const current = fixture();
   const { access, selection, profile } = await seedReviewedMovieEncoding(current);
+  const outputPath = join(current.mediaLibraryPath, "synthetic-output.mkv");
   const job = access.encodeJobs.enqueue({
     discSelectionId: selection.id, encodingProfileId: profile.id,
-    outputPath: "/synthetic/output.mkv",
+    outputPath,
   });
   access.close();
 
@@ -2233,7 +2234,7 @@ it("reports encode action eligibility and correction evidence through the public
     ]),
   } });
   const serializedResult = JSON.stringify(result.result);
-  expect(serializedResult).not.toContain("/synthetic/output.mkv");
+  expect(serializedResult).not.toContain(outputPath);
   expect(serializedResult).not.toContain("outputValidationFilesystemIdentity");
 
   const writer = current.openAccess();
