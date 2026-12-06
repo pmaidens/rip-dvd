@@ -57,6 +57,12 @@ async function resolveAtWidth(
       const asset = discovery.state === "published" ? discovery.version.providerAssetId : discovery.input.providerAssetId;
       if (cache.isWithdrawn(asset)) return { state: "withdrawn" as const };
       const published = discovery.state === "published" ? discovery.version : await cache.publishVersion(discovery.input, discovery.bytes);
+      if (refreshFailure) {
+        // A usable image can cover this read while an incomplete ranking remains eligible for discovery.
+        const current = await readCachedArtwork(cache, cache.findDefault(slot, width));
+        if (current?.state === "available") return current;
+        return await cache.hasFile(published.versionId) ? availableArtwork(published) : { state: "missing_file" };
+      }
       cache.recordDefaultDiscovery(slot, { ...discovery.range, checkedAt, result: "available", versionId: published.versionId });
     } else if (discovery.state === "no_asset" || discovery.state === "withdrawn" || discovery.state === "unsuitable") {
       const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
@@ -194,17 +200,10 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
     return response(poster, poster.state === "available" ? await resolveLogo() : { state: poster.state }, restoration);
   }
 
-  const showPoster = { ...subject, kind: "poster" as const };
-  async function resolvePoster() {
-    if (seasonNumber !== null) {
-      const season = await resolveSlot({ ...showPoster, seasonNumber }, posterWidth);
-      if (season.state === "available") return season;
-      const show = await resolveSlot(showPoster, posterWidth);
-      return show.state === "available" || season.state === "no_asset" ? show : season;
-    }
-    return resolveSlot(showPoster, posterWidth);
-  }
-  const [poster, logo] = await Promise.all([resolvePoster(), resolveLogo()]);
+  const [poster, logo] = await Promise.all([
+    resolvePoster({ ...subject, kind: "poster" }, seasonNumber, (slot) => resolveSlot(slot, posterWidth)),
+    resolveLogo(),
+  ]);
   return response(poster, logo);
 }
 

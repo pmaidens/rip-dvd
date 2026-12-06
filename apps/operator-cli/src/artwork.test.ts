@@ -262,6 +262,8 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
       poster: { state: "available", provenance: { subject: { seasonNumber: 3 } } },
     } });
     expect(seasonThreeDiscoveries).toBe(1);
+    await show(seasonThreeId);
+    expect(seasonThreeDiscoveries).toBe(2);
   } finally {
     access.close();
     fixture.dispose();

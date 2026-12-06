@@ -177,7 +177,8 @@ it("projects only permitted cached artwork for the terminal outcome through the 
   try {
     const { drive, disc, inspection } = inspectSyntheticDvd(access, { driveName: "last-outcome-artwork" });
     const tmdbId = 2094;
-    identifySyntheticOutcomeDisc(access, inspection.discRecordId!, tmdbId);
+    const recordId = inspection.discRecordId!;
+    identifySyntheticOutcomeDisc(access, recordId, tmdbId);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(inspection.completedAt!);
     access.archiveRequests.create({ detectedDiscId: disc.id });
@@ -206,6 +207,24 @@ it("projects only permitted cached artwork for the terminal outcome through the 
     expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({ result: { drives: [{
       lastOutcome: { status: "Archive failed", target: { kind: "archive-requests", id: claim.archiveRequestId }, artwork: reference },
     }] } });
+
+    vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
+    async function change(action: string, revision: number, choice: object = {}) {
+      expect(await fixture.run(["artwork", action, recordId, "--key", `synthetic-last-outcome-${action}`, "--json",
+        JSON.stringify({ expectedSubjectRevision: 1, expectedArtworkRevision: revision, ...choice })]))
+        .toMatchObject({ exitCode: 0, result: { artworkRevision: revision + 1 } });
+    }
+    await change("use-generic", 0);
+    await expectArtwork(null);
+    const defaultFile = await access.artworkCache.readFile(version.versionId);
+    const pinned = await access.artworkCache.publishVersion({ ...version, providerAssetId: "/synthetic-outcome-alternate.png" },
+      defaultFile!.bytes);
+    await change("select", 1, { versionId: pinned.versionId });
+    await expectArtwork({ versionId: pinned.versionId, url: `/api/artwork/media/${pinned.versionId}` });
+    rmSync(join(dirname(fixture.databasePath), "artwork", "v1", pinned.versionId.slice(0, 2), pinned.versionId));
+    await expectArtwork(null);
+    await change("reset", 2);
+    await expectArtwork(reference);
 
     vi.stubEnv("TMDB_ARTWORK_PERMISSION", "false");
     await expectArtwork(null);
