@@ -17,6 +17,7 @@ import {
 } from "./season-workspace-query.js";
 import {
   readWorkspaceProposal, type WorkspaceProposal, type WorkspaceProposalEdit,
+  type ReadEpisodeMetadataConflicts,
 } from "./season-workspace-proposal.js";
 
 type Mapping = Extract<TitleDisposition, { action: "map" }>;
@@ -134,7 +135,7 @@ function titleRows(state: DiscCatalogState, proposal: WorkspaceProposal) {
       state: reviewRequiredDispositions.length || proposal?.overlapTitleIds.has(id) || proposal?.header.sourceIssue?.layoutTitleIds.includes(id) ||
         proposedDispositions.some((edit) =>
         proposal?.evidenceNeedsReview || edit.targetNeedsReview ||
-        edit.targetEpisode?.conflicts.length || (edit.targetEpisode?.id && proposal?.needsOverlapReview.has(edit.targetEpisode.id)))
+        (edit.targetEpisode?.id && proposal?.needsOverlapReview.has(edit.targetEpisode.id)))
         ? "needs_mapping_review" as const
         : unresolved.has(id) || effective.length === 0
           ? proposedDispositions.length ? "proposed" as const : "unresolved" as const
@@ -216,15 +217,24 @@ function pageCollection<T>(
   }
 }
 
-function episodeNumberConflicts(episodes: readonly Episode[]) {
+function indexEpisodeMetadataConflicts(roster: SeasonRoster | null): ReadEpisodeMetadataConflicts {
+  if (!roster) return () => [];
   const numbered = new Map<number, MediaItemId[]>();
-  for (const { id, episodeNumber } of episodes) {
+  for (const { id, episodeNumber } of roster.episodes) {
     if (episodeNumber === null) continue;
     const existing = numbered.get(episodeNumber);
     if (existing) existing.push(id);
     else numbered.set(episodeNumber, [id]);
   }
-  return numbered;
+  return ({ id, episodeNumber, seasonNumber }) => {
+    const duplicates = episodeNumber === null ? [] : (numbered.get(episodeNumber) ?? []).filter((candidate) => candidate !== id);
+    return [
+      ...(episodeNumber === null ? [{ code: "EPISODE_NUMBER_MISSING", affectedIds: [id] }] : []),
+      ...(duplicates.length ? [{ code: "EPISODE_NUMBER_CONFLICT", affectedIds: [id, ...duplicates] }] : []),
+      ...(seasonNumber !== null && seasonNumber !== roster.season.seasonNumber
+        ? [{ code: "EPISODE_SEASON_NUMBER_CONFLICT", affectedIds: [id, roster.season.id] }] : []),
+    ];
+  };
 }
 
 function episodeCode(season: number | null, episode: number | null) {
@@ -245,18 +255,13 @@ function readEpisodePage(
   roster: SeasonRoster,
   episodes: readonly Episode[],
   proposal: WorkspaceProposal,
+  readMetadataConflicts: ReadEpisodeMetadataConflicts,
+  archivesByDisc: ReadonlyMap<string, readonly string[]>,
 ) {
   if (episodes.length === 0) return [];
   const other = access.discCatalog.readEpisodeCoverage(episodes.map(({ id }) => id))
     .filter(({ discRecordId }) => discRecordId !== state.discRecordId)
     .sort((left, right) => left.discRecordId.localeCompare(right.discRecordId) || left.mappingId.localeCompare(right.mappingId));
-  const archivesByDisc = new Map<string, string[]>();
-  const links = access.seasonWorkspace.readSavedArchives([...new Set(other.map(({ discRecordId }) => discRecordId))]);
-  for (const { id, discRecordId } of links) {
-    const ids = archivesByDisc.get(discRecordId);
-    if (ids) ids.push(id);
-    else archivesByDisc.set(discRecordId, [id]);
-  }
   const otherByEpisode = groupById(other, ({ episodeId }) => episodeId);
   const completed = indexEpisodeMappings(state.completed?.dispositions ?? []);
   const draft = indexEpisodeMappings(state.draft?.dispositions ?? []);
@@ -265,7 +270,6 @@ function readEpisodePage(
     edit.targetEpisode?.id
       ? [{ ...edit, episodeId: edit.targetEpisode.id }]
       : []) ?? [], ({ episodeId }) => episodeId);
-  const numbered = episodeNumberConflicts(roster.episodes);
   const migrationIssues = groupById(
     access.seasonWorkspace.readUncertainSources(episodes.map(({ id }) => id)), ({ mediaItemId }) => mediaItemId,
   );
@@ -284,14 +288,8 @@ function readEpisodePage(
     const alternateSources = recordedSources.map((source) => ({
       ...source, savedArchiveIds: archivesByDisc.get(source.discRecordId) ?? [],
     }));
-    const duplicateNumber = episodeNumber === null ? [] : (numbered.get(episodeNumber) ?? []).filter((candidate) => candidate !== id);
     const uncertainSources = migrationIssues.get(id) ?? [];
-    const metadataConflicts = [
-      ...(episodeNumber === null ? [{ code: "EPISODE_NUMBER_MISSING", affectedIds: [id] }] : []),
-      ...(duplicateNumber.length ? [{ code: "EPISODE_NUMBER_CONFLICT", affectedIds: [id, ...duplicateNumber] }] : []),
-      ...(episode.seasonNumber !== null && episode.seasonNumber !== roster.season.seasonNumber
-        ? [{ code: "EPISODE_SEASON_NUMBER_CONFLICT", affectedIds: [id, roster.season.id] }] : []),
-    ];
+    const metadataConflicts = readMetadataConflicts(episode);
     const conflicts = [
       ...metadataConflicts,
       ...(currentDisc.needsReview.length
@@ -375,9 +373,10 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   }
   const seasonId = season?.id ?? null;
   const roster = seasonId ? context?.roster?.season.id === seasonId ? context.roster : access.discCatalog.readRoster(seasonId) : null;
+  const readMetadataConflicts = indexEpisodeMetadataConflicts(roster);
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
   const proposal = season?.state === "conflicting" ? null
-    : readWorkspaceProposal(access, state, seasonNumber, roster, subject.resolved ?? proposedSubjectId);
+    : readWorkspaceProposal(access, state, seasonNumber, roster, subject.resolved ?? proposedSubjectId, readMetadataConflicts);
   const titles = query.collection === "roster" ? [] : nameDispositions(access, titleRows(state, proposal));
   const migrationIssues = state.migrationIssues.map((issue) => ({ kind: "legacy_issue" as const, ...issue }));
   const coverage = seasonId ? access.seasonWorkspace.readCoverageSummary(state.discRecordId, seasonId) : null;
@@ -394,7 +393,10 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
     ? pageCollection(query, cursor, seasonId, roster || proposedCount ? evidenceBinding([
       ...revisionValues, roster?.rosterRevision, coverage?.revision,
     ]) : null, approvedCount + proposedCount, (offset, end) => [
-      ...(roster ? readEpisodePage(access, state, roster, roster.episodes.slice(offset, end), proposal) : []),
+      ...(roster && coverage ? readEpisodePage(
+        access, state, roster, roster.episodes.slice(offset, end), proposal, readMetadataConflicts,
+        coverage.archivesByDisc,
+      ) : []),
       ...(proposal && end > approvedCount
         ? proposedEpisodeRows(proposal, seasonNumber, Math.max(0, offset - approvedCount), end - approvedCount) : []),
     ], "SEASON_ROSTER_UNAVAILABLE")

@@ -139,6 +139,14 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
     } finally {
       sqlite.close();
     }
+    expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { seasonId } } },
+    });
+    const archivedPage = await run(laterId, "--limit", "1");
+    expect(archivedPage).toMatchObject({ exitCode: 0, result: { page: { items: [{
+      id: arrival, coverage: { alternateSources: [{ savedArchiveIds: [archiveId] }] },
+    }] } } });
+    const { page: { nextCursor: archivedCursor } } = archivedPage.result as { page: { nextCursor: string } };
     const archiveTitle = { kind: "dvd_title", titleNumber: 1 } as const;
     const priorSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: arrival, sourceIdentity: archiveTitle });
     const archiveRevision = () => access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt;
@@ -175,7 +183,7 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
         { id: gap, coverage: { status: "proposed", currentDisc: { completed: [], draft: [{ mediaItemId: gap }] } } },
       ] },
     } });
-    expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({ exitCode: 0 });
+    expect(await run(laterId, "--limit", "1", "--cursor", archivedCursor)).toMatchObject({ exitCode: 0 });
 
     const legacyReadback = new DatabaseSync(fixture.databasePath);
     try {
@@ -188,10 +196,19 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
     } finally {
       legacyReadback.close();
     }
-    expect(await run(laterId)).toMatchObject({ exitCode: 0, result: {
+    expect(await run(laterId, "--limit", "1", "--cursor", archivedCursor)).toMatchObject({
+      exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { seasonId } } },
+    });
+    const legacyPage = await run(laterId, "--limit", "1");
+    expect(legacyPage).toMatchObject({ exitCode: 0, result: {
       roster: { episodeCount: 2, coveredByOtherDiscs: 1 },
       page: { items: [
         { id: arrival, coverage: { status: "cataloged_elsewhere", uncertainSources: [] } },
+      ] },
+    } });
+    const { page: { nextCursor: legacyCursor } } = legacyPage.result as { page: { nextCursor: string } };
+    expect(await run(laterId, "--limit", "1", "--cursor", legacyCursor)).toMatchObject({ exitCode: 0, result: {
+      page: { items: [
         { id: gap, coverage: { status: "missing", uncertainSources: [{
           discRecordId: firstId, archiveId, selectionId: correctedLegacy.id, reason: "unsupported_tv_chapters",
         }] } },
@@ -207,7 +224,7 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
     const completed = access.discCatalog.save({
       ...completion, mutationKey: "synthetic-correction-complete", previewToken, acknowledge: true,
     });
-    expect(await run(laterId, "--limit", "1", "--cursor", nextCursor)).toMatchObject({
+    expect(await run(laterId, "--limit", "1", "--cursor", legacyCursor)).toMatchObject({
       exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { seasonId } } },
     });
     expect(await run(laterId)).toMatchObject({ exitCode: 0, result: {
@@ -468,6 +485,43 @@ it("names proposed roster entries and matches adopted Episodes by provider ident
         conflicts: [{ code: "EPISODE_PROVIDER_IDENTITY_CONFLICT", affectedIds: [episode!.id] }],
       }] },
     } });
+
+    // A retained Episode can predate the requirement for an approved number.
+    const legacy = new DatabaseSync(fixture.databasePath);
+    try {
+      legacy.exec("BEGIN");
+      const guard = legacy.prepare(
+        "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'media_items_tv_update'",
+      ).get()?.sql;
+      if (typeof guard !== "string") throw new Error("Expected the TV Media Item update guard");
+      legacy.exec("DROP TRIGGER media_items_tv_update");
+      legacy.prepare("UPDATE media_items SET episode_number = NULL WHERE id = ?").run(episode!.id);
+      legacy.exec(guard);
+      legacy.exec("COMMIT");
+    } finally {
+      legacy.close();
+    }
+    const malformedRoster = access.discCatalog.readRoster(adopted.seasonId!);
+    const malformed = { ...continuing, season: { seasonId: adopted.seasonId!, expectedRosterRevision: malformedRoster.rosterRevision } };
+    const direct = { ...malformed, rosterChanges: undefined, edits: [{
+      ...input.edits[0], target: { episodeId: episode!.id },
+    }] };
+    const conflict = { code: "EPISODE_NUMBER_MISSING", affectedIds: [episode!.id] };
+    for (const proposal of [direct, malformed]) {
+      const proposalRef = access.discCatalog.recordProposal(proposal);
+      expect(await run("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+        proposal: { proposalRef, status: "needs_review" },
+        page: { items: [{ state: "needs_mapping_review", proposedDispositions: [{
+          targetNeedsReview: true, targetEpisode: { id: episode!.id, episodeNumber: null, conflicts: [conflict] },
+        }] }] },
+      } });
+      expect(await run()).toMatchObject({ exitCode: 0, result: {
+        page: { items: [{ id: episode!.id, metadata: { ambiguity: [conflict] }, coverage: { status: "conflicting" } }] },
+      } });
+      expect(() => access.discCatalog.save({
+        ...proposal, mutationKey: "synthetic-reject-legacy-episode",
+      })).toThrow(expect.objectContaining({ code: "TV_HIERARCHY_INVALID" }));
+    }
   } finally {
     access.close();
     fixture.dispose();

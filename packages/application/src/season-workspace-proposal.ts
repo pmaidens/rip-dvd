@@ -17,6 +17,8 @@ interface ProposedEpisode {
   conflicts: { code: string; affectedIds: MediaItemId[] }[];
 }
 
+export type ReadEpisodeMetadataConflicts = (episode: SeasonRoster["episodes"][number]) => ProposedEpisode["conflicts"];
+
 export type WorkspaceProposalEdit = ProposalEdit & {
   targetEpisode: ProposedEpisode | null;
   targetName: string | null;
@@ -29,6 +31,7 @@ export function readWorkspaceProposal(
   seasonNumber: number | null,
   roster: SeasonRoster | null,
   knownSubjectId: MediaItemId | null,
+  readMetadataConflicts: ReadEpisodeMetadataConflicts,
 ) {
   const identification = state.identification.identity;
   if (!identification || !state.layout || (state.completed && !state.draft)) return null;
@@ -85,9 +88,10 @@ export function readWorkspaceProposal(
       const adoptedId = adoptedByProviderId.get(entry.tmdbEpisodeId);
       proposedEpisodes.set(entry.entryId, {
         clientRef: entry.entryId, id: existing?.id ?? null, name: existing?.title ?? entry.title,
-        episodeNumber: existing?.episodeNumber ?? entry.episodeNumber, missingName: existing?.missingName ?? false,
+        episodeNumber: existing ? existing.episodeNumber : entry.episodeNumber, missingName: existing?.missingName ?? false,
         source: "tmdb", provider: { ...provenance, entry },
-        conflicts: !existing && adoptedId ? [{ code: "EPISODE_PROVIDER_IDENTITY_CONFLICT", affectedIds: [adoptedId] }] : [],
+        conflicts: existing ? readMetadataConflicts(existing)
+          : adoptedId ? [{ code: "EPISODE_PROVIDER_IDENTITY_CONFLICT", affectedIds: [adoptedId] }] : [],
       });
     }
   }
@@ -134,14 +138,17 @@ export function readWorkspaceProposal(
     const target = edit.target;
     if ("clientRef" in target) {
       const targetEpisode = proposedEpisodes.get(target.clientRef) ?? null;
-      return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null, targetNeedsReview: !targetEpisode }];
+      return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null,
+        targetNeedsReview: !targetEpisode || targetEpisode.conflicts.length > 0 }];
     }
     const existing = episodesById.get(target.episodeId);
     const targetEpisode = existing ? {
       clientRef: existing.id, id: existing.id, name: existing.title, episodeNumber: existing.episodeNumber,
-      missingName: existing.missingName, source: existing.provider ? "tmdb" as const : "local" as const, provider: null, conflicts: [],
+      missingName: existing.missingName, source: existing.provider ? "tmdb" as const : "local" as const, provider: null,
+      conflicts: readMetadataConflicts(existing),
     } : null;
-    return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null, targetNeedsReview: !targetEpisode }];
+    return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null,
+      targetNeedsReview: !targetEpisode || targetEpisode.conflicts.length > 0 }];
   });
   const proposalSources = changes.kind === "tv_show" ? access.seasonWorkspace.checkTvProposal({
     layout: state.layout,
@@ -165,7 +172,8 @@ export function readWorkspaceProposal(
   const overlapTitleIds = new Set(overlapConflicts.map(({ layoutTitleId }) => layoutTitleId));
   const unresolvedTargets = edits.some(({ targetNeedsReview }) => targetNeedsReview);
   const evidenceNeedsReview = subjectNeedsReview || snapshotNeedsReview;
-  const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || entries.some(({ conflicts }) => conflicts.length)
+  const rosterNeedsReview = [...proposedEpisodes.values()].some(({ conflicts }) => conflicts.length > 0);
+  const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || rosterNeedsReview
     ? "needs_review" as const : "proposed" as const;
 
   return {

@@ -7,7 +7,7 @@ import type {
   DiscCatalogExpected, DiscCatalogKind, DiscCatalogRevision, EpisodeOverlapReview, LegacyCatalogMigrationUnit, TmdbRosterSnapshot,
 } from "../disc-catalog.js";
 import { DiscCatalogError } from "../errors.js";
-import type { DiscIdentificationDecision, DiscRecordId, MediaItemId } from "../types.js";
+import type { DiscIdentificationDecision, DiscRecordId, MediaItemId, OriginalDiscArchiveId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { checkProposedTvSources, evaluateAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { episodeCoverage, reviewContext } from "./disc-catalog-store.js";
@@ -93,12 +93,12 @@ export function createSeasonWorkspaceReads(
         "id" in selector ? eq(mediaItems.id, selector.id) : eq(mediaItems.seasonNumber, selector.number),
       )).orderBy(asc(mediaItems.id)).all();
     },
-    readSavedArchives: (discRecordIds: readonly DiscRecordId[]) => readDiscCatalogArchiveLinks(reader, discRecordIds),
     readCoverageSummary(discRecordId: DiscRecordId, seasonId: MediaItemId) {
       const coverage = reader.select({
         episodeId: mediaItems.id,
-        otherDiscs: sql<number>`count(distinct case when ${discCatalogs.discRecordId} <> ${discRecordId}
-          then ${discCatalogs.discRecordId} end)`,
+        otherDiscs: sql<string>`json_group_array(distinct ${discCatalogs.discRecordId})
+          filter (where ${discCatalogs.discRecordId} <> ${discRecordId})`
+          .mapWith((value) => JSON.parse(String(value)) as DiscRecordId[]),
         references: sql<string>`group_concat(
           json_array(${discCatalogs.discRecordId}, ${discCatalogs.completedRevisionId},
             json_extract(${discCatalogDispositions.value}, '$.mappingId'))
@@ -112,16 +112,25 @@ export function createSeasonWorkspaceReads(
         .all();
       const revision = createHash("sha256");
       let coveredByOtherDiscs = 0;
+      const otherDiscIds = new Set<DiscRecordId>();
       for (const { episodeId, otherDiscs, references } of coverage) {
         revision.update(JSON.stringify([episodeId, references]));
-        if (otherDiscs !== 0) coveredByOtherDiscs++;
+        if (otherDiscs.length) coveredByOtherDiscs++;
+        for (const id of otherDiscs) otherDiscIds.add(id);
+      }
+      const links = readDiscCatalogArchiveLinks(reader, [...otherDiscIds]);
+      const archivesByDisc = new Map<DiscRecordId, OriginalDiscArchiveId[]>();
+      for (const { id, discRecordId: sourceDiscId } of links) {
+        const archives = archivesByDisc.get(sourceDiscId);
+        if (archives) archives.push(id);
+        else archivesByDisc.set(sourceDiscId, [id]);
       }
       const uncertain = legacySelectionSources(reader)
         .innerJoin(mediaItems, eq(mediaItems.id, discSelections.mediaItemId))
         .where(and(eq(mediaItems.parentId, seasonId), eq(mediaItems.kind, "episode"), unresolvedLegacySource))
         .orderBy(asc(legacyCatalogSelectionLinks.selectionId)).all();
-      revision.update(JSON.stringify(uncertain));
-      return { revision: revision.digest("hex"), coveredByOtherDiscs };
+      revision.update(JSON.stringify([links, uncertain]));
+      return { revision: revision.digest("hex"), coveredByOtherDiscs, archivesByDisc };
     },
     readUncertainSources(episodeIds: readonly MediaItemId[]) {
       return legacySelectionSources(reader)
