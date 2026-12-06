@@ -1,5 +1,5 @@
 import { PageLoading } from "../../components/page-loading";
 
 export default function Loading() {
-  return <PageLoading label="catalog review" />;
+  return <PageLoading label="Disc Catalogs" />;
 }

@@ -1,3 +1,4 @@
+import { createApplicationOperations } from "@rip-dvd/application";
 import { encodeContender } from "./encode-concurrency.test-support.js";
 import { recordSyntheticRecoveryStorage } from "./encode-source-decision.test-support.js";
 import { afterEach, expect, it } from "vitest";
@@ -12,8 +13,9 @@ const contender = (data: Record<string, unknown>) => encodeContender(new URL("..
 it.each(["claim-first", "withdraw-first"])("serializes acceptance withdrawal and claim at the exact transaction boundary, %s", async (order) => {
   const fixture = createOperatorWorkflowFixture(); fixtures.push(fixture);
   const seeded = await seedEncodeClaim(fixture, {});
-  const preview = (await fixture.run(["catalog-review", "preview-withdrawal", seeded.archive.id,
-    "--accepted-decision-id", seeded.expectedSourceDecision.acceptanceIdentity!])).result as { previewToken: string };
+  const preview = await createApplicationOperations(seeded.access).previewDvdTitleDamageAcceptanceWithdrawal(seeded.archive.id, {
+    acceptedDecisionId: seeded.expectedSourceDecision.acceptanceIdentity!,
+  });
   const common = { databasePath: fixture.databasePath, originalsLibraryPath: fixture.originalsLibraryPath,
     mediaLibraryPath: fixture.mediaLibraryPath, order, barrier: new SharedArrayBuffer(4) };
   const claim = contender({ ...common, role: "claim" });

@@ -1,3 +1,4 @@
+import { seedLegacyDamageAcceptance } from "./encoding-readiness.test-support.js";
 import { join } from "node:path";
 import type { ArchiveReview } from "@rip-dvd/application";
 import type { ArchivePlaybackPath } from "@rip-dvd/data-access";
@@ -307,22 +308,10 @@ it("keeps a source decision current only for its exact binding set and preserves
     });
     const assessment = await recordDamage(...items.map((item) => item.observation));
     expect(assessment).not.toBeNull();
-    const preview = await cli.run(["catalog-review", "preview-damage-acceptance", archive.id,
-      "--exclude-title-identity", excludedTitle.titleIdentityId]);
-    expect(preview).toMatchObject({ exitCode: 0, result: { available: true, previewToken: expect.any(String) } });
-    const plan = preview.result as {
-      previewToken: string; assessmentIdentity: string; reviewSetIdentity: string; catalogMappingProjectionId: string;
-      reviewedContentIdentity: string; current: { checkpoint: { revision: number; manifestDigest: string } };
-    };
-    const result = await cli.run(["catalog-review", "accept-damage", archive.id, "--key", "synthetic-accept-binding-damage",
-      "--json", JSON.stringify({
-        operator: "Synthetic operator", previewToken: plan.previewToken, checkpointRevision: plan.current.checkpoint.revision,
-        checkpointDigest: plan.current.checkpoint.manifestDigest, assessmentIdentity: plan.assessmentIdentity,
-        reviewSetIdentity: plan.reviewSetIdentity, catalogMappingProjectionId: plan.catalogMappingProjectionId,
-        reviewedContentIdentity: plan.reviewedContentIdentity, excludedTitleIdentityIds: [excludedTitle.titleIdentityId], mainFeatureResolutions: [],
-        damageAcknowledgement: true,
-      })]);
-    expect(result.exitCode).toBe(0);
+    await seedLegacyDamageAcceptance(cli, archive.id, {
+      mutationKey: "synthetic-accept-binding-damage",
+      excludedTitleIdentityIds: [excludedTitle.titleIdentityId],
+    });
     const show = () => cli.run(["archive-review", "show", archive.id]);
     const original = await show();
     expect(original).toMatchObject({ exitCode: 0, result: { binding: { reviewEvidence: { titleDamage: { state: "accepted",

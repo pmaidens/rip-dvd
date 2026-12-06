@@ -9,7 +9,6 @@ function snapshot(job: DashboardArchiveJob | null): DashboardSnapshot {
     detectedDiscs: { status: "loaded", items: [] },
     archiveJobs: { status: "loaded", items: job ? [job] : [] },
     encodeJobs: { status: "loaded", items: [] },
-    catalogReview: { status: "loaded", items: [] },
     workerIncidents: { status: "loaded", items: [] },
   };
 }

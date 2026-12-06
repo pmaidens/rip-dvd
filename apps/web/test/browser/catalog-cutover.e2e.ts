@@ -1,0 +1,107 @@
+import { resolve } from "node:path";
+import { expect, test } from "@playwright/test";
+
+import { inspectDvd } from "./disc-inspection-fixture";
+
+test("finds the separate workflows and rejects old requests after refreshing a browser tab", async ({ page }, info) => {
+  const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  const suffix = `synthetic-cutover-${info.project.name}`;
+  const label = "Synthetic Cutover Feature";
+  try {
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/${suffix}`, isPresent: true, isEnabled: true });
+    const { disc, inspection } = await inspectDvd(access, drive.id, suffix, 2600);
+    access.catalog.updateDetectedDiscStatus(disc.id, "approved");
+    const archive = access.catalog.createOriginalDiscArchive({
+      detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
+      archivePath: resolve(root, "originals", `${suffix}.iso`), fingerprint: disc.fingerprint,
+    });
+    const record = inspection.discRecordId!;
+    const movie = access.catalog.createMediaItem({ kind: "movie", title: label });
+    access.discIdentification.save({ discRecordId: record, mutationKey: `${suffix}-identification`,
+      expectedDecisionRevision: 0, identity: { kind: "movie", title: label, seasonNumber: null } });
+    const catalog = access.discCatalog.read(record);
+    access.discCatalog.save({ discRecordId: record, mutationKey: `${suffix}-draft`, expected: catalog.expected,
+      kind: "movie", intent: "save_draft", subject: { mediaItemId: movie.id }, edits: [
+        { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: catalog.layout!.titles[0]!.layoutTitleId },
+          target: { identifiedMovie: true } },
+      ] });
+
+    await page.goto("/");
+    const overview = page.getByRole("region", { name: "What needs action" });
+    await expect(overview.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", `/catalog/discs/${record}`);
+    const nav = page.getByRole("navigation", { name: "Primary navigation" });
+    await nav.getByRole("link", { name: "Cataloging", exact: true }).click();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Disc Catalogs" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Review catalog" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", `/catalog/discs/${record}`);
+    await page.screenshot({ path: info.outputPath("disc-catalogs.png"), animations: "disabled" });
+
+    await nav.getByRole("link", { name: "Archive Review", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Archive Reviews" })).toBeVisible();
+    await page.getByRole("textbox", { name: "Find archives" }).fill(suffix);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const reviewLink = page.locator(`a[href="/discs/archives/${archive.id}/review"]`);
+    await expect(reviewLink).toBeVisible();
+    await page.screenshot({ path: info.outputPath("archive-reviews.png"), animations: "disabled" });
+    await reviewLink.click();
+    await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeVisible();
+
+    const observed = await page.evaluate(async ({ archiveId }) => {
+      const current = `/api/archive-reviews/${archiveId}`;
+      const legacy = `/api/catalog-reviews/${archiveId}`;
+      const before = await (await fetch(current)).json();
+      const offsets = ["selectionOffset", "correctionOffset", "correctionJobOffset", "correctionOutputOffset", "replacementOffset", "replacementProfileOffset"];
+      const reads = [
+        legacy, ...offsets.map((field) => `${legacy}?${field}=1`),
+        `${legacy}/damage`, `${legacy}/suggestion?tmdbId=42&mediaType=movie`,
+      ];
+      const damageWrites = [
+        "title-damage-acceptance-preview", "title-damage-acceptance",
+        "title-damage-acceptance-withdrawal-preview", "title-damage-acceptance-withdrawal",
+      ].map((suffix) => fetch(`${legacy}/${suffix}`, { method: "POST" }));
+      const actions = [
+        "create_mapping_proposal", "create_episodic_mapping_proposal",
+        "create_disc_selection", "update_disc_selection", "repair_disc_selection",
+        "correct_disc_selection", "delete_disc_selection",
+        "create_media_item", "update_media_item", "delete_media_item",
+        "complete_review", "archive_only", "reopen",
+        "preview_rearchive_mapping_proposal", "save_rearchive_mapping_proposal", "accept_rearchive",
+      ];
+      const writes = actions.flatMap((action) => [false, true].map((preview) => fetch(legacy, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, preview, mutationKey: `synthetic-retired-${action}-${preview}` }),
+      })));
+      const oldMediaWrite = fetch(legacy, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create_media_item", mutationKey: "synthetic-retired-valid-media",
+          mediaItem: { kind: "movie", title: "Synthetic Retired Write" } }),
+      });
+      const responses = await Promise.all([...reads.map((path) => fetch(path)), ...damageWrites, ...writes, oldMediaWrite]);
+      const after = await (await fetch(current)).json();
+      return { before, after, responses: await Promise.all(responses.map(async (response) => ({
+        status: response.status, code: (await response.json()).error?.code,
+      }))) };
+    }, { archiveId: archive.id });
+    expect(observed.before).toMatchObject({ archive: { id: archive.id } });
+    expect(observed.after).toEqual(observed.before);
+    expect(observed.responses).toHaveLength(46);
+    expect(access.catalog.listMediaItems().some((item) => item.title === "Synthetic Retired Write")).toBe(false);
+    for (const response of observed.responses) {
+      expect(response).toEqual({ status: 410, code: "LEGACY_CATALOG_REVIEW_RETIRED" });
+    }
+
+    const submit = page.getByRole("button", { name: "Request fresh archive" });
+    await submit.click();
+    const requestLink = page.getByRole("link", { name: "View Re-archive Request" });
+    await expect(requestLink).toBeVisible();
+    await page.reload();
+    await expect(requestLink).toBeVisible();
+    await requestLink.click();
+    await expect(page.getByRole("heading", { name: "Archive Request", exact: true })).toBeVisible();
+  } finally {
+    access.close();
+  }
+});

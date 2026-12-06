@@ -1,3 +1,4 @@
+import { executeDiscSelectionCommand, previewDiscSelectionChange } from "@rip-dvd/application";
 import { saveFreshSource, seedArchiveDamageReview, seedArchivePlayback, seedReviewedMovieEncoding } from "../../../../operator-cli/src/archive-playback.test-support";
 import { seedLegacySourceCorrection } from "../../../../operator-cli/src/archive-review-completion.test-support";
 import { expect, it } from "vitest";
@@ -18,11 +19,13 @@ it("resolves migrated selection, job and committed outcome IDs with the same sco
       sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
     const deletedSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
       sourceIdentity: { kind: "dvd_title", titleNumber: 2 } });
-    const deletion = await fixture.run(["disc-selection", "preview", "delete", archive.id, deletedSelection.id]);
-    const reviewed = deletion.result as { catalogRevision: string; previewToken: string };
-    expect(await fixture.run(["disc-selection", "delete", archive.id, deletedSelection.id,
-      "--key", "synthetic-http-legacy.delete", "--revision", reviewed.catalogRevision,
-      "--preview-token", reviewed.previewToken, "--acknowledge"])).toMatchObject({ exitCode: 0, result: { deletionComplete: true } });
+    const command = { action: "delete_disc_selection", discSelectionId: deletedSelection.id } as const;
+    const reviewed = previewDiscSelectionChange(access, archive.id, command);
+    if (reviewed.state !== "available") throw new Error(reviewed.reason);
+    executeDiscSelectionCommand(access, archive.id, command, {
+      mutationKey: "synthetic-http-legacy.delete", expectedCatalogRevision: new Date(reviewed.catalogRevision),
+      previewToken: reviewed.previewToken, acknowledged: true,
+    });
     const mutationKey = "synthetic-http-legacy.review";
     completeSyntheticLegacyReview(access, archive.id, mutationKey, fixture.mediaLibraryPath);
     const profile = access.encodingProfiles.create({ key: "synthetic-http-history", displayName: "Synthetic",

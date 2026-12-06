@@ -1,6 +1,7 @@
+import { createApplicationOperations } from "@rip-dvd/application";
 import { DatabaseSync } from "node:sqlite";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
-import type { DvdTitleDamageAssessmentItem, CommittedDvdCheckpointEvidence } from "@rip-dvd/data-access";
+import type { DvdTitleDamageAssessmentItem, CommittedDvdCheckpointEvidence, OriginalDiscArchiveId } from "@rip-dvd/data-access";
 import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence } from "./archive-evidence.test-support.js";
 import { seedDamagePreview } from "./damage-preview.test-support.js";
 import type { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -77,22 +78,29 @@ export function assessmentMappings(items: readonly DvdTitleDamageAssessmentItem[
   }));
 }
 
-export async function acceptReadinessContent(
+export async function seedLegacyDamageAcceptance(
   fixture: ReturnType<typeof createOperatorWorkflowFixture>,
-  archiveId: string,
-  mainFeatureResolutions: { discSelectionId: string; titleIdentityId: string }[] = [],
-  mutationKey = "synthetic-readiness-acceptance",
+  archiveId: OriginalDiscArchiveId,
+  input: {
+    mutationKey?: string;
+    excludedTitleIdentityIds?: readonly string[];
+    mainFeatureResolutions?: { discSelectionId: string; titleIdentityId: string }[];
+  } = {},
 ) {
-  const previewResult = await fixture.run(["catalog-review", "preview-damage-acceptance", archiveId,
-    "--json", JSON.stringify({ excludedTitleIdentityIds: [], mainFeatureResolutions })]);
-  const preview = previewResult.result as import("@rip-dvd/application").DvdTitleDamageAcceptancePreview;
-  if (!preview.available) throw new Error(`Synthetic readiness acceptance preflight unavailable: ${JSON.stringify(preview)}`);
-  return fixture.run(["catalog-review", "accept-damage", archiveId, "--key", mutationKey, "--json", JSON.stringify({
-    operator: "Synthetic readiness operator", previewToken: preview.previewToken,
-    checkpointRevision: preview.current!.checkpoint!.revision,
-    checkpointDigest: preview.current!.checkpoint!.manifestDigest,
-    assessmentIdentity: preview.assessmentIdentity, reviewSetIdentity: preview.reviewSetIdentity,
-    catalogMappingProjectionId: preview.catalogMappingProjectionId, reviewedContentIdentity: preview.reviewedContentIdentity,
-    excludedTitleIdentityIds: [], mainFeatureResolutions, damageAcknowledgement: true,
-  })]);
+  const access = fixture.openAccess();
+  try {
+    const operations = createApplicationOperations(access);
+    const { mutationKey = "synthetic-readiness-acceptance", excludedTitleIdentityIds = [], mainFeatureResolutions = [] } = input;
+    const preview = await operations.previewDvdTitleDamageAcceptance(archiveId, { excludedTitleIdentityIds, mainFeatureResolutions });
+    if (!preview.available) throw new Error(`Synthetic legacy acceptance is unavailable: ${JSON.stringify(preview)}`);
+    return await operations.acceptDvdTitleDamage(archiveId, {
+      mutationKey, operator: "Synthetic readiness operator", previewToken: preview.previewToken,
+      checkpointRevision: preview.current!.checkpoint!.revision, checkpointDigest: preview.current!.checkpoint!.manifestDigest,
+      assessmentIdentity: preview.assessmentIdentity, reviewSetIdentity: preview.reviewSetIdentity,
+      catalogMappingProjectionId: preview.catalogMappingProjectionId, reviewedContentIdentity: preview.reviewedContentIdentity,
+      excludedTitleIdentityIds, mainFeatureResolutions, damageAcknowledgement: true,
+    });
+  } finally {
+    access.close();
+  }
 }

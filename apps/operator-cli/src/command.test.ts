@@ -13,7 +13,6 @@ import {
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import type { CatalogMetadataLookup } from "@rip-dvd/application";
 import {
   ARCHIVE_JOB_LEASE_DURATION_MS,
   createCleanReadArchiveIntegrityEvidence,
@@ -35,7 +34,7 @@ import {
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 
 import { runCommand } from "./command.js";
-import { createOperatorWorkflowFixture, seedCatalogReviewForReadFixture, seedCatalogReviewQueue } from "./operator-workflow.test-support.js";
+import { createOperatorWorkflowFixture, seedCatalogReviewForReadFixture } from "./operator-workflow.test-support.js";
 
 const fixtures: ReturnType<typeof createOperatorWorkflowFixture>[] = [];
 
@@ -93,31 +92,6 @@ it("reports database health as JSON through the public command runner", async ()
     journalMode: "wal",
     busyTimeoutMs: 5_000,
   });
-});
-
-it("lists only pending Catalog Reviews in descending archive time", async () => {
-  const current = fixture();
-  const [oldest, newestPending, reviewed] = seedCatalogReviewQueue(current, 3);
-  const access = current.openAccess();
-  try {
-    access.catalog.completeCatalogReview(reviewed!.id, reviewed!.updatedAt, "archive_only");
-  } finally {
-    access.close();
-  }
-
-  const listed = await current.run(["catalog-review", "list"]);
-  expect(listed.exitCode).toBe(0);
-  expect(listed.result).toMatchObject({
-    schemaVersion: 1,
-    items: [
-      { id: newestPending!.id, discLabel: "SYNTHETIC_REVIEW_1", archivedAt: "2026-01-01T00:01:00.000Z" },
-      { id: oldest!.id, discLabel: "SYNTHETIC_REVIEW_0", archivedAt: "2026-01-01T00:00:00.000Z" },
-    ],
-  });
-
-  const invalid = await current.run(["catalog-review", "list", "--cursor", "invalid"]);
-  expect(invalid.exitCode).toBe(2);
-  expect(invalid.result).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
 });
 
 it("inspects a persisted canonical Encode Output by artifact identity", async () => {
@@ -1440,115 +1414,6 @@ it("reports deployment readiness from persisted Optical Drive and Disc Inspectio
   });
 });
 
-it("inspects a Catalog Review and exposes metadata candidates through read-only commands", async () => {
-  const current = fixture();
-  const { archive, previousSelection, correctedSelection, predecessor } =
-    seedCatalogReviewForReadFixture(current);
-  const before = current.openAccess();
-  const revision = before.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt.toISOString();
-  const selectionsBefore = before.catalog.listDiscSelections({ originalDiscArchiveId: archive.id });
-  before.close();
-
-  const detail = await current.run(["catalog-review", "show", archive.id]);
-  expect(detail.exitCode).toBe(0);
-  expect(detail.result).toMatchObject({
-    catalogRevision: revision,
-    archive: { id: archive.id, detectedDiscId: archive.detectedDiscId, discLabel: "EXAMPLE_FILM_2020" },
-    reviewActionAvailability: {
-      completeWithSelections: { state: "available", reason: null },
-      completeArchiveOnly: {
-        state: "blocked",
-        reason: "Archive-only Review cannot contain Disc Selections",
-      },
-    },
-    rawScan: { titles: [{ number: 1, durationSeconds: 5_400 }] },
-    correctionHistory: [{
-      supersededDiscSelection: { id: previousSelection.id, sourceIdentity: { kind: "main_feature" } },
-      replacementDiscSelection: { id: correctedSelection.id, sourceIdentity: { kind: "main_feature" } },
-      reason: "Correct the synthetic mapping.",
-    }],
-    correctionEncodeHistory: [{
-      replacementDiscSelectionId: correctedSelection.id,
-      predecessorEncodeJob: { id: predecessor.id, status: "completed" },
-    }],
-    discSelections: [{
-      id: correctedSelection.id,
-      sourceIdentity: { kind: "main_feature" },
-      actionAvailability: {
-        state: "correction_lineage",
-        availableActions: ["correct", "remove"],
-        reason: expect.stringContaining("immutable correction lineage"),
-      },
-    }],
-  });
-
-  const lookup: CatalogMetadataLookup = {
-    search: async () => [{ id: 42, kind: "movie", title: "Example Film", year: 2020, titleVariant: "Example Original Title" }],
-    getTvDetails: async () => ({ seasons: [] }),
-    getTvSeason: async () => { throw new Error("Unexpected season request"); },
-  };
-  const suggestion = await current.run(["catalog-review", "suggest", archive.id], lookup);
-  expect(suggestion.exitCode).toBe(0);
-  expect(suggestion.result).toMatchObject({
-    status: "ready",
-    candidates: [{ id: 42, kind: "movie", title: "Example Film", year: 2020 }],
-    proposal: { kind: "movie", tmdbId: 42 },
-  });
-  expect(suggestion.result).toHaveProperty("candidates.0", { id: 42, kind: "movie", title: "Example Film", year: 2020 });
-  const selected = await current.run(
-    ["catalog-review", "suggest", archive.id, "--tmdb-id", "42", "--media-type", "movie"],
-    lookup,
-  );
-  expect(selected.result).toMatchObject({ status: "ready", proposal: { tmdbId: 42 } });
-
-  const after = current.openAccess();
-  expect(after.catalog.listDiscSelections({ originalDiscArchiveId: archive.id })).toEqual(selectionsBefore);
-  expect(after.catalog.findMediaItemByTmdbIdentity({ mediaType: "movie", tmdbId: 42 })).toBeNull();
-  after.close();
-
-  const invalidOffset = await current.run(["catalog-review", "show", archive.id, "--selection-offset", "-1"]);
-  expect(invalidOffset.exitCode).toBe(2);
-  expect(invalidOffset.result).toEqual({
-    error: { code: "INVALID_ARGUMENTS", message: "Invalid Catalog Review offset." },
-  });
-  const missing = await current.run(["catalog-review", "show", "missing-archive"]);
-  expect(missing.exitCode).toBe(2);
-  expect(missing.result).toEqual({
-    error: { code: "REVIEW_NOT_FOUND", message: "Original Disc Archive not found." },
-  });
-
-  const entry = fileURLToPath(new URL("../dist/entry.js", import.meta.url));
-  const processResult = spawnSync(process.execPath, [entry, "catalog-review", "show", archive.id], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      NODE_NO_WARNINGS: "1",
-      RIP_DVD_DATABASE_PATH: current.databasePath,
-      RIP_DVD_MEDIA_LIBRARY_PATH: current.mediaLibraryPath,
-      RIP_DVD_ORIGINALS_LIBRARY_PATH: current.originalsLibraryPath,
-    },
-  });
-  expect(processResult.status).toBe(0);
-  expect(processResult.stderr).toBe("");
-  expect(JSON.parse(processResult.stdout)).toEqual(detail.result);
-
-  const finalize = current.openAccess();
-  finalize.catalog.completeCatalogReview(
-    archive.id,
-    finalize.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt,
-    "reviewed_with_selections",
-  );
-  finalize.close();
-  const completed = await current.run(["catalog-review", "show", archive.id]);
-  expect(completed.result).toMatchObject({
-    reviewOutcome: "reviewed_with_selections",
-    reviewActionAvailability: {
-      completeWithSelections: { state: "blocked", reason: "Catalog review is already complete" },
-      completeArchiveOnly: { state: "blocked", reason: "Archive-only Review cannot contain Disc Selections" },
-    },
-  });
-});
-
 it("maintains Media Items through keyed flags, structured input, previews, and replay", async () => {
   const current = fixture();
   expect((await current.run([
@@ -2051,8 +1916,6 @@ it("discovers commands and rejects unsupported invocations without opening SQLit
       "encode-requeue-preview",
       "encode-requeue",
       "encode-cancel",
-      "catalog-review",
-      "disc-selection",
       "list-encoding-profiles",
       "create-encoding-profile",
       "version-encoding-profile",
@@ -2087,20 +1950,6 @@ it("discovers commands and rejects unsupported invocations without opening SQLit
       },
     },
   } });
-  expect(await runCommand(["disc-selection", "--help"], io)).toBe(0);
-  expect(JSON.parse(stdout.pop()!)).toMatchObject({
-    command: {
-      name: "disc-selection",
-      inputs: {
-        options: expect.arrayContaining([
-          "dvd-recovery-evidence-v1 create and update/repair/correction previews: --revision <catalog-revision>",
-        ]),
-      },
-      example: expect.stringContaining(
-        "--revision <catalog-revision> --media-item-id <id> --source-kind dvd_title",
-      ),
-    },
-  });
   expect(await runCommand(["health", "--unexpected"], io)).toBe(2);
   expect(JSON.parse(stdout.pop()!)).toEqual({
     error: { code: "INVALID_ARGUMENTS", message: "health takes no arguments." },
@@ -2380,7 +2229,7 @@ it("runs as a separate process without the web service", () => {
   });
 
   const inspection = invoke("inspect", "activity");
-  expect(inspection.status).toBe(0);
+  expect(inspection.status, inspection.stdout).toBe(0);
   expect(JSON.parse(inspection.stdout)).toEqual({
     schemaVersion: 1, kind: "activity", items: [],
   });

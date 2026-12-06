@@ -149,7 +149,7 @@ describe("dashboard 320px fallback", () => {
           },
         ],
       },
-      catalogReview: { status: "loaded", items: [] },
+
     };
     const html = renderToStaticMarkup(
       React.createElement(DashboardView, { state }),
@@ -190,61 +190,6 @@ describe("dashboard 320px fallback", () => {
   });
 });
 
-describe("Catalog Review Mapping Proposal layout", () => {
-  it("places the active proposal beside title evidence on desktop and below it on mobile", () => {
-    expect(selectorDeclarations(".catalog-title-evidence-active")).toMatch(
-      /display:\s*grid/,
-    );
-    expect(selectorDeclarations(".catalog-title-evidence-active")).toMatch(
-      /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(18rem,\s*0\.9fr\)/,
-    );
-    expect(styles.replace(/\s+/g, " ")).toMatch(
-      /@media \(max-width: 47rem\).*\.catalog-title-evidence-active \{ grid-template-columns: 1fr;/,
-    );
-  });
-
-  it("stacks the bulk episodic controls and keeps episode cards wrap-safe on mobile", () => {
-    expect(selectorDeclarations(".catalog-episodic-selection")).toMatch(
-      /grid-template-columns:\s*minmax\(0,\s*1fr\)/,
-    );
-    expect(selectorDeclarations(".catalog-episodic-episode")).toMatch(
-      /min-width:\s*0/,
-    );
-    expect(selectorDeclarations(".catalog-episodic-episode")).toMatch(
-      /overflow-wrap:\s*anywhere/,
-    );
-    expect(styles.replace(/\s+/g, " ")).toMatch(
-      /@media \(max-width: 47rem\).*\.catalog-episodic-selection \{ grid-template-columns: 1fr;/,
-    );
-  });
-
-  it("places the episodic proposal beside selected evidence and below it on mobile", () => {
-    expect(selectorDeclarations(".catalog-episodic-workspace")).toMatch(
-      /display:\s*grid/,
-    );
-    expect(selectorDeclarations(".catalog-episodic-workspace")).toMatch(
-      /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(18rem,\s*0\.9fr\)/,
-    );
-    expect(styles.replace(/\s+/g, " ")).toMatch(
-      /@media \(max-width: 47rem\).*\.catalog-episodic-workspace \{ grid-template-columns: 1fr;/,
-    );
-  });
-});
-
-describe("automatic Catalog proposal layout", () => {
-  it("stacks proposal details on mobile and keeps the action keyboard-visible", () => {
-    expect(selectorDeclarations(".catalog-automation-heading")).toMatch(
-      /display:\s*flex/,
-    );
-    expect(selectorDeclarations("button:focus-visible")).toMatch(
-      /outline:\s*3px solid #d2a14b/,
-    );
-    expect(styles.replace(/\s+/g, " ")).toMatch(
-      /@media \(max-width: 47rem\).*\.catalog-automation-summary, \.catalog-automation-episodes \{ grid-template-columns: 1fr;.*\.catalog-automation\.is-ready, \.catalog-automation-heading \{ align-items: stretch; flex-direction: column;/,
-    );
-  });
-});
-
 describe("Catalog Review evidence presentation", () => {
   it("keeps title evidence wrap-safe with keyboard-visible disclosures", () => {
     expect(selectorDeclarations(".catalog-title-evidence")).toMatch(
@@ -265,18 +210,5 @@ describe("Catalog Review evidence presentation", () => {
     expect(styles).toMatch(
       /@media \(max-width: 47rem\)[\s\S]*?\.catalog-title-evidence-heading\s*\{[^}]*flex-direction:\s*column/,
     );
-  });
-});
-
-describe("Catalog Review Coverage presentation", () => {
-  it("keeps coverage controls wrap-safe and keyboard-visible", () => {
-    expect(selectorDeclarations(".catalog-coverage-filters")).toMatch(
-      /flex-wrap:\s*wrap/,
-    );
-    expect(
-      selectorDeclarations(
-        ".catalog-coverage-collapsed summary:focus-visible",
-      ),
-    ).toMatch(/outline:\s*3px solid #d2a14b/);
   });
 });

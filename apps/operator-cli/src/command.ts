@@ -7,7 +7,6 @@ import { runNotifications } from "./notifications.js";
 import { runDamagePreview } from "./damage-preview.js";
 import { readStructuredObject, StructuredInputError } from "./structured-input.js";
 import {
-  CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
   configuredTmdbCatalogLookup,
   InvalidArtworkInputError,
@@ -26,12 +25,10 @@ import {
   readDiscIntakeReport,
   DvdDiscVerificationUnavailableError,
   DvdRecoveryResumeUnavailableError,
-  InvalidCatalogTitleDamageInputError,
   InvalidArchiveEvidenceInputError,
   InvalidArchiveRecoveryRangesInputError,
   InvalidNotificationInputError,
   NotificationsUnavailableError,
-  createTmdbCatalogLookup,
   EncodeOutputExportRejectedError,
   EncodeOutputAcknowledgementRejectedError,
   InvalidEncodeOutputAcknowledgementError,
@@ -47,18 +44,13 @@ import {
   InvalidMutationKeyError,
   InvalidProfileInputError,
   parseMutationKey,
-  parseCatalogReviewCursor,
-  readCatalogReviewPage,
   inspectOperationsWithArtifacts,
   isOperationKind,
   isWaitableKind,
   OPERATION_KINDS,
   validOperationLimit,
   waitForOperation,
-  tmdbCredentialFromEnvironment,
   type CatalogMetadataLookup,
-  type CatalogMetadataSelection,
-  type CatalogReviewPageCoordinates,
   type EncodeOutputMediaProbe,
   InvalidEncodeJobInputError,
   InvalidLegacyCatalogMigrationInputError,
@@ -66,7 +58,6 @@ import {
   parseEncodeBindingPairs,
   InvalidEncodeSourceDecisionError,
   serializeJob,
-  StaleCatalogTitleDamageCursorError,
   UnsupportedArchiveEvidenceFormatError,
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
@@ -91,26 +82,11 @@ import {
   StaleArchiveRecoveryAttemptError,
   StaleArchiveRecoveryCheckpointError,
   validateEncodeQueueSearchQuery,
-  type CatalogReviewArchiveListCursor,
-  type OriginalDiscArchiveId,
   type FilesystemVerificationTarget,
   type DataAccess,
   type EncodingProfileId,
 } from "@rip-dvd/data-access";
-import { runDiscSelection } from "./disc-selection.js";
 import { runMediaItem } from "./media-item.js";
-import { runMappingProposal } from "./mapping-proposal.js";
-import { runCatalogReviewCompletion } from "./catalog-review-completion.js";
-import { runCatalogReviewChoice } from "./catalog-review-choice.js";
-import { runDvdTitleDamageAcceptancePreview } from
-  "./dvd-title-damage-acceptance-preview.js";
-import { runDvdTitleDamageAcceptance } from
-  "./dvd-title-damage-acceptance.js";
-import { runDvdTitleDamageAcceptanceWithdrawal } from
-  "./dvd-title-damage-acceptance-withdrawal.js";
-import { runRearchiveMappingProposal } from "./rearchive-mapping-proposal.js";
-import { runRearchiveAcceptance } from "./rearchive-acceptance.js";
-
 export type CommandExitCode = 0 | 1 | 2 | 3;
 
 interface CommandIO {
@@ -176,8 +152,10 @@ const retiredCommandGuidance = {
     "Bare 'rip-dvd' now shows JSON help. Inspect Detected Discs, then use submit-archive-request.",
   rip: "Use submit-archive-request for a Detected Disc, then inspect or wait for the Archive Request.",
   scan: "Disc Inspection runs in the Archive Worker. Use inspect optical-drives, detected-discs, or disc-inspections.",
-  title: "Use Catalog Review and Disc Selection commands after preservation.",
-  extras: "Use Catalog Review and Disc Selection commands after preservation.",
+  title: "Use disc-catalog for Cataloging and archive-review for saved source decisions.",
+  extras: "Use disc-catalog for Cataloging and archive-review for saved source decisions.",
+  "catalog-review": "Use disc-catalog for Cataloging and archive-review for saved source decisions. Start with archive-review show <archive-id> to find the Disc Record or recover history.",
+  "disc-selection": "Use disc-catalog for title mappings and archive-review for playback bindings. Resolve old selection IDs through archive-review history.",
   queue: "Use inspect for Archive Requests and jobs, or encode-queue for encoding work.",
   encode: "Use encode-queue, encode-enqueue, encode-requeue, and encode-cancel. The Encode Worker executes queued work.",
   join: "This media-file utility has no JSON CLI replacement and is outside the supported operator workflows.",
@@ -185,6 +163,16 @@ const retiredCommandGuidance = {
 
 function isRetiredCommand(name: string): name is keyof typeof retiredCommandGuidance {
   return Object.hasOwn(retiredCommandGuidance, name);
+}
+
+function requireActiveCommand(name: string): void {
+  if (isRetiredCommand(name)) {
+    throw new CommandFailure(
+      "LEGACY_COMMAND_RETIRED",
+      `Legacy command '${name}' is retired. ${retiredCommandGuidance[name]}`,
+      2,
+    );
+  }
 }
 
 const encodeBindingOptions = ["--binding-id", "--completed-revision-id"];
@@ -474,44 +462,6 @@ const commandDefinitions = [
     usage: "rip-dvd encode-cancel --key <key> --encode-job-id <id>",
     inputs: { arguments: [], options: ["--key", "--encode-job-id"] },
     example: "rip-dvd encode-cancel --key 00000000-0000-4000-8000-000000000001 --encode-job-id <id>",
-  },
-  {
-    name: "catalog-review",
-    description: "List pending Catalog Reviews, inspect or change a Catalog Review, and review Mapping Proposals or Title Damage evidence.",
-    usage: "rip-dvd catalog-review list [--cursor <cursor>] | rip-dvd catalog-review <show|damage|preview-damage-acceptance|accept-damage|preview-withdrawal|withdraw-damage|suggest|archive-only|reopen|apply-proposal|preview-completion|complete|preview-rearchive-proposal|save-rearchive-proposal|preview-rearchive-acceptance|accept-rearchive> <archive-id> [options]",
-    inputs: {
-      arguments: ["list|show|damage|preview-damage-acceptance|accept-damage|preview-withdrawal|withdraw-damage|suggest|archive-only|reopen|apply-proposal|preview-completion|complete|preview-rearchive-proposal|save-rearchive-proposal|preview-rearchive-acceptance|accept-rearchive", "archive-id (except list)"],
-      options: [
-        "list: --cursor <cursor>",
-        "show: --selection-offset, --correction-offset, --correction-job-offset, --correction-output-offset, --replacement-offset, --replacement-profile-offset",
-        "damage: --limit <1..100> --cursor <cursor>",
-        "preview-damage-acceptance: flags or exactly one of --json <object>, --stdin, --file <path>; flags are --exclude-title-identity <id> and --resolve-main-feature <disc-selection-id> <title-identity-id> (repeatable)",
-        "accept-damage: --key <key> and exactly one of --json <object>, --stdin, --file <path>",
-        "preview-withdrawal: --accepted-decision-id <id>",
-        "withdraw-damage: --key <key> and exactly one of --json <object>, --stdin, --file <path>",
-        "suggest: --tmdb-id <positive integer> --media-type <movie|tv_show> (together, optional)",
-        "apply-proposal: --key <key> and exactly one of --json <object>, --stdin, --file <path>",
-        "preview-completion: exactly one of --json <object>, --stdin, --file <path>",
-        "complete: --key <key> --revision <revision> --preview-token <token> --acknowledge and structured input",
-        "archive-only/reopen: --key <key> --revision <revision> --checkpoint-revision <n> --checkpoint-digest <digest>",
-        "preview-rearchive-proposal: exactly one of --json <object>, --stdin, --file <path>",
-        "save-rearchive-proposal: --key <key> and exactly one of --json <object>, --stdin, --file <path>",
-        "preview-rearchive-acceptance: exactly one of --json <object>, --stdin, --file <path>",
-        "accept-rearchive: --key <key> --revision <revision> --source-revision <revision> --preview-token <token> --acknowledge and structured input",
-      ],
-    },
-    example: "rip-dvd catalog-review show <archive-id>",
-  },
-  {
-    name: "disc-selection",
-    description: "Inspect and change an eligible Disc Selection.",
-    usage: "rip-dvd disc-selection <show|preview|create|update|repair|correct|delete> [action] <archive-id> [selection-id] [options]",
-    inputs: {
-      arguments: ["action (required after preview)", "archive-id", "selection-id (except create)"],
-      options: ["mutations: --key <key>", "dvd-recovery-evidence-v1 create and update/repair/correction previews: --revision <catalog-revision>", "mapping updates, repair, correct, delete: --revision <catalog-revision> --preview-token <token> --acknowledge",
-        "selection input: flags or --json <object> or --stdin or --file <path>"],
-    },
-    example: "rip-dvd disc-selection create <archive-id> --key <key> --revision <catalog-revision> --media-item-id <id> --source-kind dvd_title --title-number 1",
   },
   {
     name: "list-encoding-profiles",
@@ -1300,6 +1250,7 @@ function help(command?: string) {
       help: "rip-dvd help <command>",
     };
   }
+  requireActiveCommand(command);
   const definition = commandDefinitions.find((item) => item.name === command);
   if (!definition) {
     throw new CommandFailure("UNKNOWN_COMMAND", "Unknown command.", 2);
@@ -1639,15 +1590,6 @@ function requestRearchive(
   }
 }
 
-const reviewOffsets = {
-  "--selection-offset": "discSelectionOffset",
-  "--correction-offset": "correctionHistoryOffset",
-  "--correction-job-offset": "correctionEncodeHistoryOffset",
-  "--correction-output-offset": "correctionRetainedOutputHistoryOffset",
-  "--replacement-offset": "replacementOffset",
-  "--replacement-profile-offset": "replacementProfileOffset",
-} as const;
-
 function positiveInteger(value: string | undefined): number | null {
   if (value === undefined || !/^[1-9]\d*$/.test(value)) return null;
   const number = Number(value);
@@ -1658,186 +1600,6 @@ function nonnegativeInteger(value: string | undefined): number | null {
   if (value === undefined || !/^(0|[1-9]\d*)$/.test(value)) return null;
   const number = Number(value);
   return Number.isSafeInteger(number) ? number : null;
-}
-
-function reviewArguments(rest: readonly string[]):
-  | { action: "list"; cursor?: CatalogReviewArchiveListCursor }
-  | { action: "show"; id: OriginalDiscArchiveId; coordinates: CatalogReviewPageCoordinates }
-  | { action: "damage"; id: OriginalDiscArchiveId; options: { limit?: number; cursor?: string } }
-  | { action: "suggest"; id: OriginalDiscArchiveId; selection?: CatalogMetadataSelection } {
-  const [action, id, ...options] = rest;
-  if (action === "list") {
-    const parsed = parseNamedOptions(rest.slice(1), ["--cursor"], "Invalid Catalog Review list options.");
-    const cursor = parseCatalogReviewCursor(parsed.get("--cursor") ?? null);
-    if (cursor === null) {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Invalid Catalog Review cursor.", 2);
-    }
-    return { action, cursor };
-  }
-  if (action !== "show" && action !== "damage" && action !== "suggest") {
-    throw new CommandFailure("INVALID_ARGUMENTS", "Unknown Catalog Review action.", 2);
-  }
-  if (!id || id.trim().length === 0 || id.length > 256) {
-    throw new CommandFailure("INVALID_ARGUMENTS", "A valid archive ID is required.", 2);
-  }
-  if (options.length % 2 !== 0) {
-    throw new CommandFailure("INVALID_ARGUMENTS", "Catalog Review options require values.", 2);
-  }
-  const parsed = new Map<string, string>();
-  for (let index = 0; index < options.length; index += 2) {
-    const key = options[index]!;
-    if (parsed.has(key)) {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Catalog Review options must be unique.", 2);
-    }
-    parsed.set(key, options[index + 1]!);
-  }
-  if (action === "show") {
-    const coordinates: CatalogReviewPageCoordinates = {
-      discSelectionOffset: 0,
-      correctionHistoryOffset: 0,
-      correctionEncodeHistoryOffset: 0,
-      correctionRetainedOutputHistoryOffset: 0,
-      replacementOffset: 0,
-      replacementProfileOffset: 0,
-    };
-    for (const [key, value] of parsed) {
-      const field = reviewOffsets[key as keyof typeof reviewOffsets];
-      const offset = nonnegativeInteger(value);
-      if (field === undefined || offset === null) {
-        throw new CommandFailure("INVALID_ARGUMENTS", "Invalid Catalog Review offset.", 2);
-      }
-      coordinates[field] = offset;
-    }
-    return { action, id: id as OriginalDiscArchiveId, coordinates };
-  }
-  if (action === "damage") {
-    if (
-      [...parsed.keys()].some((key) =>
-        key !== "--limit" && key !== "--cursor"
-      )
-    ) {
-      throw new CommandFailure(
-        "INVALID_ARGUMENTS",
-        "Invalid Title Damage Assessment option.",
-        2,
-      );
-    }
-    const limitValue = parsed.get("--limit");
-    const limit = limitValue === undefined ? undefined : positiveInteger(limitValue);
-    const cursor = parsed.get("--cursor");
-    if (
-      (limitValue !== undefined &&
-        (limit === null || limit === undefined || limit > 100)) ||
-      (cursor !== undefined && cursor.length === 0)
-    ) {
-      throw new CommandFailure(
-        "INVALID_ARGUMENTS",
-        "Invalid Title Damage Assessment paging input.",
-        2,
-      );
-    }
-    return {
-      action,
-      id: id as OriginalDiscArchiveId,
-      options: {
-        ...(limit === undefined || limit === null ? {} : { limit }),
-        ...(cursor === undefined ? {} : { cursor }),
-      },
-    };
-  }
-  if ([...parsed.keys()].some((key) => key !== "--tmdb-id" && key !== "--media-type")) {
-    throw new CommandFailure("INVALID_ARGUMENTS", "Invalid Catalog suggestion option.", 2);
-  }
-  const tmdbId = parsed.get("--tmdb-id");
-  const mediaType = parsed.get("--media-type");
-  if ((tmdbId === undefined) !== (mediaType === undefined)) {
-    throw new CommandFailure("INVALID_ARGUMENTS", "TMDB ID and media type must be supplied together.", 2);
-  }
-  let selection: CatalogMetadataSelection | undefined;
-  if (tmdbId !== undefined) {
-    const number = positiveInteger(tmdbId);
-    if (number === null || (mediaType !== "movie" && mediaType !== "tv_show")) {
-      throw new CommandFailure("INVALID_ARGUMENTS", "Invalid TMDB selection.", 2);
-    }
-    selection = { id: number, kind: mediaType };
-  }
-  return { action, id: id as OriginalDiscArchiveId, selection };
-}
-
-async function runCatalogReview(rest: readonly string[], io: CommandIO) {
-  const input = reviewArguments(rest);
-  let access: DataAccess | undefined;
-  try {
-    access = io.openAccess();
-    if (input.action === "list") {
-      return access.readConsistentSnapshot((snapshot) => {
-        const { items, page } = readCatalogReviewPage(snapshot, {
-          view: "needs_review",
-          limit: CATALOG_REVIEW_PAGE_LIMIT,
-          cursor: input.cursor,
-        });
-        return {
-          schemaVersion: 1,
-          items: items.map((archive) => ({
-            id: archive.id,
-            discLabel: archive.discLabel,
-            discKind: archive.discKind,
-            archiveFormat: archive.archiveFormat,
-            archivedAt: archive.archivedAt.toISOString(),
-            catalogReviewOutcome: archive.catalogReviewOutcome,
-          })),
-          ...(page === undefined ? {} : { page }),
-        };
-      });
-    }
-    const operations = createApplicationOperations(access);
-    if (input.action === "damage") {
-      return operations.inspectCatalogTitleDamage(input.id, input.options);
-    }
-    const credential = tmdbCredentialFromEnvironment();
-    const lookup = io.getLookup
-      ? io.getLookup()
-      : credential === null ? null : createTmdbCatalogLookup(credential);
-    const result = input.action === "show"
-      ? operations.catalogReview(
-        input.id,
-        input.coordinates,
-        lookup !== null,
-      )
-      : await operations.catalogSuggestion(
-        input.id,
-        lookup,
-        input.selection,
-      );
-    if (result === null) {
-      throw new CommandFailure("REVIEW_NOT_FOUND", "Original Disc Archive not found.", 2);
-    }
-    return result;
-  } catch (error) {
-    if (error instanceof CommandFailure) throw error;
-    if (error instanceof InvalidCatalogTitleDamageInputError) {
-      throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
-    }
-    if (error instanceof StaleCatalogTitleDamageCursorError) {
-      throw new CommandFailure(
-        error.code,
-        error.message,
-        2,
-        undefined,
-        { current: error.current },
-      );
-    }
-    if (error instanceof RecordNotFoundError) {
-      throw new CommandFailure(
-        "REVIEW_NOT_FOUND",
-        "Original Disc Archive not found.",
-        2,
-      );
-    }
-    throw new CommandFailure("CATALOG_REVIEW_UNAVAILABLE", "Catalog Review is unavailable.", 1);
-  } finally {
-    access?.close();
-  }
 }
 
 function withAccess<T>(openAccess: CommandIO["openAccess"], read: (access: DataAccess) => T): T {
@@ -2836,13 +2598,7 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
       emit(io.stdout, help(rest[0]));
       return 0;
     }
-    if (isRetiredCommand(name)) {
-      throw new CommandFailure(
-        "LEGACY_COMMAND_RETIRED",
-        `Legacy command '${name}' is retired. ${retiredCommandGuidance[name]}`,
-        2,
-      );
-    }
+    requireActiveCommand(name);
     if (name === "commands") {
       if (rest.length > 0) {
         throw new CommandFailure("INVALID_ARGUMENTS", "The commands command takes no arguments.", 2);
@@ -3029,36 +2785,6 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
       else emit(io.stdout, await runDamagePreview(rest, io));
       return 0;
     }
-    if (name === "catalog-review") {
-      if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
-        emit(io.stdout, help(name));
-        return 0;
-      }
-      emit(io.stdout,
-        rest[0] === "apply-proposal"
-          ? runMappingProposal(rest.slice(1), io)
-          : rest[0] === "preview-damage-acceptance" ||
-              rest[0] === "preview-title-damage-acceptance"
-            ? runDvdTitleDamageAcceptancePreview(rest, io)
-          : rest[0] === "accept-damage"
-            ? runDvdTitleDamageAcceptance(rest, io)
-          : rest[0] === "preview-withdrawal" ||
-              rest[0] === "withdraw-damage"
-            ? runDvdTitleDamageAcceptanceWithdrawal(rest, io)
-          : rest[0] === "archive-only" || rest[0] === "reopen"
-            ? runCatalogReviewChoice(rest, io)
-          : rest[0] === "preview-completion" || rest[0] === "complete"
-            ? runCatalogReviewCompletion(rest, io)
-          : rest[0] === "preview-rearchive-proposal"
-              ? runRearchiveMappingProposal("preview", rest.slice(1), io)
-              : rest[0] === "save-rearchive-proposal"
-                ? runRearchiveMappingProposal("save", rest.slice(1), io)
-              : rest[0] === "preview-rearchive-acceptance" ||
-                  rest[0] === "accept-rearchive"
-                ? runRearchiveAcceptance(rest, io)
-            : await runCatalogReview(rest, io));
-      return 0;
-    }
     if (name === "encode-readiness") {
       if (rest.length === 1 && ["--help", "-h"].includes(rest[0]!)) {
         emit(io.stdout, help(name));
@@ -3151,14 +2877,6 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
       } finally {
         access?.close();
       }
-    }
-    if (name === "disc-selection") {
-      if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
-        emit(io.stdout, help(name));
-        return 0;
-      }
-      emit(io.stdout, runDiscSelection(rest, io));
-      return 0;
     }
     if (name === "media-item") {
       if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {

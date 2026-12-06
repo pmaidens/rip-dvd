@@ -1,7 +1,8 @@
+import { withdrawClaimAcceptance } from "./encode-claim.test-support.js";
 import { writeFileSync } from "node:fs";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import type { EncodingReadiness } from "@rip-dvd/application";
-import { seedEncodingReadiness, acceptReadinessContent, assessmentMappings } from "./encoding-readiness.test-support.js";
+import { seedEncodingReadiness, seedLegacyDamageAcceptance, assessmentMappings } from "./encoding-readiness.test-support.js";
 import { advanceCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
 import { seedCatalogReviewForReadFixture } from "./operator-workflow.test-support.js";
 import { afterEach, expect, it } from "vitest";
@@ -68,18 +69,12 @@ it.each([false, true])("requires and observes current acceptance for unknown imp
   const first = await fixture.run(["encode-readiness", seeded.archive.id]);
   expect(first.result).toMatchObject({ sourceReady: false,
     selections: [{ assessment: { impact: partial ? "unknown" : "known_damage" }, acceptanceRequired: true }] });
-  const accepted = await acceptReadinessContent(fixture, seeded.archive.id);
-  expect(accepted.exitCode).toBe(0);
+  await seedLegacyDamageAcceptance(fixture, seeded.archive.id);
   const ready = (await fixture.run(["encode-readiness", seeded.archive.id])).result as EncodingReadiness;
   expect(ready).toMatchObject({ sourceReady: true, admissionAvailable: false,
     current: { acceptanceState: "accepted" }, selections: [{ acceptanceSatisfied: true }] });
   if (!ready.applicable) throw new Error("Expected evidence readiness");
-  const withdrawal = (await fixture.run(["catalog-review", "preview-withdrawal", seeded.archive.id,
-    "--accepted-decision-id", ready.current.acceptanceIdentity!])).result as { previewToken: string };
-  expect((await fixture.run(["catalog-review", "withdraw-damage", seeded.archive.id, "--key", "synthetic-readiness-withdrawal", "--json", JSON.stringify({
-    operator: "Synthetic readiness operator", acceptedDecisionId: ready.current.acceptanceIdentity,
-    previewToken: withdrawal.previewToken,
-  })])).exitCode).toBe(0);
+  await withdrawClaimAcceptance(fixture, seeded.archive.id, ready.current.acceptanceIdentity!);
   expect((await fixture.run(["encode-readiness", seeded.archive.id])).result).toMatchObject({
     sourceReady: false, blockingReasons: [{ code: "ACCEPTANCE_WITHDRAWN" }],
   });
@@ -151,9 +146,9 @@ it("resolves main_feature only through a current concrete exact-set decision", a
   expect((await fixture.run(["encode-readiness", seeded.archive.id])).result).toMatchObject({
     sourceReady: false, selections: [{ resolvedSource: null }],
   });
-  expect((await acceptReadinessContent(fixture, seeded.archive.id, [{
-    discSelectionId: seeded.selection.id, titleIdentityId: seeded.observation.titleIdentityId,
-  }])).exitCode).toBe(0);
+  await seedLegacyDamageAcceptance(fixture, seeded.archive.id, {
+    mainFeatureResolutions: [{ discSelectionId: seeded.selection.id, titleIdentityId: seeded.observation.titleIdentityId }],
+  });
   expect((await fixture.run(["encode-readiness", seeded.archive.id])).result).toMatchObject({
     sourceReady: true, current: { acceptanceState: "not_required" },
     selections: [{ resolvedSource: { displayTitleNumber: 1, angleNumber: 1, chapterStart: 1, chapterEnd: 4 }, acceptanceRequired: false }],
@@ -163,7 +158,7 @@ it("resolves main_feature only through a current concrete exact-set decision", a
 it("expires source decisions after chapter remapping and requires mapping review before assessment freshness", async () => {
   const fixture = createOperatorWorkflowFixture(); fixtures.push(fixture);
   const seeded = await seedEncodingReadiness(fixture);
-  expect((await acceptReadinessContent(fixture, seeded.archive.id)).exitCode).toBe(0);
+  await seedLegacyDamageAcceptance(fixture, seeded.archive.id);
   const access = fixture.openAccess();
   const archive = access.catalog.listOriginalDiscArchives({ ids: [seeded.archive.id] })[0]!;
   const corrected = access.catalog.correctDiscSelection(seeded.selection.id, {

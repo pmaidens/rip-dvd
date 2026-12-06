@@ -45,7 +45,7 @@ async function retentionDashboard(page: Page, initial: readonly DashboardArchive
   const snapshot = (jobs: readonly DashboardArchiveJob[]): DashboardSnapshot => ({
     generatedAt: "2026-01-01T00:02:00Z", archiveJobs: { status: "loaded", items: [...jobs] },
     opticalDrives: { status: "loaded", items: [] }, detectedDiscs: { status: "loaded", items: [] },
-    encodeJobs: { status: "loaded", items: [] }, catalogReview: { status: "loaded", items: [] }, workerIncidents: { status: "loaded", items: [] },
+    encodeJobs: { status: "loaded", items: [] },  workerIncidents: { status: "loaded", items: [] },
   });
   let persisted = snapshot(initial);
   let currentArtifact = artifact;

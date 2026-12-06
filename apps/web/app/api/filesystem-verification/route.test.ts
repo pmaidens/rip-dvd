@@ -178,9 +178,6 @@ describe("Filesystem Verification API", () => {
       sourceIdentity: { kind: "main_feature" },
     });
     completeCatalogReview(access, secondArchive.id);
-    const dashboard = readDashboardSnapshot(access, { activityLimit: 20 });
-    expect(dashboard.catalogReview).toEqual({ status: "loaded", items: [] });
-
     const response = createFilesystemVerificationInventoryRoute(
       new Request(
         "http://localhost:3000/api/filesystem-verification?target=original_disc_archive&offset=0",

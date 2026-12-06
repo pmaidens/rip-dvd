@@ -14,20 +14,18 @@ import type {
 } from "../lib/dashboard";
 import type { DashboardInvestigation } from "../lib/investigation";
 
-import type { ArchiveRequestId, EncodeJobId } from "@rip-dvd/data-access";
+import type { EncodeJobId } from "@rip-dvd/data-access";
 
 import {
   ActionOverview,
   DashboardConnectionStatus,
   DashboardView,
   OperationsDashboard,
-  catalogReviewActivityRevision,
   requestActionOverview,
   requestArchiveApproval,
   requestArchiveRequestCancellation,
   requestFilesystemVerification,
   waitForFilesystemVerificationRun,
-  submitRearchiveRequest,
   type DashboardLoadState,
 } from "./operations-dashboard";
 import {
@@ -73,7 +71,6 @@ const sectionNames = [
   "Archive Jobs",
   "Worker Incidents",
   "Encode Jobs",
-  "Catalog Review",
 ];
 
 function render(state: DashboardLoadState): string {
@@ -252,87 +249,8 @@ function stateWithDiscInspection(
     detectedDiscs: { status: "loaded", items: [] },
     archiveJobs: { status: "loaded", items: [] },
     encodeJobs: { status: "loaded", items: [] },
-    catalogReview: { status: "loaded", items: [] },
   };
 }
-
-it("keeps an open review revision stable across unchanged SSE heartbeats", () => {
-  const state: DashboardLoadState = {
-    generatedAt: "2026-08-13T16:00:00.000Z",
-    opticalDrives: { status: "loaded", items: [] },
-    detectedDiscs: { status: "loaded", items: [] },
-    archiveJobs: { status: "loaded", items: [] },
-    encodeJobs: {
-      status: "loaded",
-      items: [{
-        id: "affected-job" as EncodeJobId,
-        mediaTitle: "Affected",
-        mediaYear: null,
-        encodingProfileName: "Profile · Version 1",
-        status: "cancellation_requested",
-        progressPhase: null,
-        progressPercent: 0,
-        progressEtaSeconds: null,
-        activityRevision: "2026-08-13T15:59:59.000Z",
-        discSelectionCorrection: {
-          replacementDiscSelectionId: "replacement-selection",
-          correctedMediaTitle: "Corrected",
-          reason: null,
-        },
-      }],
-    },
-    catalogReview: {
-      status: "loaded",
-      items: [{
-        id: "archive-a",
-        discLabel: "DISC",
-        discKind: "dvd",
-        archiveFormat: "iso",
-        integrity: "unknown",
-        badSectorCount: null,
-        badAreaCount: null,
-        badSectorRanges: null,
-        archivedAt: "2026-08-13T12:00:00.000Z",
-        catalogReviewedAt: null,
-        catalogReviewOutcome: "needs_review",
-        mappedMediaItemCount: 1,
-        mappedMediaItemTitles: ["Corrected"],
-        activityRevision: "2026-08-13T15:59:58.000Z",
-      }],
-    },
-  };
-  const first = catalogReviewActivityRevision(state, "archive-a");
-  expect(catalogReviewActivityRevision({
-    ...state,
-    generatedAt: "2026-08-13T16:00:01.000Z",
-  }, "archive-a")).toBe(first);
-  const encodeJobs = state.encodeJobs.status === "loaded"
-    ? state.encodeJobs
-    : { status: "loaded" as const, items: [] };
-  expect(catalogReviewActivityRevision({
-    ...state,
-    encodeJobs: {
-      ...encodeJobs,
-      items: encodeJobs.items.map((job) => ({
-        ...job,
-        activityRevision: "2026-08-13T16:00:01.000Z",
-      })),
-    },
-  }, "archive-a")).toBe(first);
-  const catalogReview = state.catalogReview.status === "loaded"
-    ? state.catalogReview
-    : { status: "loaded" as const, items: [] };
-  expect(catalogReviewActivityRevision({
-    ...state,
-    catalogReview: {
-      ...catalogReview,
-      items: catalogReview.items.map((item) => ({
-        ...item,
-        activityRevision: "2026-08-13T16:00:01.000Z",
-      })),
-    },
-  }, "archive-a")).not.toBe(first);
-});
 
 function expectEverySection(html: string): void {
   for (const sectionName of sectionNames) {
@@ -348,7 +266,6 @@ function stateForEverySection(
     detectedDiscs: section,
     archiveJobs: section,
     encodeJobs: section,
-    catalogReview: section,
   };
 }
 
@@ -392,7 +309,6 @@ describe("DashboardView", () => {
       detectedDiscs: { status: "loaded" as const, items: [] },
       archiveJobs: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
 
     const metadataHtml = renderToStaticMarkup(<DashboardView state={state} />);
@@ -482,7 +398,6 @@ describe("DashboardView", () => {
       detectedDiscs: { status: "loaded" as const, items: [] },
       archiveJobs: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
 
     const automaticRetryHtml = renderToStaticMarkup(
@@ -573,7 +488,6 @@ describe("DashboardView", () => {
       detectedDiscs: { status: "loaded" as const, items: [] },
       archiveJobs: { status: "loaded" as const, items: [] },
       encodeJobs: { status: "loaded" as const, items: [] },
-      catalogReview: { status: "loaded" as const, items: [] },
     };
 
     const awaitingArchiveHtml = renderToStaticMarkup(
@@ -607,7 +521,7 @@ describe("DashboardView", () => {
     const html = render(stateForEverySection({ status: "loading" }));
 
     expectEverySection(html);
-    expect(html.match(/data-state="loading"/g)).toHaveLength(5);
+    expect(html.match(/data-state="loading"/g)).toHaveLength(4);
     expect(html).toContain("Loading current state");
   });
 
@@ -615,7 +529,7 @@ describe("DashboardView", () => {
     const html = render(stateForEverySection({ status: "error" }));
 
     expectEverySection(html);
-    expect(html.match(/data-state="error"/g)).toHaveLength(5);
+    expect(html.match(/data-state="error"/g)).toHaveLength(4);
     expect(html).toContain("Current state is unavailable");
   });
 
@@ -626,18 +540,16 @@ describe("DashboardView", () => {
       detectedDiscs: { status: "loaded", items: [] },
       archiveJobs: { status: "loaded", items: [] },
       encodeJobs: { status: "loaded", items: [] },
-      catalogReview: { status: "loaded", items: [] },
     });
 
     expectEverySection(html);
-    expect(html.match(/data-state="empty"/g)).toHaveLength(6);
+    expect(html.match(/data-state="empty"/g)).toHaveLength(5);
     expect(html).toContain("No Optical Drives have been discovered.");
     expect(html).toContain("No discs are currently in an Optical Drive.");
     expect(html).toContain(
       "No Archive Jobs exist for discs currently in a drive.",
     );
     expect(html).toContain("No Encode Jobs are recorded.");
-    expect(html).toContain("No Original Disc Archives need catalog review.");
   });
 
   it("offers active cancellation and renders requested and Cancelled states truthfully", () => {
@@ -736,7 +648,6 @@ describe("DashboardView", () => {
           },
         ],
       },
-      catalogReview: { status: "loaded", items: [] },
     });
 
     expect(html).toContain("Cancel queued encode");
@@ -753,7 +664,7 @@ describe("DashboardView", () => {
     expect(html).toContain("status status-cancelled");
     expect(html).toContain(">Cancelled<");
     expect(html).toContain(
-      "Requeue requires an active Disc Selection with completed",
+      "Requeue requires an eligible playback binding and a completed Disc Catalog.",
     );
     expect(html).not.toContain("Worker reported a failure");
   });
@@ -761,7 +672,6 @@ describe("DashboardView", () => {
   it.each([
     ["discs", ["Optical Drives", "Detected Discs", "Archive Jobs"]],
     ["encoding", ["Worker Incidents", "Encode Jobs"]],
-    ["catalog", ["Catalog Review"]],
   ] as const)("renders only the %s detail-page sections", (section, expected) => {
     const html = renderToStaticMarkup(
       <DashboardView
@@ -771,7 +681,6 @@ describe("DashboardView", () => {
           detectedDiscs: { status: "loaded", items: [] },
           archiveJobs: { status: "loaded", items: [] },
           encodeJobs: { status: "loaded", items: [] },
-          catalogReview: { status: "loaded", items: [] },
         }}
       />,
     );
@@ -780,144 +689,6 @@ describe("DashboardView", () => {
     for (const sectionName of sectionNames) {
       expect(html.includes(sectionName)).toBe(expectedSections.has(sectionName));
     }
-  });
-
-  it("renders Reviewed discovery controls and review summaries", () => {
-    const html = renderToStaticMarkup(
-      <DashboardView
-        section="catalog"
-        catalogReviewView="reviewed"
-        catalogReviewQuery="needle"
-        catalogReviewOutcome="reviewed_with_selections"
-        state={{
-          opticalDrives: { status: "loaded", items: [] },
-          detectedDiscs: { status: "loaded", items: [] },
-          archiveJobs: { status: "loaded", items: [] },
-          encodeJobs: { status: "loaded", items: [] },
-          catalogReview: {
-            status: "loaded",
-            items: [{
-              id: "reviewed-archive",
-              discLabel: "REVIEWED_DISC",
-              discKind: "dvd",
-              archiveFormat: "iso",
-              integrity: "unknown",
-              badSectorCount: null,
-              badAreaCount: null,
-              badSectorRanges: null,
-              archivedAt: "2026-08-10T12:00:00.000Z",
-              catalogReviewedAt: "2026-08-11T12:00:00.000Z",
-              catalogReviewOutcome: "reviewed_with_selections",
-              mappedMediaItemCount: 2,
-              mappedMediaItemTitles: ["Needle Movie", "Needle Extra"],
-            }],
-            page: {
-              limit: 20,
-              previousCursor: null,
-              nextCursor: null,
-            },
-          },
-        }}
-      />,
-    );
-
-    expect(html).toContain("Needs review");
-    expect(html).toContain("Reviewed");
-    expect(html).toContain('aria-label="Search reviewed archives"');
-    expect(html).toContain("Reviewed with selections");
-    expect(html).toContain("Reviewed Aug");
-    expect(html).toContain("Needle Movie");
-    expect(html).toContain("Needle Extra");
-    expect(html).toContain("Request fresh archive");
-    expect(html).toContain("Open review");
-    expect(html).not.toContain("Review catalog");
-  });
-
-  it("does not offer fresh re-archive for unsupported disc kinds", () => {
-    const html = renderToStaticMarkup(
-      <DashboardView
-        section="catalog"
-        catalogReviewView="reviewed"
-        state={{
-          opticalDrives: { status: "loaded", items: [] },
-          detectedDiscs: { status: "loaded", items: [] },
-          archiveJobs: { status: "loaded", items: [] },
-          encodeJobs: { status: "loaded", items: [] },
-          catalogReview: {
-            status: "loaded",
-            items: [{
-              id: "unsupported-rearchive-source",
-              discLabel: "SYNTHETIC_BLU_RAY",
-              discKind: "blu_ray",
-              archiveFormat: "iso",
-              integrity: "unknown",
-              badSectorCount: null,
-              badAreaCount: null,
-              badSectorRanges: null,
-              archivedAt: "2026-08-10T12:00:00.000Z",
-              catalogReviewedAt: "2026-08-11T12:00:00.000Z",
-              catalogReviewOutcome: "archive_only",
-              mappedMediaItemCount: 0,
-              mappedMediaItemTitles: [],
-            }],
-          },
-        }}
-      />,
-    );
-
-    expect(html).toContain("SYNTHETIC_BLU_RAY");
-    expect(html).not.toContain("Request fresh archive");
-  });
-
-  it("shows why an active Re-archive Request is waiting", () => {
-    const waitingMessage =
-      "Insert the disc matching the requested Original Disc Archive and wait for Disc Inspection to complete.";
-    const html = renderToStaticMarkup(
-      <DashboardView
-        section="catalog"
-        catalogReviewView="reviewed"
-        state={{
-          opticalDrives: { status: "loaded", items: [] },
-          detectedDiscs: { status: "loaded", items: [] },
-          archiveJobs: { status: "loaded", items: [] },
-          encodeJobs: { status: "loaded", items: [] },
-          catalogReview: {
-            status: "loaded",
-            items: [{
-              id: "rearchive-source",
-              discLabel: "SYNTHETIC_SOURCE",
-              discKind: "dvd",
-              archiveFormat: "iso",
-              integrity: "clean_read",
-              badSectorCount: 0,
-              badAreaCount: 0,
-              badSectorRanges: [],
-              archivedAt: "2026-08-10T12:00:00.000Z",
-              catalogReviewedAt: "2026-08-11T12:00:00.000Z",
-              catalogReviewOutcome: "archive_only",
-              mappedMediaItemCount: 0,
-              mappedMediaItemTitles: [],
-              rearchiveRequest: {
-                id: "pending-rearchive" as ArchiveRequestId,
-                status: "pending",
-                attemptCount: 0,
-                latestFailureDetail: null,
-                waiting: {
-                  code: "matching_disc_required",
-                  message: waitingMessage,
-                },
-                createdAt: "2026-08-12T12:00:00.000Z",
-                updatedAt: "2026-08-12T12:00:00.000Z",
-              },
-            }],
-          },
-        }}
-      />,
-    );
-
-    expect(html).toContain(waitingMessage);
-    expect(html).toContain("Cancel request");
-    expect(html).not.toContain("Request fresh archive");
   });
 
   it("renders populated operations with path-free worker failure details", () => {
@@ -1021,53 +792,10 @@ describe("DashboardView", () => {
           },
         ],
       },
-      catalogReview: {
-        status: "loaded",
-        page: {
-          limit: 20,
-          previousCursor: "previous-page",
-          nextCursor: "next-page",
-        },
-        items: [
-          {
-            id: "archive-1",
-            discLabel: "BONUS_DISC",
-            discKind: "dvd",
-            archiveFormat: "iso",
-            boundaryEvidence: {
-              policyVersion: "dvd-archive-boundary-v1",
-              reportedSizeBytes: 16_384,
-              publishedSizeBytes: 12_288,
-              excludedSectorCount: 2,
-              firstExcludedLba: 6,
-              maximumReferencedLba: 5,
-              outOfRangeEvidence: {
-                classifierVersion: "scsi-read-classifier-v1",
-                scsiStatus: 2,
-                hostStatus: 0,
-                driverStatus: 8,
-                senseResponseCode: 0x70,
-                senseKey: 0x05,
-                asc: 0x21,
-                ascq: 0,
-              },
-            },
-            integrity: "unknown",
-            badSectorCount: null,
-            badAreaCount: null,
-            badSectorRanges: null,
-            archivedAt: "2026-07-22T07:00:00.000Z",
-            catalogReviewedAt: null,
-            catalogReviewOutcome: "needs_review",
-            mappedMediaItemCount: 0,
-            mappedMediaItemTitles: [],
-          },
-        ],
-      },
     });
 
     expectEverySection(html);
-    expect(html.match(/data-state="populated"/g)).toHaveLength(5);
+    expect(html.match(/data-state="populated"/g)).toHaveLength(4);
     expect(html).toContain("Upper drive");
     expect(html).toContain("MY_MOVIE");
     expect(html).toContain(">DVD<");
@@ -1083,17 +811,8 @@ describe("DashboardView", () => {
     expect(html).toContain("1 title");
     expect(html).toContain("42%");
     expect(html).toContain("My Movie");
-    expect(html).toContain("BONUS_DISC");
-    expect(html).toContain("Archive integrity: Unknown read quality");
-    expect(html).toContain("Capacity correction");
-    expect(html).toContain("Reported size: 16,384 bytes");
-    expect(html).toContain("Archived size: 12,288 bytes");
-    expect(html).toContain("Excluded trailing sectors: 2");
     expect(html).not.toContain("repaired damage");
     expect(html).not.toContain("bit-perfect");
-    expect(html).toContain("Review catalog");
-    expect(html).toContain("Previous pending reviews");
-    expect(html).toContain("Next pending reviews");
     expect(html).toContain("Worker reported a failure");
     expect(html.match(/<details class="job-failure">/g)).toHaveLength(1);
     expect(html.match(/>Investigate</g)).toHaveLength(1);
@@ -1153,7 +872,6 @@ describe("DashboardView", () => {
             },
             archiveJobs: { status: "loaded", items: [] },
             encodeJobs: { status: "loaded", items: [] },
-            catalogReview: { status: "loaded", items: [] },
           }}
         />,
       );
@@ -1237,7 +955,6 @@ describe("DashboardView", () => {
               ],
             },
             encodeJobs: { status: "loaded", items: [] },
-            catalogReview: { status: "loaded", items: [] },
           }}
         />,
       );
@@ -1308,7 +1025,6 @@ describe("DashboardView", () => {
               items: [workerIncident()],
             },
             encodeJobs: { status: "loaded", items: [] },
-            catalogReview: { status: "loaded", items: [] },
           }}
         />,
       );
@@ -1577,7 +1293,6 @@ describe("DashboardView", () => {
                 investigations: [latest, older],
               }],
             },
-            catalogReview: { status: "loaded", items: [] },
           }}
         />,
       );
@@ -1643,7 +1358,6 @@ describe("DashboardView", () => {
         }],
       },
       encodeJobs: { status: "loaded", items: [] },
-      catalogReview: { status: "loaded", items: [] },
     });
     await act(async () => {
       root.render(
@@ -1747,7 +1461,6 @@ describe("DashboardView", () => {
         ],
       },
       encodeJobs: { status: "loaded", items: [] },
-      catalogReview: { status: "loaded", items: [] },
     });
 
     expect(html).toContain("RETRYABLE_DISC");
@@ -1797,7 +1510,6 @@ describe("DashboardView", () => {
               items: [attempt("latest-attempt", 2), attempt("older-attempt", 1)],
             },
             encodeJobs: { status: "loaded", items: [] },
-            catalogReview: { status: "loaded", items: [] },
           }}
         />,
       );
@@ -1858,7 +1570,6 @@ describe("DashboardView", () => {
               }],
             },
             encodeJobs: { status: "loaded", items: [] },
-            catalogReview: { status: "loaded", items: [] },
           }}
         />,
       );
@@ -1912,7 +1623,6 @@ describe("DashboardView", () => {
         })),
       },
       encodeJobs: { status: "loaded", items: [] },
-      catalogReview: { status: "loaded", items: [] },
     });
 
     for (const [, , detail] of phases) {
@@ -1949,7 +1659,6 @@ describe("DashboardView", () => {
         }],
       },
       encodeJobs: { status: "loaded", items: [] },
-      catalogReview: { status: "loaded", items: [] },
     };
     const html = render(state);
 
@@ -2022,23 +1731,6 @@ describe("DashboardView", () => {
     expect(first.mutationKey).toBe(second.mutationKey);
   });
 
-  it("submits and safely replays a Re-archive Request", async () => {
-    const fetcher = vi.fn()
-      .mockRejectedValueOnce(new Error("response lost"))
-      .mockResolvedValueOnce(new Response(null, { status: 201 }));
-    await expect(submitRearchiveRequest("source-archive", fetcher))
-      .rejects.toThrow("response lost");
-    await submitRearchiveRequest("source-archive", fetcher);
-    expect(fetcher.mock.calls[0]![0]).toBe("/api/rearchive-requests");
-    const first = JSON.parse(fetcher.mock.calls[0]![1]!.body as string);
-    const second = JSON.parse(fetcher.mock.calls[1]![1]!.body as string);
-    expect(first).toEqual({
-      sourceArchiveId: "source-archive",
-      mutationKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
-    });
-    expect(first.mutationKey).toBe(second.mutationKey);
-  });
-
   it("reuses a recovery key after a lost response", async () => {
     const fetcher = vi.fn()
       .mockRejectedValueOnce(new Error("response lost"))
@@ -2058,7 +1750,8 @@ describe("DashboardView", () => {
       discApprovals: { count: 0, items: [] },
       archiveRequestsNeedingAttention: { count: 0, items: [] },
       failedEncodes: { count: 0, items: [] },
-      catalogReviews: { count: 0, items: [] },
+      cataloging: { count: 0, items: [] },
+      archiveReviews: { count: 0, items: [] },
       filesystemProblems: { count: 0, items: [] },
     };
     const fetcher = vi.fn(async () => Response.json(snapshot));
@@ -2083,69 +1776,6 @@ describe("DashboardView", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target, id, mutationKey: "synthetic-key-123" }),
     });
-  });
-
-  it("renders explicit verification actions and database-backed results", () => {
-    const html = renderToStaticMarkup(
-      <DashboardView
-        state={{
-          opticalDrives: { status: "loaded", items: [] },
-          detectedDiscs: { status: "loaded", items: [] },
-          archiveJobs: { status: "loaded", items: [] },
-          encodeJobs: {
-            status: "loaded",
-            items: [
-              {
-                id: "encode-job-1" as EncodeJobId,
-                mediaTitle: "Missing output",
-                mediaYear: 2001,
-                encodingProfileName: "DVD library · Version 1",
-                status: "completed",
-                progressPhase: "encoding",
-                progressPercent: 100,
-                progressEtaSeconds: null,
-                verificationStatus: "missing",
-                verificationMessage: "File is missing at the recorded path.",
-                verifiedAt: "2026-08-06T20:00:00.000Z",
-              },
-            ],
-          },
-          catalogReview: {
-            status: "loaded",
-            items: [
-              {
-                id: "archive-1",
-                discLabel: "UNREADABLE_DISC",
-                discKind: "dvd",
-                archiveFormat: "iso",
-                integrity: "unknown",
-                badSectorCount: null,
-                badAreaCount: null,
-                badSectorRanges: null,
-                archivedAt: "2026-08-06T19:00:00.000Z",
-                catalogReviewedAt: null,
-                catalogReviewOutcome: "needs_review",
-                mappedMediaItemCount: 0,
-                mappedMediaItemTitles: [],
-                verificationStatus: "inaccessible",
-                verificationMessage:
-                  "The recorded path cannot be accessed.",
-                verifiedAt: "2026-08-06T20:05:00.000Z",
-              },
-            ],
-          },
-        }}
-        verifyingFilesystemTarget="encode_job_output:encode-job-1"
-      />,
-    );
-
-    expect(html).toContain("Verify archive file");
-    expect(html).toContain("Verifying output…");
-    expect(html).toContain("File is missing at the recorded path.");
-    expect(html).toContain(
-      "The recorded path cannot be accessed.",
-    );
-    expect(html).not.toContain("/media/");
   });
 
   it("shows null and verified filesystem states consistently", () => {
@@ -2194,7 +1824,6 @@ describe("DashboardView", () => {
               },
             ],
           },
-          catalogReview: { status: "loaded", items: [] },
         }}
       />,
     );
@@ -2220,34 +1849,13 @@ describe("DashboardView", () => {
       detectedDiscs: { status: "loaded", items: [] },
       archiveJobs: { status: "loading" },
       encodeJobs: { status: "error" },
-      catalogReview: {
-        status: "loaded",
-        items: [
-          {
-            id: "archive-1",
-            discLabel: "NEEDS_REVIEW",
-            discKind: "dvd",
-            archiveFormat: "iso",
-            integrity: "unknown",
-            badSectorCount: null,
-            badAreaCount: null,
-            badSectorRanges: null,
-            archivedAt: "2026-07-22T07:00:00.000Z",
-            catalogReviewedAt: null,
-            catalogReviewOutcome: "needs_review",
-            mappedMediaItemCount: 0,
-            mappedMediaItemTitles: [],
-          },
-        ],
-      },
     });
 
-    expect(html.match(/data-state="populated"/g)).toHaveLength(2);
+    expect(html.match(/data-state="populated"/g)).toHaveLength(1);
     expect(html.match(/data-state="empty"/g)).toHaveLength(2);
     expect(html.match(/data-state="loading"/g)).toHaveLength(1);
     expect(html.match(/data-state="error"/g)).toHaveLength(1);
     expect(html).toContain("Upper drive");
-    expect(html).toContain("NEEDS_REVIEW");
   });
 
   it("shows every Encode Job state with terminal retry actions", () => {
@@ -2308,7 +1916,6 @@ describe("DashboardView", () => {
               },
             ],
           },
-          catalogReview: { status: "loaded", items: [] },
         }}
         onRequeueEncodeJob={onRequeueEncodeJob}
         requeueingEncodeJobId={"failed-job" as EncodeJobId}
@@ -2383,7 +1990,8 @@ describe("ActionOverview", () => {
                 { id: "encode-failed-3", label: "Encode Failed 3" },
               ],
             },
-            catalogReviews: {
+            cataloging: { count: 0, items: [] },
+            archiveReviews: {
               count: 1,
               items: [{ id: "review-1", label: "CATALOG_REVIEW" }],
             },
@@ -2404,7 +2012,8 @@ describe("ActionOverview", () => {
     expect(html).toContain("Discs awaiting approval");
     expect(html).toContain("Archive requests");
     expect(html).toContain("Failed encodes");
-    expect(html).toContain("Catalog reviews");
+    expect(html).toContain("Cataloging");
+    expect(html).toContain("Archive Review");
     expect(html).toContain("Filesystem problems");
     expect(html).toContain("NEEDS_APPROVAL");
     expect(html).toContain("ARCHIVE_FAILED");
@@ -2413,6 +2022,7 @@ describe("ActionOverview", () => {
     expect(html).toContain("+1 more");
     expect(html).toContain('href="/discs"');
     expect(html).toContain('href="/catalog"');
+    expect(html).toContain('href="/discs/archives/review-1/review"');
     expect(html).toContain('href="/encoding"');
     expect(html).toContain('href="/verification"');
   });
@@ -2433,16 +2043,17 @@ describe("ActionOverview", () => {
             discApprovals: { count: 0, items: [] },
             archiveRequestsNeedingAttention: { count: 0, items: [] },
             failedEncodes: { count: 0, items: [] },
-            catalogReviews: { count: 0, items: [] },
+            cataloging: { count: 0, items: [] },
+      archiveReviews: { count: 0, items: [] },
             filesystemProblems: { count: 0, items: [] },
           },
         }}
       />,
     );
 
-    expect(loading.match(/Checking current state/g)).toHaveLength(5);
-    expect(unavailable.match(/Current state unavailable/g)).toHaveLength(5);
-    expect(clear.match(/No action needed/g)).toHaveLength(5);
+    expect(loading.match(/Checking current state/g)).toHaveLength(6);
+    expect(unavailable.match(/Current state unavailable/g)).toHaveLength(6);
+    expect(clear.match(/No action needed/g)).toHaveLength(6);
   });
 });
 
@@ -2533,7 +2144,6 @@ function mutationDashboardState(
         },
       ],
     },
-    catalogReview: { status: "loaded", items: [] },
   };
 }
 
@@ -2578,7 +2188,7 @@ const dashboardMutationCases = [
     requestPath: "/api/encode-jobs",
     requestMethod: "PATCH",
     errorMessage:
-      "Encode Job retry failed. Confirm its catalog review, then try again.",
+      "Encode Job retry failed. Confirm its Archive Review, then try again.",
   },
   {
     action: "Encode Job cancellation",
@@ -2693,61 +2303,6 @@ afterEach(() => {
   vi.mocked(watchDashboardActivity).mockReset();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
-});
-
-it("keeps the selected Reviewed filters across live dashboard snapshots", async () => {
-  const snapshot: DashboardSnapshot = {
-    generatedAt: "2026-08-12T17:00:00.000Z",
-    opticalDrives: { status: "loaded", items: [] },
-    detectedDiscs: { status: "loaded", items: [] },
-    archiveJobs: { status: "loaded", items: [] },
-    workerIncidents: { status: "loaded", items: [] },
-    encodeJobs: { status: "loaded", items: [] },
-    catalogReview: { status: "loaded", items: [] },
-  };
-  const watch = vi.mocked(watchDashboardActivity);
-  watch.mockImplementation(({ onSnapshot }) => {
-    onSnapshot(snapshot);
-    return () => undefined;
-  });
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-
-  await act(async () => root.render(<OperationsDashboard page="catalog" />));
-  const reviewed = findButton(container, "Reviewed");
-  await act(async () => reviewed.click());
-  const query = container.querySelector<HTMLInputElement>(
-    'input[name="query"]',
-  );
-  const outcome = container.querySelector<HTMLSelectElement>(
-    'select[name="outcome"]',
-  );
-  if (!query || !outcome) {
-    throw new Error("Expected Reviewed search controls");
-  }
-  query.value = "needle title";
-  outcome.value = "archive_only";
-  await act(async () => findButton(container, "Search reviewed archives").click());
-
-  expect(watch).toHaveBeenLastCalledWith(expect.objectContaining({
-    catalogReviewCursor: null,
-    catalogReviewView: "reviewed",
-    catalogReviewQuery: "needle title",
-    catalogReviewOutcome: "archive_only",
-  }));
-  const latestOptions = watch.mock.calls.at(-1)![0];
-  await act(async () => latestOptions.onSnapshot({
-    ...snapshot,
-    generatedAt: "2026-08-12T17:00:01.000Z",
-  }));
-  expect(findButton(container, "Reviewed").getAttribute("aria-pressed"))
-    .toBe("true");
-  expect(container.textContent).toContain(
-    "No reviewed Original Disc Archives match these filters.",
-  );
-  await act(async () => root.unmount());
 });
 
 describe.each(dashboardMutationCases)("$action dashboard mutation", (mutationCase) => {

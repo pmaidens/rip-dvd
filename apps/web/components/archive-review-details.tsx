@@ -12,9 +12,10 @@ import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { ArchiveReviewCompletion } from "./archive-review-completion";
 import { ArchiveReviewDamageDecision, DamageDecisionPaths } from "./archive-review-damage-decision";
+import { submitRearchiveRequest } from "../lib/rearchive-request";
 import { ArchiveReviewRearchive } from "./archive-review-rearchive";
 import { DecisionRejection, postDecision } from "./archive-review-request";
-import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
+import { TitleDamageAssessmentEvidence } from "./title-damage-assessment-evidence";
 import { DamagePreviewReview } from "./damage-preview-review";
 import { DetailHistoryPage, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
 import styles from "./disc-intake-details.module.css";
@@ -411,13 +412,50 @@ function EvidenceDetail({ api, href, collection, historyId }: {
         <ol className={styles.items}>{items.map((item) => <li className={styles.attempt} key={item.titleIdentityId}>
           <strong>Title {item.displayTitleNumber}</strong>
           <div className={styles.controls}>
-            <CatalogReviewTitleDamageAssessmentEvidence assessment={item} />
+            <TitleDamageAssessmentEvidence assessment={item} />
           </div>
         </li>)}</ol>
       </>}
     </DetailHistoryPage>}
     <Link href={href}>Close evidence</Link>
   </section>;
+}
+
+function FreshArchiveRequest({ id, activeRequestId, disabled, refresh }: {
+  id: string;
+  activeRequestId: string | null;
+  disabled: boolean;
+  refresh(): void;
+}) {
+  const key = useRef<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const requestId = activeRequestId ?? (disabled ? submittedId : null);
+
+  async function submit() {
+    if (pending || disabled) return;
+    key.current ??= createMutationKey();
+    setPending(true);
+    setFailed(false);
+    try {
+      setSubmittedId(await submitRearchiveRequest(id, key.current));
+      key.current = null;
+      refresh();
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return requestId ? <Link href={`/discs/requests/${encodeURIComponent(requestId)}`}>View Re-archive Request</Link>
+    : <>
+      <button type="button" disabled={disabled || pending} onClick={submit}>
+        {pending ? "Requesting fresh archive…" : "Request fresh archive"}
+      </button>
+      {failed && <p role="status">Re-archive Request creation failed. Try again.</p>}
+    </>;
 }
 
 export function ArchiveReviewDetails({ id }: { id: string }) {
@@ -456,6 +494,8 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         <div className={styles.controls}>
           {review.source.archiveRequestId && <Link href={`/discs/requests/${encodeURIComponent(review.source.archiveRequestId)}`}>Archive Request</Link>}
           {review.source.discInspectionId && <Link href={`/discs/inspections/${encodeURIComponent(review.source.discInspectionId)}`}>Disc Inspection</Link>}
+          {review.archive.discKind === "dvd" && <FreshArchiveRequest id={id} activeRequestId={review.source.activeRearchiveRequestId}
+            disabled={stale} refresh={read.reload} />}
           {review.source.rearchiveSourceArchiveId && <Link href={`/discs/archives/${encodeURIComponent(review.source.rearchiveSourceArchiveId)}/review`}>Previous archive</Link>}
         </div>
       </section>

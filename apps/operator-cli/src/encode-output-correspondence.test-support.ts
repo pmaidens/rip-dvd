@@ -1,5 +1,6 @@
+import { seedLegacyDamageAcceptance } from "./encoding-readiness.test-support.js";
 import { join } from "node:path";
-import { createApplicationOperations, claimNextEncodeJob, type EncodingReadiness, type DvdTitleDamageAcceptancePreview, encodeOutputArtifactIdentity, validationFailedEncodeOutputArtifactIdentity } from "@rip-dvd/application";
+import { createApplicationOperations, claimNextEncodeJob, type EncodingReadiness, encodeOutputArtifactIdentity, validationFailedEncodeOutputArtifactIdentity } from "@rip-dvd/application";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import { publishSyntheticClaim } from "./encode-output-provenance.test-support.js";
 import { seedCommittedArchiveEvidence } from "./archive-evidence.test-support.js";
@@ -65,16 +66,10 @@ export async function seedCorrespondenceSource(
     access.catalog.completeCatalogReview(seeded.archive.id,
       access.catalog.listOriginalDiscArchives({ ids: [seeded.archive.id] })[0]!.updatedAt, "reviewed_with_selections");
     const excludedTitleIdentityIds = [review.items.find((item) => item.observation.displayTitleNumber === 2)!.titleIdentityId];
-    const preview = (await fixture.run(["catalog-review", "preview-damage-acceptance", seeded.archive.id,
-      "--json", JSON.stringify({ excludedTitleIdentityIds, mainFeatureResolutions: [] })])).result as DvdTitleDamageAcceptancePreview;
-    if (!preview.available) throw new Error("Synthetic correspondence source acceptance is unavailable");
-    const accepted = await fixture.run(["catalog-review", "accept-damage", seeded.archive.id, "--key", "synthetic-correspondence-acceptance",
-      "--json", JSON.stringify({ operator: "Synthetic operator", previewToken: preview.previewToken,
-        checkpointRevision: preview.current!.checkpoint!.revision, checkpointDigest: preview.current!.checkpoint!.manifestDigest,
-        assessmentIdentity: preview.assessmentIdentity, reviewSetIdentity: preview.reviewSetIdentity,
-        catalogMappingProjectionId: preview.catalogMappingProjectionId, reviewedContentIdentity: preview.reviewedContentIdentity,
-        excludedTitleIdentityIds, mainFeatureResolutions: [], damageAcknowledgement: true })]);
-    if (accepted.exitCode !== 0) throw new Error("Synthetic correspondence source acceptance failed");
+    await seedLegacyDamageAcceptance(fixture, seeded.archive.id, {
+      mutationKey: "synthetic-correspondence-acceptance",
+      excludedTitleIdentityIds,
+    });
     const readiness = (await createApplicationOperations(access, { archiveImageOwnership: ownership })
       .inspectEncodingReadiness(seeded.archive.id, fixture.originalsLibraryPath)) as EncodingReadiness;
     const selection = access.catalog.listDiscSelections({ originalDiscArchiveId: seeded.archive.id })[0]!;

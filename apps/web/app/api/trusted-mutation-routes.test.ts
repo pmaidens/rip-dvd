@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createArchiveRequestCancellationRoute } from "./archive-requests/[id]/route";
 import { createArchiveRequestRetryRoute } from "./archive-requests/[id]/retry/route";
 import { createArchiveRequestsRoute } from "./archive-requests/route";
-import { createCatalogReviewRoute } from "./catalog-reviews/[id]/route";
+import { mutateMediaItemRoute } from "./media-items/mutation";
 import { createDiscInspectionRetryRoute } from "./disc-inspections/[id]/retry/route";
 import { createEncodeJobsRoute } from "./encode-jobs/route";
 import { createEncodingProfilesRoute } from "./encoding-profiles/route";
@@ -106,16 +106,11 @@ const mutationRoutes = [
       ),
   },
   {
-    name: "catalog reviews",
-    path: "/api/catalog-reviews/archive-id",
-    unavailableError: "Catalog review mutation is unavailable",
+    name: "Media Item mutations",
+    path: "/api/media-items",
+    unavailableError: "The Media Item operation is unavailable.",
     run: (request, getAccess, getTrustedOrigin) =>
-      createCatalogReviewRoute(
-        request,
-        "archive-id",
-        getAccess,
-        getTrustedOrigin,
-      ),
+      mutateMediaItemRoute(request, undefined, getAccess, getTrustedOrigin),
   },
   {
     name: "Encoding Profiles",

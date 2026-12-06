@@ -7,10 +7,6 @@ import { createMutationKey } from "../lib/mutation-key";
 
 import Link from "next/link";
 import React, { useEffect, useState } from "react";
-import type {
-  CatalogReviewArchiveView,
-  CompletedCatalogReviewOutcome,
-} from "@rip-dvd/data-access";
 import type { EncodeOutputInspection } from "@rip-dvd/application";
 import { EncodeOutputInspectionAcknowledgement } from "./encode-output-inspection-acknowledgement";
 import { EncodeOutputKeepPreflightPanel } from "./encode-output-keep-preflight";
@@ -22,7 +18,6 @@ import type {
 import type {
   DashboardArchiveJob,
   DashboardArchiveRequest,
-  DashboardCatalogReviewItem,
   DashboardDetectedDisc,
   DashboardEncodeJob,
   DashboardOpticalDrive,
@@ -36,16 +31,11 @@ import {
   type DashboardStreamStatus,
 } from "../lib/dashboard-activity";
 import { archiveDetailHref, type ArchiveDetailKind, type ArchiveDetailOrigin } from "../lib/disc-inspection-navigation";
-import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { displayTerm } from "../lib/display-term";
 import { countLabel, formatDuration } from "../lib/display-value";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { isTerminalEncodeJobStatus } from "../lib/encode-job-status";
-import { ArchiveIntegrityDescription } from "./archive-integrity-description";
-import { ArchiveBoundaryDescription } from "./archive-boundary-description";
 import { ArchiveArtifactCard } from "./archive-artifact-card";
-import { CatalogReviewEditor } from "./catalog-review-editor";
-import { CatalogReviewWorkflowFacts } from "./catalog-review-workflow";
 import { InvestigationPanel } from "./investigation-panel";
 import {
   cancelEncodeJob,
@@ -69,7 +59,6 @@ export interface DashboardLoadState {
   archiveJobs: DashboardSectionLoadState<DashboardArchiveJob>;
   workerIncidents?: DashboardSectionLoadState<DashboardWorkerIncident>;
   encodeJobs: DashboardSectionLoadState<DashboardEncodeJob>;
-  catalogReview: DashboardSectionLoadState<DashboardCatalogReviewItem>;
 }
 
 export type FilesystemVerificationTarget =
@@ -85,19 +74,7 @@ function dashboardState(
     archiveJobs: { status },
     workerIncidents: { status },
     encodeJobs: { status },
-    catalogReview: { status },
   };
-}
-
-export function catalogReviewActivityRevision(
-  state: DashboardLoadState,
-  archiveId: string,
-): string {
-  const archiveRevision = state.catalogReview.status === "loaded"
-    ? state.catalogReview.items.find(({ id }) => id === archiveId)
-        ?.activityRevision ?? null
-    : state.catalogReview.status;
-  return JSON.stringify([archiveRevision]);
 }
 
 interface SectionProps<T> {
@@ -1307,6 +1284,7 @@ function AttentionCard({
   linkLabel,
   state,
   recordKind,
+  itemHref,
 }: {
   eyebrow: string;
   title: string;
@@ -1315,6 +1293,7 @@ function AttentionCard({
   linkLabel: string;
   state: AttentionState;
   recordKind?: ArchiveDetailKind;
+  itemHref?: (id: string) => string;
 }) {
   const hasAttention = state.status === "loaded" && state.count > 0;
   return (
@@ -1354,7 +1333,7 @@ function AttentionCard({
           {state.items.map((item) => (
             <li key={item.id}>{recordKind
               ? <DurableArchiveLink kind={recordKind} id={item.id} origin="overview">{item.label}</DurableArchiveLink>
-              : item.label}</li>
+              : itemHref ? <Link href={itemHref(item.id)}>{item.label}</Link> : item.label}</li>
           ))}
           {state.count > state.items.length ? (
             <li>+{state.count - state.items.length} more</li>
@@ -1376,7 +1355,8 @@ export function ActionOverview({ state }: { state: ActionOverviewLoadState }) {
     "archiveRequestsNeedingAttention",
   );
   const encodeJobs = attentionState(state, "failedEncodes");
-  const catalogReview = attentionState(state, "catalogReviews");
+  const cataloging = attentionState(state, "cataloging");
+  const archiveReviews = attentionState(state, "archiveReviews");
   const filesystemProblems = attentionState(state, "filesystemProblems");
 
   return (
@@ -1416,12 +1396,21 @@ export function ActionOverview({ state }: { state: ActionOverviewLoadState }) {
         />
         <AttentionCard
           eyebrow="Library metadata"
-          title="Catalog reviews"
-          description="Archived discs waiting for title and selection review."
+          title="Cataloging"
+          description="Disc Catalog drafts and mappings waiting for review."
           href="/catalog"
-          linkLabel="Open catalog review"
-          state={catalogReview}
-          recordKind="original-disc-archives"
+          linkLabel="Open Disc Catalogs"
+          state={cataloging}
+          itemHref={(id) => `/catalog/discs/${encodeURIComponent(id)}`}
+        />
+        <AttentionCard
+          eyebrow="Saved sources"
+          title="Archive Review"
+          description="Saved archives waiting for a source decision."
+          href="/discs/archives"
+          linkLabel="Open Archive Reviews"
+          state={archiveReviews}
+          itemHref={(id) => `/discs/archives/${encodeURIComponent(id)}/review`}
         />
         <AttentionCard
           eyebrow="Recorded files"
@@ -1440,9 +1429,6 @@ export function DashboardView({
   state,
   streamStatus = "live",
   section = "all",
-  catalogReviewView = "needs_review",
-  catalogReviewQuery = "",
-  catalogReviewOutcome,
   onApproveDetectedDisc = () => undefined,
   approvingDetectedDiscId = null,
   onCancelArchiveRequest = () => undefined,
@@ -1453,22 +1439,13 @@ export function DashboardView({
   requeueingEncodeJobId = null,
   onCancelEncodeJob = () => undefined,
   cancellingEncodeJobId = null,
-  onOpenCatalogReview = () => undefined,
-  onRequestRearchive = () => undefined,
-  requestingRearchiveArchiveId = null,
-  onCatalogReviewPage = () => undefined,
-  onCatalogReviewView = () => undefined,
-  onCatalogReviewSearch = () => undefined,
   onVerifyFilesystem = () => undefined,
   verifyingFilesystemTarget = null,
   onRefresh = () => undefined,
 }: {
   state: DashboardLoadState;
   streamStatus?: DashboardStreamStatus;
-  section?: "all" | "discs" | "encoding" | "catalog";
-  catalogReviewView?: CatalogReviewArchiveView;
-  catalogReviewQuery?: string;
-  catalogReviewOutcome?: CompletedCatalogReviewOutcome;
+  section?: "all" | "discs" | "encoding";
   onApproveDetectedDisc?: (id: string) => void;
   approvingDetectedDiscId?: string | null;
   onCancelArchiveRequest?: (id: string) => void;
@@ -1479,15 +1456,6 @@ export function DashboardView({
   requeueingEncodeJobId?: DashboardEncodeJob["id"] | null;
   onCancelEncodeJob?: (id: DashboardEncodeJob["id"]) => void;
   cancellingEncodeJobId?: DashboardEncodeJob["id"] | null;
-  onOpenCatalogReview?: (id: string) => void;
-  onRequestRearchive?: (id: string) => void;
-  requestingRearchiveArchiveId?: string | null;
-  onCatalogReviewPage?: (cursor: string | null) => void;
-  onCatalogReviewView?: (view: CatalogReviewArchiveView) => void;
-  onCatalogReviewSearch?: (
-    query: string,
-    outcome?: CompletedCatalogReviewOutcome,
-  ) => void;
   onVerifyFilesystem?: (target: FilesystemVerificationTarget, id: string) => void;
   verifyingFilesystemTarget?: string | null;
   onRefresh?: () => void;
@@ -1515,10 +1483,6 @@ export function DashboardView({
     status: "loaded" as const,
     items: [],
   };
-  const catalogReviewPage =
-    state.catalogReview.status === "loaded"
-      ? state.catalogReview.page
-      : undefined;
   const archiveJobGroups = state.archiveJobs.status !== "loaded"
     ? state.archiveJobs
     : {
@@ -1862,7 +1826,7 @@ export function DashboardView({
                     job.requeueable === false ? (
                   <p className="job-progress-detail">
                     {job.requeueReason ??
-                      "Requeue requires an active Disc Selection with completed Catalog Review."}
+                      "Requeue requires an eligible playback binding and a completed Disc Catalog."}
                   </p>
                 ) : null}
                 {(() => {
@@ -2109,219 +2073,6 @@ export function DashboardView({
         </>
       ) : null}
 
-      {section === "all" || section === "catalog" ? (
-        <>
-          <div className="catalog-review-browse-controls wide-section">
-            <div
-              className="profile-actions"
-              role="group"
-              aria-label="Catalog Review view"
-            >
-              <button
-                type="button"
-                aria-pressed={catalogReviewView === "needs_review"}
-                onClick={() => onCatalogReviewView("needs_review")}
-              >
-                Needs review
-              </button>
-              <button
-                type="button"
-                aria-pressed={catalogReviewView === "reviewed"}
-                onClick={() => onCatalogReviewView("reviewed")}
-              >
-                Reviewed
-              </button>
-            </div>
-            {catalogReviewView === "reviewed" ? (
-              <form
-                className="catalog-review-search"
-                aria-label="Search reviewed archives"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const form = new FormData(event.currentTarget);
-                  const query = String(form.get("query") ?? "").trim();
-                  const outcome = String(form.get("outcome") ?? "");
-                  onCatalogReviewSearch(
-                    query,
-                    outcome === "reviewed_with_selections" ||
-                        outcome === "archive_only"
-                      ? outcome
-                      : undefined,
-                  );
-                }}
-              >
-                <label>
-                  Disc label or mapped Media Item title
-                  <input
-                    type="search"
-                    name="query"
-                    maxLength={256}
-                    defaultValue={catalogReviewQuery}
-                  />
-                </label>
-                <label>
-                  Outcome
-                  <select
-                    name="outcome"
-                    defaultValue={catalogReviewOutcome ?? ""}
-                  >
-                    <option value="">All reviewed outcomes</option>
-                    <option value="reviewed_with_selections">
-                      Reviewed with selections
-                    </option>
-                    <option value="archive_only">Archive only</option>
-                  </select>
-                </label>
-                <button type="submit">Search reviewed archives</button>
-              </form>
-            ) : null}
-          </div>
-          <DashboardSection
-            title={catalogReviewView === "reviewed"
-              ? "Reviewed Catalog Reviews"
-              : "Catalog Review"}
-        eyebrow={catalogReviewView === "reviewed" ? "History" : "Needs attention"}
-        className="wide-section"
-        state={state.catalogReview}
-        emptyMessage={catalogReviewView === "reviewed"
-          ? "No reviewed Original Disc Archives match these filters."
-          : "No Original Disc Archives need catalog review."}
-        renderItem={(archive) => (
-          <article className="operation-item review-item" key={archive.id}>
-            <div className="item-heading">
-              <div>
-                <h3>{archive.discLabel}</h3>
-                <p>
-                  {displayTerm(archive.discKind)} ·{" "}
-                  {archive.archiveFormat.toUpperCase()}
-                </p>
-                <p>
-                  Archive integrity: {archiveIntegrityLabel(archive.integrity)}
-                </p>
-                <ArchiveIntegrityDescription {...archive} />
-                <ArchiveBoundaryDescription
-                  boundaryEvidence={archive.boundaryEvidence}
-                />
-                {archive.reviewWorkflow === undefined ? null : (
-                  <CatalogReviewWorkflowFacts
-                    workflow={archive.reviewWorkflow}
-                    compact
-                  />
-                )}
-              </div>
-              <span
-                className="attention-mark"
-                aria-label={catalogReviewView === "reviewed"
-                  ? displayTerm(archive.catalogReviewOutcome)
-                  : "Needs review"}
-              >
-                {catalogReviewView === "reviewed"
-                  ? displayTerm(archive.catalogReviewOutcome)
-                  : "Review"}
-              </span>
-            </div>
-            <p className="item-time">
-              {catalogReviewView === "reviewed" && archive.catalogReviewedAt
-                ? `Reviewed ${formatTimestamp(archive.catalogReviewedAt)}`
-                : `Archived ${formatTimestamp(archive.archivedAt)}`}
-            </p>
-            {catalogReviewView === "reviewed" ? (
-              <p className="catalog-review-summary">
-                {archive.mappedMediaItemTitles.length === 0
-                  ? "No mapped Media Items"
-                  : archive.mappedMediaItemTitles.join(" · ")}
-                {archive.mappedMediaItemCount >
-                    archive.mappedMediaItemTitles.length
-                  ? ` · ${archive.mappedMediaItemCount -
-                    archive.mappedMediaItemTitles.length} more`
-                  : ""}
-              </p>
-            ) : null}
-            <FilesystemVerificationResult
-              {...toFilesystemVerificationDisplay(archive)}
-            />
-            {archive.rearchiveRequest &&
-                !["fulfilled", "cancelled"].includes(
-                  archive.rearchiveRequest.status,
-                ) ? (
-              <div className="nested-operation">
-                {archive.rearchiveRequest.waiting ? (
-                  <p role="status">{archive.rearchiveRequest.waiting.message}</p>
-                ) : null}
-                <ArchiveRequestItem
-                  request={archive.rearchiveRequest}
-                  onCancel={onCancelArchiveRequest}
-                  onRetry={onRetryArchiveRequest}
-                  busy={busyWorkflowId === archive.rearchiveRequest.id}
-                />
-              </div>
-            ) : null}
-            <div className="operation-actions">
-              {archive.discKind === "dvd" &&
-                (!archive.rearchiveRequest ||
-                  ["fulfilled", "cancelled"].includes(
-                    archive.rearchiveRequest.status,
-                  )) ? (
-                <button
-                  type="button"
-                  disabled={requestingRearchiveArchiveId !== null}
-                  onClick={() => onRequestRearchive(archive.id)}
-                >
-                  {requestingRearchiveArchiveId === archive.id
-                    ? "Requesting fresh archive…"
-                    : "Request fresh archive"}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => onOpenCatalogReview(archive.id)}
-              >
-                {catalogReviewView === "reviewed" ? "Open review" : "Review catalog"}
-              </button>
-              <button
-                type="button"
-                disabled={verifyingFilesystemTarget !== null}
-                onClick={() =>
-                  onVerifyFilesystem("original_disc_archive", archive.id)
-                }
-              >
-                {verifyingFilesystemTarget ===
-                `original_disc_archive:${archive.id}`
-                  ? "Verifying archive…"
-                  : "Verify archive file"}
-              </button>
-            </div>
-          </article>
-        )}
-          />
-          {catalogReviewPage ? (
-        <nav
-          className="profile-actions wide-section"
-          aria-label="Catalog review pages"
-        >
-          <button
-            type="button"
-            disabled={catalogReviewPage.previousCursor === null}
-            onClick={() =>
-              onCatalogReviewPage(catalogReviewPage.previousCursor)}
-          >
-            {catalogReviewView === "reviewed"
-              ? "Previous reviewed archives"
-              : "Previous pending reviews"}
-          </button>
-          <button
-            type="button"
-            disabled={catalogReviewPage.nextCursor === null}
-            onClick={() => onCatalogReviewPage(catalogReviewPage.nextCursor)}
-          >
-            {catalogReviewView === "reviewed"
-              ? "Next reviewed archives"
-              : "Next pending reviews"}
-          </button>
-        </nav>
-          ) : null}
-        </>
-      ) : null}
       </div>
       {activeInvestigation && activeInvestigationDetails ? (
         <InvestigationPanel
@@ -2364,28 +2115,7 @@ export async function requestArchiveApproval(
 }
 
 const pendingArchiveApprovalKeys = new Map<string, string>();
-const pendingRearchiveKeys = new Map<string, string>();
 const pendingRecoveryKeys = new Map<string, string>();
-
-export async function submitRearchiveRequest(
-  sourceArchiveId: string,
-  fetcher: DashboardFetch = fetch,
-): Promise<void> {
-  let mutationKey = pendingRearchiveKeys.get(sourceArchiveId);
-  if (mutationKey === undefined) {
-    mutationKey = createMutationKey();
-    pendingRearchiveKeys.set(sourceArchiveId, mutationKey);
-  }
-  const response = await fetcher("/api/rearchive-requests", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sourceArchiveId, mutationKey }),
-  });
-  if (!response.ok) {
-    throw new Error("Re-archive Request creation failed");
-  }
-  pendingRearchiveKeys.delete(sourceArchiveId);
-}
 
 async function requestWorkflowMutation(
   path: string,
@@ -2524,7 +2254,6 @@ export function DashboardConnectionStatus({
 export type OperationsDashboardPage =
   | "overview"
   | "discs"
-  | "catalog"
   | "encoding"
   | "verification";
 
@@ -2591,12 +2320,6 @@ const pageCopy: Record<
     summary:
       "Monitor optical drives, inspect detected titles, approve archives, and recover failed preservation jobs.",
   },
-  catalog: {
-    kicker: "Catalog review",
-    title: "Turn archives into a clean media catalog.",
-    summary:
-      "Review archived discs, connect titles to media items, and prepare selections for encoding.",
-  },
   encoding: {
     kicker: "Encoding",
     title: "Manage the path to the media library.",
@@ -2628,9 +2351,6 @@ export function OperationsDashboard({
     string | null
   >(null);
   const [archiveApprovalFailed, setArchiveApprovalFailed] = useState(false);
-  const [requestingRearchiveArchiveId, setRequestingRearchiveArchiveId] =
-    useState<string | null>(null);
-  const [rearchiveRequestFailed, setRearchiveRequestFailed] = useState(false);
   const [busyWorkflowId, setBusyWorkflowId] = useState<string | null>(null);
   const [workflowMutationFailed, setWorkflowMutationFailed] = useState(false);
   const workflowMutationInFlight = React.useRef(false);
@@ -2643,17 +2363,6 @@ export function OperationsDashboard({
   >(null);
   const [encodeCancellationFailed, setEncodeCancellationFailed] =
     useState(false);
-  const [catalogReviewArchiveId, setCatalogReviewArchiveId] = useState<
-    string | null
-  >(null);
-  const [catalogReviewCursor, setCatalogReviewCursor] = useState<string | null>(
-    null,
-  );
-  const [catalogReviewView, setCatalogReviewView] =
-    useState<CatalogReviewArchiveView>("needs_review");
-  const [catalogReviewQuery, setCatalogReviewQuery] = useState("");
-  const [catalogReviewOutcome, setCatalogReviewOutcome] =
-    useState<CompletedCatalogReviewOutcome | undefined>(undefined);
   const [encodingTab, setEncodingTab] =
     useState<EncodingPageTab>("current");
   const [encodeJobFilter, setEncodeJobFilter] =
@@ -2695,14 +2404,6 @@ export function OperationsDashboard({
       request: requestArchiveApproval,
       setBusyId: setApprovingDetectedDiscId,
       setFailed: setArchiveApprovalFailed,
-      refresh: () => setRequestNumber((value) => value + 1),
-    }),
-  );
-  const [requestRearchive] = useState(() =>
-    createDashboardMutationRunner({
-      request: submitRearchiveRequest,
-      setBusyId: setRequestingRearchiveArchiveId,
-      setFailed: setRearchiveRequestFailed,
       refresh: () => setRequestNumber((value) => value + 1),
     }),
   );
@@ -2748,26 +2449,11 @@ export function OperationsDashboard({
     setState(dashboardState("loading"));
     setStreamStatus("connecting");
     return watchDashboardActivity({
-      catalogReviewCursor,
-      catalogReviewView,
-      ...(catalogReviewView === "reviewed" && catalogReviewQuery !== ""
-        ? { catalogReviewQuery }
-        : {}),
-      ...(catalogReviewView === "reviewed" && catalogReviewOutcome !== undefined
-        ? { catalogReviewOutcome }
-        : {}),
       onSnapshot: setState,
       onInitialLoadError: () => setState(dashboardState("error")),
       onStreamStatus: setStreamStatus,
     });
-  }, [
-    page,
-    requestNumber,
-    catalogReviewCursor,
-    catalogReviewView,
-    catalogReviewQuery,
-    catalogReviewOutcome,
-  ]);
+  }, [page, requestNumber]);
 
   useEffect(() => {
     if (page !== "overview") {
@@ -2816,7 +2502,6 @@ export function OperationsDashboard({
     state.archiveJobs.status,
     state.workerIncidents?.status ?? "loaded",
     state.encodeJobs.status,
-    state.catalogReview.status,
   ];
   const connectionStatus = sectionStates.includes("loading")
     ? "loading"
@@ -3034,31 +2719,9 @@ export function OperationsDashboard({
         </section>
       ) : null}
 
-      {page === "catalog" && catalogReviewArchiveId ? (
-          <CatalogReviewEditor
-            key={catalogReviewArchiveId}
-            archiveId={catalogReviewArchiveId}
-            activityRevision={catalogReviewActivityRevision(
-              state,
-              catalogReviewArchiveId,
-            )}
-          onClose={() => setCatalogReviewArchiveId(null)}
-          onCompleted={() => {
-            setCatalogReviewArchiveId(null);
-            setRequestNumber((value) => value + 1);
-          }}
-        />
-      ) : null}
-
       {archiveApprovalFailed ? (
         <p className="job-error" role="status">
           Archive Request creation failed. Try again.
-        </p>
-      ) : null}
-
-      {rearchiveRequestFailed ? (
-        <p className="job-error" role="status">
-          Re-archive Request creation failed. Refresh the archive state and try again.
         </p>
       ) : null}
 
@@ -3070,7 +2733,7 @@ export function OperationsDashboard({
 
       {encodeRetryFailed ? (
         <p className="job-error" role="status">
-          Encode Job retry failed. Confirm its catalog review, then try again.
+          Encode Job retry failed. Confirm its Archive Review, then try again.
         </p>
       ) : null}
 
@@ -3122,22 +2785,6 @@ export function OperationsDashboard({
           requeueingEncodeJobId={requeueingEncodeJobId}
           onCancelEncodeJob={(id) => void requestEncodeCancellation(id)}
           cancellingEncodeJobId={cancellingEncodeJobId}
-          onOpenCatalogReview={setCatalogReviewArchiveId}
-          onRequestRearchive={(id) => void requestRearchive(id)}
-          requestingRearchiveArchiveId={requestingRearchiveArchiveId}
-          onCatalogReviewPage={setCatalogReviewCursor}
-          catalogReviewView={catalogReviewView}
-          catalogReviewQuery={catalogReviewQuery}
-          catalogReviewOutcome={catalogReviewOutcome}
-          onCatalogReviewView={(view) => {
-            setCatalogReviewCursor(null);
-            setCatalogReviewView(view);
-          }}
-          onCatalogReviewSearch={(query, outcome) => {
-            setCatalogReviewCursor(null);
-            setCatalogReviewQuery(query);
-            setCatalogReviewOutcome(outcome);
-          }}
           onVerifyFilesystem={(target, id) =>
             void verifyFilesystem(target, id)
           }

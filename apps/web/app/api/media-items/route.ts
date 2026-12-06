@@ -3,6 +3,8 @@ import { DomainInvariantError, normalizeMediaItemSearchTitle, type DataAccess, t
 
 import { getDataAccess } from "../../../lib/data-access";
 
+import { mutateMediaItemRoute } from "./mutation";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -46,4 +48,8 @@ export async function createMediaItemSearchRoute(
 
 export async function GET(request: Request): Promise<Response> {
   return createMediaItemSearchRoute(request);
+}
+
+export function POST(request: Request): Promise<Response> {
+  return mutateMediaItemRoute(request);
 }

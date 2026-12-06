@@ -41,7 +41,7 @@ export default async function NotificationTargetPage({ searchParams }: {
       <a href={`/notifications/target?${new URLSearchParams({ kind, id })}`}>Try again</a>
     </p>}
     <p><Link href="/discs">Disc intake and Archive Jobs</Link></p>
-    <p><Link href="/catalog">Catalog and saved archives</Link></p>
+    <p><Link href="/catalog">Disc Catalogs</Link> · <Link href="/discs/archives">Archive Reviews</Link></p>
     <p><Link href="/settings#notifications">Notification settings</Link></p>
   </main>;
 }

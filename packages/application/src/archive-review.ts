@@ -188,6 +188,8 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
     };
     const evidenceUnavailable = checkpointAvailability === "unavailable";
     const physical = withAuthoritativeDvdArchiveIntegrity(archive, header);
+    const activeRearchiveRequest = snapshot.archiveRequests.listForRearchiveSources([id])
+      .find((request) => request.status !== "fulfilled" && request.status !== "cancelled");
     const unavailable = [{ code: "SAVED_EVIDENCE_INVALID", message: "This saved assessment failed consistency checks. Inspect the archive details and check for a newer assessment." }];
     const writtenStructure = evidenceUnavailable ? null : readAssessment(() => snapshot.dvdStructuralAssessments.inspect(id));
     const damage = evidenceUnavailable ? null : readAssessment(() => snapshot.dvdTitleDamageAssessments.inspect(id));
@@ -202,6 +204,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
         archiveRequestId: job?.archiveRequestId ?? null,
         discInspectionId: job?.discInspectionId ?? null,
         rearchiveSourceArchiveId: archive.rearchiveSourceArchiveId,
+        activeRearchiveRequestId: activeRearchiveRequest?.id ?? null,
         continuityRisk: recovery && checkpoint ? snapshot.catalog.hasDvdSourceContinuityRisk(recovery, checkpoint.revision) : null,
       },
       ...catalog,
@@ -233,7 +236,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
   });
 }
 
-export function listArchiveReviews(access: DataAccess, params: URLSearchParams) {
+export function listArchiveReviews(access: ConsistentReadAccess, params: URLSearchParams) {
   queryFields(params, ["view", "query", "outcome", "limit", "cursor"]);
   const view = params.get("view") ?? "needs_review";
   const outcome = params.get("outcome");
@@ -244,29 +247,27 @@ export function listArchiveReviews(access: DataAccess, params: URLSearchParams) 
   const filters = { view, outcome: (outcome ?? undefined) as CompletedCatalogReviewOutcome | undefined, query } as const;
   const limit = limitFor(params);
   const rawCursor = params.get("cursor");
-  return access.readConsistentSnapshot((snapshot) => {
-    const queue = snapshot.catalog.readArchiveReviewQueueRevision(filters);
-    const revision = evidenceBinding([filters, queue.revision]);
-    const cursorMatch = rawCursor?.match(/^([a-f0-9]{64})\.(.+)$/);
-    const cursor = parseCatalogReviewCursor(cursorMatch?.[2] ?? null);
-    if (rawCursor && !cursor) {
-      invalid("Invalid Archive Review list cursor.");
-    }
-    if (cursor && cursorMatch?.[1] !== revision) {
-      throw new ArchiveReviewError("STALE_CURSOR", "The Archive Review list changed. Start from the first page.", { current: { revision } });
-    }
-    const bind = (value: string | null | undefined) => value ? `${revision}.${value}` : null;
-    const page = readCatalogReviewPage(snapshot, { ...filters, limit, cursor: cursor ?? undefined });
-    const items = view === "reviewed" ? [...page.items].reverse() : page.items;
-    return {
-      schemaVersion: 1, view, count: queue.count, revision,
-      items: items.map((archive) => ({
-        id: archive.id, label: archive.discLabel, integrity: archive.integrity,
-        savedAt: archive.archivedAt.toISOString(), reviewOutcome: archive.catalogReviewOutcome,
-      })),
-      previousCursor: bind(page.page?.previousCursor), nextCursor: bind(page.page?.nextCursor),
-    };
-  });
+  const queue = access.catalog.readArchiveReviewQueueRevision(filters);
+  const revision = evidenceBinding([filters, queue.revision]);
+  const cursorMatch = rawCursor?.match(/^([a-f0-9]{64})\.(.+)$/);
+  const cursor = parseCatalogReviewCursor(cursorMatch?.[2] ?? null);
+  if (rawCursor && !cursor) {
+    invalid("Invalid Archive Review list cursor.");
+  }
+  if (cursor && cursorMatch?.[1] !== revision) {
+    throw new ArchiveReviewError("STALE_CURSOR", "The Archive Review list changed. Start from the first page.", { current: { revision } });
+  }
+  const bind = (value: string | null | undefined) => value ? `${revision}.${value}` : null;
+  const page = readCatalogReviewPage(access, { ...filters, limit, cursor: cursor ?? undefined });
+  const items = view === "reviewed" ? [...page.items].reverse() : page.items;
+  return {
+    schemaVersion: 1, view, count: queue.count, revision,
+    items: items.map((archive) => ({
+      id: archive.id, label: archive.discLabel, integrity: archive.integrity,
+      savedAt: archive.archivedAt.toISOString(), reviewOutcome: archive.catalogReviewOutcome,
+    })),
+    previousCursor: bind(page.page?.previousCursor), nextCursor: bind(page.page?.nextCursor),
+  };
 }
 
 function historyCollection(value: string): ArchiveReviewHistoryCollection {

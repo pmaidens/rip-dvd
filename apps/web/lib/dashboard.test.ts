@@ -1,27 +1,18 @@
 import {
   createCleanReadArchiveIntegrityEvidence,
-  createCorrectedDvdArchiveBoundaryEvidence,
   createDataAccess,
-  type ArchiveRecoveryAttemptId,
-  type ArchiveRecoveryId,
   type DataAccess,
-  type DiscSelectionId,
-  type EncodeJobId,
   type EncodeOutputFilesystemIdentity,
-  type MediaItemId,
-  type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
 import {
   createNormalDvdArchiveBoundaryEvidenceForTest,
 } from "@rip-dvd/data-access/test-support";
-import { MAX_DVD_TITLES } from "@rip-dvd/data-access/dvd-scan";
 import {
   createLegacySidecarDataAccess,
   type LegacySidecarDataAccess,
 } from "@rip-dvd/data-access/legacy-sidecars";
 import {
   retainedEncodeOutputArtifactIdentity,
-  type CatalogReviewWorkflow,
 } from "@rip-dvd/application";
 import {
   mkdirSync,
@@ -40,14 +31,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNodeDvdCopyRunner } from "../../archive-worker/src/dvd-archiver";
 import { DVD_READ_FAILURE_RESULT_PREFIX } from "../../archive-worker/src/dvd-recovery-contracts";
 import { seedReviewedMovieEncoding } from "../../operator-cli/src/archive-playback.test-support";
-import { createOperatorWorkflowFixture, markArchiveWithDvdRecoveryEvidence } from "../../operator-cli/src/operator-workflow.test-support";
+import { createOperatorWorkflowFixture } from "../../operator-cli/src/operator-workflow.test-support";
 
 import {
-  catalogReviewActivityRevision,
   readDashboardSnapshot,
 } from "./dashboard";
 import { DASHBOARD_ACTIVE_DISC_LIMIT } from "./dashboard-bounds";
-import { investigationReport } from "./investigation";
 import {
   completeDiscInspection,
   pollArchiveWorkerForTest,
@@ -65,106 +54,6 @@ const dataAccessFixture = useDataAccessFixture();
 
 afterEach(() => {
   vi.useRealTimers();
-});
-
-it("changes Catalog Review activity when Recovery identities change", () => {
-  const archive = { updatedAt: new Date("2026-10-23T12:00:00.000Z") };
-  const originalDiscArchiveId = "archive-1" as OriginalDiscArchiveId;
-  const recoveryId = "recovery-1" as ArchiveRecoveryId;
-  const recoveryAttemptId = "attempt-1" as ArchiveRecoveryAttemptId;
-  const workflow = {
-    schemaVersion: 1,
-    evidenceFormat: "dvd-recovery-evidence-v1",
-    facts: {
-      saved: true,
-      recovering: true,
-      mapped: false,
-      mappingState: "unmapped",
-      readyForDamageDecision: false,
-      readyForEncoding: false,
-      archiveOnly: false,
-    },
-    current: {
-      originalDiscArchiveId,
-      catalogRevision: "2026-10-23T12:00:00.000Z",
-      catalogReviewOutcome: "needs_review",
-      archiveJob: { id: "archive-job-1", status: "completed" },
-      checkpoint: { revision: 1, manifestDigest: "a".repeat(64) },
-      recovery: {
-        id: recoveryId,
-        attemptId: recoveryAttemptId,
-        state: "running",
-        work: {
-          archiveRecoveryId: recoveryId,
-          originalDiscArchiveId,
-          attemptId: recoveryAttemptId,
-          status: "claimed",
-        },
-      },
-      catalogMappingProjectionId: null,
-      titleDamageAssessmentId: null,
-    },
-    choiceHistory: [],
-    choiceHistoryPage: { limit: 100, truncated: false },
-    actions: [],
-  } satisfies CatalogReviewWorkflow;
-  const replacementRecoveryId = "recovery-2" as ArchiveRecoveryId;
-  const replacementAttemptId = "attempt-2" as ArchiveRecoveryAttemptId;
-  const replacement = {
-    ...workflow,
-    current: {
-      ...workflow.current,
-      recovery: {
-        ...workflow.current.recovery,
-        id: replacementRecoveryId,
-        attemptId: replacementAttemptId,
-        work: {
-          ...workflow.current.recovery.work,
-          archiveRecoveryId: replacementRecoveryId,
-          attemptId: replacementAttemptId,
-        },
-      },
-    },
-  } satisfies CatalogReviewWorkflow;
-
-  expect(catalogReviewActivityRevision(archive, replacement)).not.toBe(
-    catalogReviewActivityRevision(archive, workflow),
-  );
-
-  const affectedWork = [{
-    id: "encode-job-1" as EncodeJobId,
-    discSelectionId: "disc-selection-1" as DiscSelectionId,
-    status: "queued" as const,
-  }];
-  expect(
-    catalogReviewActivityRevision(archive, workflow, [{
-      ...affectedWork[0]!,
-      status: "running",
-    }]),
-  ).not.toBe(catalogReviewActivityRevision(archive, workflow, affectedWork));
-
-  const boundMediaItem = {
-    id: "media-item-1" as MediaItemId,
-    parentId: null,
-    kind: "movie" as const,
-    title: "Synthetic Film",
-    year: 2026,
-    seasonNumber: null,
-    episodeNumber: null,
-  };
-  expect(
-    catalogReviewActivityRevision(archive, workflow, affectedWork, [{
-      ...boundMediaItem,
-      title: "Renamed Synthetic Film",
-    }]),
-  ).not.toBe(
-    catalogReviewActivityRevision(
-      archive,
-      workflow,
-      affectedWork,
-      [boundMediaItem],
-    ),
-  );
 });
 
 function seedEncodeJob(
@@ -227,207 +116,6 @@ describe("readDashboardSnapshot", () => {
     }));
 
     expect(snapshot.archiveJobs).toEqual({ status: "error" });
-  });
-
-  it("uses one bounded workflow-evidence read as Catalog Review rows grow", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
-    const { access, databasePath } = dataAccessFixture.createWithDatabasePath();
-    const drive = access.catalog.upsertOpticalDrive({
-      devicePath: "/dev/synthetic-dashboard-batch",
-      isEnabled: true,
-      isPresent: true,
-    });
-    const archiveIds = Array.from({ length: 3 }, (_, index) => {
-      vi.setSystemTime(new Date(Date.UTC(2026, 0, 1, 0, index)));
-      const fingerprint = `synthetic-dashboard-batch-${index}`;
-      const disc = access.catalog.registerDetectedDisc({
-        opticalDriveId: drive.id,
-        discKind: "dvd",
-        fingerprint,
-        volumeLabel: `SYNTHETIC_BATCH_${index}`,
-      });
-      access.catalog.updateDetectedDiscStatus(disc.id, "scanned");
-      access.catalog.updateDetectedDiscStatus(disc.id, "approved");
-      return access.catalog.createOriginalDiscArchive({
-        detectedDiscId: disc.id,
-        discKind: "dvd",
-        archiveFormat: "iso",
-        archivePath: `/media/originals/synthetic-batch-${index}.iso`,
-        fingerprint,
-      }).id;
-    });
-    vi.useRealTimers();
-    archiveIds.forEach((id, index) =>
-      markArchiveWithDvdRecoveryEvidence(
-        databasePath,
-        id,
-        `synthetic-dashboard-batch-${index}`,
-      )
-    );
-    const show = access.catalog.createMediaItem({
-      kind: "tv_show",
-      title: "Synthetic batched series",
-    });
-    const season = access.catalog.createMediaItem({
-      kind: "season",
-      title: "Synthetic batched season",
-      parentId: show.id,
-      seasonNumber: 1,
-    });
-    archiveIds.forEach((originalDiscArchiveId, index) => {
-      const episode = access.catalog.createMediaItem({
-        kind: "episode",
-        title: `Synthetic batched episode ${index + 1}`,
-        parentId: season.id,
-        episodeNumber: index + 1,
-      });
-      access.catalog.createDiscSelection({
-        originalDiscArchiveId,
-        mediaItemId: episode.id,
-        sourceIdentity: { kind: "main_feature" },
-      });
-    });
-    const evidenceHeaders = access.catalog.findDvdArchiveEvidenceHeaders(
-      archiveIds,
-    );
-    const newestFirstArchiveIds = [...archiveIds].reverse();
-    const workflowEvidenceInputs = newestFirstArchiveIds.map((id) => ({
-      originalDiscArchiveId: id,
-      evidenceHeader: evidenceHeaders.get(id) ?? null,
-    }));
-    const workflowEvidenceReads = vi.fn();
-    const boundSelectionReads = vi.fn();
-    const boundActiveWorkReads = vi.fn();
-    const boundMediaItemReads = vi.fn();
-    const batchedAccess: DataAccess = {
-      ...access,
-      readConsistentSnapshot(read) {
-        return access.readConsistentSnapshot((snapshot) =>
-          read({
-            ...snapshot,
-            catalog: {
-              ...snapshot.catalog,
-              readDvdCatalogReviewWorkflowEvidence(ids) {
-                workflowEvidenceReads(ids);
-                return snapshot.catalog
-                  .readDvdCatalogReviewWorkflowEvidence(ids);
-              },
-              findDvdArchiveEvidenceHeader() {
-                throw new Error("Dashboard workflow read fanned out by row");
-              },
-              readDvdTitleIdentityReviewSet() {
-                throw new Error("Dashboard workflow read fanned out by row");
-              },
-              findArchiveRecovery() {
-                throw new Error("Dashboard workflow read fanned out by row");
-              },
-              listDiscSelections(options) {
-                if (options?.originalDiscArchiveIds !== undefined) {
-                  boundSelectionReads(options);
-                }
-                return snapshot.catalog.listDiscSelections(options);
-              },
-              listMediaItems(options) {
-                if ((options?.ids?.length ?? 0) > 0) {
-                  boundMediaItemReads(options);
-                }
-                return snapshot.catalog.listMediaItems(options);
-              },
-            },
-            encodeJobs: {
-              ...snapshot.encodeJobs,
-              listActiveForOriginalDiscArchives(options) {
-                boundActiveWorkReads(options);
-                return snapshot.encodeJobs
-                  .listActiveForOriginalDiscArchives(options);
-              },
-            },
-          })
-        );
-      },
-    };
-
-    const dashboard = readDashboardSnapshot(batchedAccess, {
-      activityLimit: 20,
-    });
-
-    expect(dashboard.catalogReview).toMatchObject({
-      status: "loaded",
-      items: newestFirstArchiveIds.map((id) => ({ id })),
-    });
-    expect(workflowEvidenceReads).toHaveBeenCalledOnce();
-    expect(workflowEvidenceReads).toHaveBeenCalledWith(
-      workflowEvidenceInputs,
-    );
-    expect(boundSelectionReads).toHaveBeenCalledOnce();
-    expect(boundSelectionReads).toHaveBeenCalledWith({
-      originalDiscArchiveIds: newestFirstArchiveIds,
-      limit: archiveIds.length * MAX_DVD_TITLES,
-    });
-    expect(boundActiveWorkReads).toHaveBeenCalledOnce();
-    expect(boundActiveWorkReads).toHaveBeenCalledWith({
-      originalDiscArchiveIds: newestFirstArchiveIds,
-      limit: MAX_DVD_TITLES * 8,
-    });
-    expect(boundMediaItemReads).toHaveBeenCalledTimes(3);
-
-    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
-    access.readConsistentSnapshot((snapshot) =>
-      snapshot.catalog.readDvdCatalogReviewWorkflowEvidence([
-        workflowEvidenceInputs[0]!,
-      ])
-    );
-    const singleArchiveQueryCount = prepare.mock.calls.length;
-    prepare.mockClear();
-    access.readConsistentSnapshot((snapshot) =>
-      snapshot.catalog.readDvdCatalogReviewWorkflowEvidence(
-        workflowEvidenceInputs,
-      )
-    );
-    const multipleArchiveQueryCount = prepare.mock.calls.length;
-    prepare.mockRestore();
-
-    expect(singleArchiveQueryCount).toBeGreaterThan(0);
-    expect(multipleArchiveQueryCount).toBe(singleArchiveQueryCount);
-
-    const dashboardPrepare = vi.spyOn(DatabaseSync.prototype, "prepare");
-    readDashboardSnapshot(access, { activityLimit: 1 });
-    const singleRowDashboardQueryCount = dashboardPrepare.mock.calls.length;
-    dashboardPrepare.mockClear();
-    readDashboardSnapshot(access, { activityLimit: 20 });
-    const multipleRowDashboardQueryCount = dashboardPrepare.mock.calls.length;
-    dashboardPrepare.mockRestore();
-
-    expect(singleRowDashboardQueryCount).toBeGreaterThan(0);
-    expect(multipleRowDashboardQueryCount - singleRowDashboardQueryCount)
-      .toBeLessThan(8);
-  });
-
-  it("revises Catalog Review evidence for ordinary active work and bound Media Items", () => {
-    const access = dataAccessFixture.create();
-    const { archive, job, mediaItem } = seedEncodeJob(access);
-    const revision = () => {
-      const snapshot = readDashboardSnapshot(access, {
-        catalogReviewView: "reviewed",
-      });
-      if (snapshot.catalogReview.status !== "loaded") {
-        throw new Error("Expected loaded Catalog Review activity");
-      }
-      return snapshot.catalogReview.items.find((item) => item.id === archive.id)
-        ?.activityRevision;
-    };
-
-    const queuedRevision = revision();
-    const claim = access.encodeJobs.claimNext("synthetic-dashboard-worker");
-    expect(claim?.id).toBe(job.id);
-    const runningRevision = revision();
-    expect(runningRevision).not.toBe(queuedRevision);
-
-    access.catalog.updateMediaItem(mediaItem.id, {
-      title: "Renamed enriched title",
-    });
-    expect(revision()).not.toBe(runningRevision);
   });
 
   it("maps every structured Encode failure reason without exposing diagnostics", async ({ onTestFinished }) => {
@@ -511,7 +199,7 @@ describe("readDashboardSnapshot", () => {
       explanation:
         "The Encode Worker could not read the selected Original Disc Archive or its catalog input.",
       suggestedAction:
-        "Verify the Original Disc Archive and Catalog Review, then retry the Encode Job.",
+        "Verify the Original Disc Archive and its Archive Review, then retry the Encode Job.",
     });
     expect(byReason.get("encode.invalid_configuration:none")).toMatchObject({
       retryability: "after_action",
@@ -908,60 +596,7 @@ describe("readDashboardSnapshot", () => {
         }),
       ],
     });
-    expect(dashboard.catalogReview).toEqual({
-      status: "loaded",
-      items: [
-        expect.objectContaining({
-          id: reviewArchive.id,
-          verificationStatus: "missing",
-          verificationMessage: "File is missing at the recorded path.",
-          verifiedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
-        }),
-      ],
-    });
     expect(JSON.stringify(dashboard)).not.toContain("/media/");
-  });
-
-  it("keeps a partially mapped archive visible until catalog review completes", () => {
-    const access = dataAccessFixture.create();
-    const drive = access.catalog.upsertOpticalDrive({
-      devicePath: "/dev/sr0",
-      isPresent: true,
-    });
-    const disc = access.catalog.registerDetectedDisc({
-      opticalDriveId: drive.id,
-      discKind: "dvd",
-      fingerprint: "partial-review-disc",
-      volumeLabel: "PARTIAL_REVIEW",
-    });
-    access.catalog.updateDetectedDiscStatus(disc.id, "scanned");
-    access.catalog.updateDetectedDiscStatus(disc.id, "approved");
-    const archive = access.catalog.createOriginalDiscArchive({
-      detectedDiscId: disc.id,
-      discKind: "dvd",
-      archiveFormat: "iso",
-      archivePath: "/media/originals/Partial Review.iso",
-      fingerprint: "partial-review-disc",
-    });
-    const item = access.catalog.createMediaItem({
-      kind: "movie",
-      title: "Partial Review",
-    });
-    access.catalog.createDiscSelection({
-      originalDiscArchiveId: archive.id,
-      mediaItemId: item.id,
-      sourceIdentity: { kind: "main_feature" },
-    });
-
-    expect(readDashboardSnapshot(access, { activityLimit: 20 }).catalogReview)
-      .toEqual({
-        status: "loaded",
-        items: [expect.objectContaining({ id: archive.id })],
-      });
-
-    completeCatalogReview(access, archive.id);
-    expect(readDashboardSnapshot(access, { activityLimit: 20 }).catalogReview)
-      .toEqual({ status: "loaded", items: [] });
   });
 
   it("shows imported legacy catalog review and Encode Job state", () => {
@@ -1021,10 +656,6 @@ describe("readDashboardSnapshot", () => {
             status: "queued",
           }),
         ],
-      });
-      expect(dashboard.catalogReview).toEqual({
-        status: "loaded",
-        items: [expect.objectContaining({ discLabel: "Review Movie" })],
       });
     } finally {
       importer.close();
@@ -1225,10 +856,6 @@ describe("readDashboardSnapshot", () => {
         }),
       ],
     });
-    expect(dashboard.catalogReview).toEqual({
-      status: "loaded",
-      items: [expect.objectContaining({ discLabel: "REVIEW_DISC" })],
-    });
     expect(dashboard.generatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(JSON.stringify(dashboard)).not.toContain("/dev/sr0");
     expect(JSON.stringify(dashboard)).not.toContain("/media/");
@@ -1246,7 +873,6 @@ describe("readDashboardSnapshot", () => {
       archiveJobs: { status: "loaded", items: [] },
       workerIncidents: { status: "loaded", items: [] },
       encodeJobs: { status: "loaded", items: [] },
-      catalogReview: { status: "loaded", items: [] },
     });
   });
 
@@ -1529,100 +1155,6 @@ describe("readDashboardSnapshot", () => {
             id: inspection.id,
             archiveWorkFulfilled: true,
           }),
-        }),
-      ],
-    });
-    expect(afterArchive.catalogReview).toEqual({
-      status: "loaded",
-      items: [
-        expect.objectContaining({
-          boundaryEvidence: {
-            policyVersion: "dvd-archive-boundary-v2",
-            reportedSizeBytes: 2_048,
-            publishedSizeBytes: 2_048,
-            excludedSectorCount: 0,
-            endpointProof: {
-              proofVersion: "dvd-normal-endpoint-proof-v1",
-              confirmationCount: 2,
-              firstExcludedLba: 1,
-              outOfRangeEvidence: {
-                classifierVersion: "scsi-read-classifier-v2",
-                scsiStatus: 2,
-                hostStatus: 0,
-                driverStatus: 8,
-                senseResponseCode: 0x72,
-                senseKey: 0x05,
-                asc: 0x21,
-                ascq: 0,
-              },
-            },
-          },
-        }),
-      ],
-    });
-  });
-
-  it("projects a corrected capacity separately from Archive Integrity", () => {
-    const access = dataAccessFixture.create();
-    const drive = access.catalog.upsertOpticalDrive({
-      devicePath: "/dev/corrected-dashboard-boundary",
-      displayName: "Corrected boundary drive",
-      isEnabled: true,
-      isPresent: true,
-    });
-    const disc = access.catalog.registerDetectedDisc({
-      opticalDriveId: drive.id,
-      discKind: "dvd",
-      fingerprint: "corrected-dashboard-boundary",
-      volumeLabel: "CORRECTED_DASHBOARD_BOUNDARY",
-    });
-    access.catalog.updateDetectedDiscStatus(disc.id, "scanned");
-    const reportedSizeBytes = 8 * 2_048;
-    const publishedSizeBytes = 6 * 2_048;
-    const claim = startArchiveJob(
-      access,
-      disc,
-      "corrected-dashboard-worker",
-      reportedSizeBytes,
-    );
-    access.archiveJobs.publish(claim, {
-      archivePath: "/media/originals/corrected-dashboard-boundary.iso",
-      boundaryEvidence: createCorrectedDvdArchiveBoundaryEvidence({
-        reportedSizeBytes,
-        publishedSizeBytes,
-        firstExcludedLba: 6,
-        maximumReferencedLba: 5,
-        outOfRangeEvidence: {
-          classifierVersion: "scsi-read-classifier-v1",
-          scsiStatus: 2,
-          hostStatus: 0,
-          driverStatus: 8,
-          senseResponseCode: 0x70,
-          senseKey: 0x05,
-          asc: 0x21,
-          ascq: 0,
-        },
-      }),
-      integrityEvidence: createCleanReadArchiveIntegrityEvidence(
-        "test-clean-v1",
-      ),
-      sizeBytes: publishedSizeBytes,
-    });
-
-    expect(readDashboardSnapshot(access).catalogReview).toEqual({
-      status: "loaded",
-      items: [
-        expect.objectContaining({
-          boundaryEvidence: expect.objectContaining({
-            reportedSizeBytes,
-            publishedSizeBytes,
-            excludedSectorCount: 2,
-            firstExcludedLba: 6,
-            maximumReferencedLba: 5,
-          }),
-          integrity: "clean_read",
-          badSectorCount: 0,
-          badAreaCount: 0,
         }),
       ],
     });
@@ -2244,7 +1776,6 @@ describe("readDashboardSnapshot", () => {
         archiveRequest: expect.objectContaining({ id: request.id, status: "pending" }),
       })],
     });
-    expect(dashboard.catalogReview).toEqual({ status: "loaded", items: [] });
     expect(writer.catalog.listDetectedDiscs()).toEqual([
       expect.objectContaining({ id: disc.id, status: "archived" }),
     ]);
@@ -2275,46 +1806,6 @@ describe("readDashboardSnapshot", () => {
     expect(dashboard.detectedDiscs).toEqual({ status: "loaded", items: [] });
     expect(dashboard.archiveJobs).toEqual({ status: "loaded", items: [] });
     expect(dashboard.encodeJobs).toEqual({ status: "error" });
-    expect(dashboard.catalogReview).toEqual({ status: "loaded", items: [] });
-  });
-
-  it("isolates Catalog Review workflow evidence failures to that section", () => {
-    const access = dataAccessFixture.create();
-    const drive = access.catalog.upsertOpticalDrive({
-      devicePath: "/dev/synthetic-workflow-evidence",
-      displayName: "Synthetic workflow drive",
-      isEnabled: true,
-      isPresent: true,
-    });
-    const disc = access.catalog.registerDetectedDisc({
-      opticalDriveId: drive.id,
-      discKind: "dvd",
-      fingerprint: "synthetic-workflow-evidence",
-      volumeLabel: "SYNTHETIC_WORKFLOW_EVIDENCE",
-    });
-    access.catalog.updateDetectedDiscStatus(disc.id, "scanned");
-    access.catalog.updateDetectedDiscStatus(disc.id, "approved");
-    access.catalog.createOriginalDiscArchive({
-      detectedDiscId: disc.id,
-      discKind: "dvd",
-      archiveFormat: "iso",
-      archivePath: "/media/originals/synthetic-workflow-evidence.iso",
-      fingerprint: "synthetic-workflow-evidence",
-    });
-
-    const dashboard = readDashboardSnapshot(withSnapshotOverrides(access, {
-      catalog: {
-        readDvdCatalogReviewWorkflowEvidence() {
-          throw new Error("workflow evidence unavailable");
-        },
-      },
-    }));
-
-    expect(dashboard.catalogReview).toEqual({ status: "error" });
-    expect(dashboard.opticalDrives).toMatchObject({ status: "loaded" });
-    expect(dashboard.detectedDiscs).toMatchObject({ status: "loaded" });
-    expect(dashboard.archiveJobs).toMatchObject({ status: "loaded" });
-    expect(dashboard.encodeJobs).toMatchObject({ status: "loaded" });
   });
 
   it("keeps activity relationship reads bounded when Encode Jobs fail", () => {
@@ -2405,7 +1896,6 @@ describe("readDashboardSnapshot", () => {
 
     expect(listMediaItems).toHaveBeenCalledWith({ ids: [] });
     expect(dashboard.encodeJobs).toEqual({ status: "error" });
-    expect(dashboard.catalogReview).toEqual({ status: "loaded", items: [] });
   });
 
   it("marks drive-dependent sections unavailable when the drive read fails", () => {
@@ -2438,7 +1928,6 @@ describe("readDashboardSnapshot", () => {
     expect(dashboard.detectedDiscs).toEqual({ status: "error" });
     expect(dashboard.archiveJobs).toEqual({ status: "error" });
     expect(dashboard.encodeJobs).toEqual({ status: "loaded", items: [] });
-    expect(dashboard.catalogReview).toEqual({ status: "loaded", items: [] });
   });
 
   it("marks Archive Jobs unavailable when the Detected Disc read fails", () => {
@@ -2473,49 +1962,6 @@ describe("readDashboardSnapshot", () => {
     expect(dashboard.encodeJobs).toEqual({ status: "loaded", items: [] });
   });
 
-  it("keeps Catalog Review available when the general Detected Disc read fails", () => {
-    const access = dataAccessFixture.create();
-    const drive = access.catalog.upsertOpticalDrive({
-      devicePath: "/dev/sr0",
-      isEnabled: true,
-      isPresent: true,
-    });
-    const disc = access.catalog.registerDetectedDisc({
-      opticalDriveId: drive.id,
-      discKind: "dvd",
-      fingerprint: "catalog-enrichment-disc",
-      volumeLabel: "CATALOG_ENRICHMENT_DISC",
-    });
-    access.catalog.updateDetectedDiscStatus(disc.id, "scanned");
-    access.catalog.updateDetectedDiscStatus(disc.id, "approved");
-    access.catalog.createOriginalDiscArchive({
-      detectedDiscId: disc.id,
-      discKind: "dvd",
-      archiveFormat: "iso",
-      archivePath: "/media/originals/catalog-enrichment.iso",
-      fingerprint: "catalog-enrichment-disc",
-    });
-
-    const dashboard = readDashboardSnapshot(withSnapshotOverrides(access, {
-      catalog: {
-        listDetectedDiscs() {
-          throw new Error("disc inventory unavailable");
-        },
-      },
-    }));
-
-    expect(dashboard.catalogReview).toEqual({
-      status: "loaded",
-      items: [expect.objectContaining({
-        discLabel: "CATALOG_ENRICHMENT_DISC",
-        catalogReviewOutcome: "needs_review",
-      })],
-    });
-    expect(dashboard.detectedDiscs).toEqual({ status: "error" });
-    expect(dashboard.opticalDrives.status).toBe("loaded");
-    expect(dashboard.encodeJobs.status).toBe("loaded");
-  });
-
   it("marks Encode Jobs unavailable when media and profile reads fail", () => {
     const access = dataAccessFixture.create();
     seedEncodeJob(access);
@@ -2537,25 +1983,5 @@ describe("readDashboardSnapshot", () => {
     expect(dashboard.encodeJobs).toEqual({ status: "error" });
     expect(dashboard.opticalDrives.status).toBe("loaded");
     expect(dashboard.detectedDiscs.status).toBe("loaded");
-    expect(dashboard.catalogReview.status).toBe("loaded");
-  });
-
-  it("keeps Catalog Review available when Encode Job selection enrichment fails", () => {
-    const access = dataAccessFixture.create();
-    seedEncodeJob(access);
-
-    const dashboard = readDashboardSnapshot(withSnapshotOverrides(access, {
-      catalog: {
-        listDiscSelections() {
-          throw new Error("disc selections unavailable");
-        },
-      },
-    }));
-
-    expect(dashboard.encodeJobs).toEqual({ status: "error" });
-    expect(dashboard.catalogReview).toEqual({ status: "loaded", items: [] });
-    expect(dashboard.opticalDrives.status).toBe("loaded");
-    expect(dashboard.detectedDiscs.status).toBe("loaded");
-    expect(dashboard.archiveJobs.status).toBe("loaded");
   });
 });
