@@ -1,3 +1,5 @@
+import { createReleaseOperations } from "./release.js";
+export { describeReleaseError, RELEASE_UNAVAILABLE } from "./release.js";
 import { commitArchiveReview, listArchiveReviews, previewArchiveReview, readArchiveReview, readArchiveReviewDamage, readArchiveReviewHistory } from "./archive-review.js";
 import { applyLegacyCatalogMigration, planLegacyCatalogMigration } from "./legacy-catalog-migration.js";
 export { InvalidLegacyCatalogMigrationInputError } from "./legacy-catalog-migration.js";
@@ -424,6 +426,7 @@ export function createApplicationOperations(
 ) {
   return {
     ...createNotificationOperations(access),
+    ...createReleaseOperations(access),
     health: () => access.checkHealth(),
     readiness: () => access.readConsistentSnapshot(readDeploymentReadiness),
     readPreviousDiscs: (cursor?: string, signal?: AbortSignal) =>

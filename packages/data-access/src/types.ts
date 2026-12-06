@@ -1,3 +1,4 @@
+import type { ReleaseAccess } from "./release.js";
 import type { DiscCatalogAccess, DiscCatalogReadAccess, LegacyCatalogMigrationAccess } from "./disc-catalog.js";
 import type { DiscIdentificationLookup, DiscIdentificationLookupAccess, DiscIdentificationMatchEvidence } from "./disc-identification-lookup.js";
 import type { EncodeClaimSnapshot, EncodeJobClaimOptions } from "./encode-claim-snapshot.js";
@@ -218,6 +219,7 @@ export type DiscInspectionId = DomainId<"DiscInspection">;
 export type DiscInspectionAttemptId = DomainId<"DiscInspectionAttempt">;
 export type DetectedDiscId = DomainId<"DetectedDisc">;
 export type DiscRecordId = DomainId<"DiscRecord">;
+export type ReleaseId = DomainId<"Release">;
 export type ArchiveRequestId = DomainId<"ArchiveRequest">;
 export type OriginalDiscArchiveId = DomainId<"OriginalDiscArchive">;
 export type CatalogReviewChoiceId = DomainId<"CatalogReviewChoice">;
@@ -3581,6 +3583,7 @@ export interface DataAccess {
   readonly archiveReviewRearchive: import("./internal/archive-review-rearchive-store.js").ArchiveReviewRearchiveAccess;
   readonly legacyCatalogMigration: LegacyCatalogMigrationAccess;
   readonly discIdentification: DiscIdentificationAccess;
+  readonly releases: ReleaseAccess;
   readonly artworkCache: ArtworkCacheAccess;
   readonly discArtwork: DiscArtworkAccess;
   readonly discIdentificationLookup: DiscIdentificationLookupAccess;

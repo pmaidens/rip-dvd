@@ -1,0 +1,165 @@
+.field p {
+  margin: .3rem 0;
+}
+
+.field dt span {
+  color: #a9bfb3;
+}
+
+.status:empty {
+  display: none;
+}
+
+.dialog {
+  box-sizing: border-box;
+  width: min(36rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  border: 1px solid #506c5f;
+  border-radius: .85rem;
+  color: #edf4ef;
+  background: #14251e;
+}
+
+.dialog::backdrop {
+  background: #060d0acc;
+}
+
+.header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: .75rem;
+}
+
+.header > div {
+  min-width: 0;
+}
+
+.header > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.header h2, .dialog h3 {
+  margin: 0;
+}
+
+.discName {
+  margin: .3rem 0 1rem;
+  color: #c8d9cf;
+}
+
+.form, .search, .membership {
+  display: grid;
+  gap: .75rem;
+  margin-block: .85rem;
+}
+
+.search {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.dialog label {
+  display: grid;
+  gap: .3rem;
+}
+
+.dialog :is(input, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .4rem .65rem;
+  color: inherit;
+  background: #0d1a15;
+  border: 1px solid #617a6c;
+  border-radius: .45rem;
+  font: inherit;
+}
+
+.dialog button {
+  min-height: 2.75rem;
+  text-align: start;
+}
+
+.dialog :focus-visible {
+  outline: 2px solid #f4d184;
+  outline-offset: 2px;
+}
+
+.dialog .primary {
+  background: #efca84;
+  border-color: #efca84;
+  color: #1b241e;
+}
+
+.dialog .primary:hover:enabled {
+  background: #f8dfae;
+}
+
+.dialog button:disabled {
+  opacity: .65;
+  cursor: default;
+}
+
+.review, .form > button {
+  justify-self: start;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: .6rem;
+  margin-top: .65rem;
+}
+
+.membership {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  min-width: 0;
+  margin: 0;
+  padding: .65rem;
+  border: 1px solid #506c5f;
+  border-radius: .45rem;
+}
+
+.membership legend {
+  padding-inline: .25rem;
+}
+
+.results {
+  display: grid;
+  gap: .5rem;
+  margin: .5rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.results li {
+  display: grid;
+  gap: .3rem;
+  padding: .6rem;
+  border: 1px solid #334a3e;
+  border-radius: .45rem;
+  background: #0d1a15;
+}
+
+.results span {
+  color: #c8d9cf;
+}
+
+.error {
+  color: #ffb6a9;
+}
+
+@media (max-width: 36rem) {
+  .dialog {
+    width: calc(100% - 1rem);
+    max-width: calc(100% - 1rem);
+    height: calc(100dvh - 1rem);
+    max-height: calc(100dvh - 1rem);
+    margin: auto;
+  }
+}
