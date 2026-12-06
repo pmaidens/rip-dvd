@@ -622,7 +622,10 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
     let held = Promise.withResolvers<void>();
     let requested = Promise.withResolvers<void>();
     await page.route(originalArtwork, async (route) => {
-      const response = await route.fetch();
+      // Chromium maps rip-dvd.test to loopback. The server-side fetch needs the loopback address.
+      const upstream = new URL(route.request().url());
+      upstream.hostname = "127.0.0.1";
+      const response = await route.fetch({ url: upstream.href });
       requested.resolve();
       await held.promise;
       // Replacement aborts the request. A delayed result cannot attach to the replacement.
