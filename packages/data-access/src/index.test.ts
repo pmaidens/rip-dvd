@@ -1348,6 +1348,8 @@ describe("data-access facade", () => {
         "archive_recovery_work",
         "archive_requests",
         "archiving_settings",
+        "artwork_preview_discoveries",
+        "artwork_versions",
         "browser_renditions",
         "catalog_review_evidence_choices",
         "disc_identification_signing_key",
@@ -1388,38 +1390,31 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(62);
-    expect(
-      identifierTables.every(({ name, sql }) =>
-        name === "dvd_recovery_storage_preflights"
-          ? sql.includes("`scope` text PRIMARY KEY")
-          : name === "dvd_title_identity_selection_bindings"
-            ? sql.includes("PRIMARY KEY(`title_identity_id`, `disc_selection_id`)")
-            : name === "dvd_title_identity_sets"
-              ? sql.includes("dvd_title_identity_sets_manifest_id_not_null")
-              : name === "legacy_cutover_staged_sidecars"
-                ? sql.includes("PRIMARY KEY(`originals_library_path`, `sidecar_path`)")
-                : name === "dvd_archive_evidence_headers"
-                  ? sql.includes("dvd_archive_evidence_headers_archive_id_not_null")
-                  : name === "dvd_structural_assessments"
-                    ? sql.includes("dvd_structural_assessments_identity_check")
-                    : name === "dvd_structural_check_attempts"
-                      ? sql.includes("dvd_structural_check_attempts_shape_check")
-                      : name === "dvd_title_damage_assessment_attempts"
-                        ? sql.includes("dvd_title_damage_assessment_attempts_identity_check")
-                      : name === "archive_audit_findings"
-                        ? sql.includes("PRIMARY KEY(`archive_audit_run_id`, `sequence`)")
-                        : name === "rearchive_mapping_proposal_items"
-                          ? sql.includes("PRIMARY KEY(`target_archive_id`, `source_disc_selection_id`)")
-                          : name === "rearchive_mapping_proposals"
-                            ? sql.includes("`target_archive_id` text PRIMARY KEY")
-                            : name === "mutation_invocations"
-                              ? sql.includes("mutation_invocations_key_not_null")
-                              : ["optical_drive_order", "disc_identification_signing_key"].includes(name)
-                                ? sql.includes("`id` integer PRIMARY KEY") && sql.includes(`${name}_singleton`)
-                                : sql.includes(`${name}_id_not_null`),
-      ),
-    ).toBe(true);
+    expect(identifierTables).toHaveLength(64);
+    const identityClauses = new Map([
+      ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
+      ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],
+      ["artwork_versions", "`version_id` text PRIMARY KEY"],
+      ["dvd_archive_evidence_headers", "dvd_archive_evidence_headers_archive_id_not_null"],
+      ["dvd_recovery_storage_preflights", "`scope` text PRIMARY KEY"],
+      ["dvd_structural_assessments", "dvd_structural_assessments_identity_check"],
+      ["dvd_structural_check_attempts", "dvd_structural_check_attempts_shape_check"],
+      ["dvd_title_damage_assessment_attempts", "dvd_title_damage_assessment_attempts_identity_check"],
+      ["dvd_title_identity_selection_bindings", "PRIMARY KEY(`title_identity_id`, `disc_selection_id`)"],
+      ["dvd_title_identity_sets", "dvd_title_identity_sets_manifest_id_not_null"],
+      ["legacy_cutover_staged_sidecars", "PRIMARY KEY(`originals_library_path`, `sidecar_path`)"],
+      ["mutation_invocations", "mutation_invocations_key_not_null"],
+      ["rearchive_mapping_proposal_items", "PRIMARY KEY(`target_archive_id`, `source_disc_selection_id`)"],
+      ["rearchive_mapping_proposals", "`target_archive_id` text PRIMARY KEY"],
+    ]);
+    for (const { name, sql } of identifierTables) {
+      if (name === "optical_drive_order" || name === "disc_identification_signing_key") {
+        expect(sql, name).toContain("`id` integer PRIMARY KEY");
+        expect(sql, name).toContain(`${name}_singleton`);
+      } else {
+        expect(sql, name).toContain(identityClauses.get(name) ?? `${name}_id_not_null`);
+      }
+    }
     const insertRendition = sqlite.prepare("INSERT INTO browser_renditions (id, source_identity, status, record, created_at) VALUES (?, ?, ?, ?, ?)");
     expect(() => insertRendition.run(null, "synthetic-source", "queued", JSON.stringify({ id: null, sourceIdentity: "synthetic-source", status: "queued" }), 0))
       .toThrow(/browser_renditions_id_not_null/);
@@ -10011,10 +10006,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 28",
+          "select name from __drizzle_migrations order by id desc limit 29",
         )
         .all(),
       ).toEqual([
+        { name: "20261205224632_artwork-preview-cache" },
         { name: "20261205202335_disc-identification-candidate-signing" },
         { name: "20261205181438_disc-identification" },
         { name: "20261205160916_disc-records" },
