@@ -52,14 +52,17 @@ function readOrigin(reader: Reader, archive: Archive, header: DvdArchiveEvidence
   observations: readonly DvdTitleIdentityObservation[], evidence: InitialPlaybackEvidence) {
   const initial = reader.select({
     id: dvdArchiveEvidenceManifests.id, ranges: dvdArchiveEvidenceManifests.unrecoveredSourceRanges,
-    digest: dvdArchiveEvidenceManifests.manifestDigest,
+    digest: dvdArchiveEvidenceManifests.manifestDigest, boundaryDigest: dvdArchiveEvidenceManifests.boundaryEvidenceDigest,
+    acceptedEndLbaExclusive: dvdArchiveEvidenceManifests.acceptedEndLbaExclusive,
   }).from(dvdArchiveEvidenceManifests).where(and(
     eq(dvdArchiveEvidenceManifests.originalDiscArchiveId, archive.id),
     eq(dvdArchiveEvidenceManifests.revision, 1),
   )).get();
-  if (!initial || archive.boundaryExcludedSectorCount !== 0 ||
-    archive.boundaryReportedSizeBytes !== archive.boundaryPublishedSizeBytes ||
-    archive.boundaryPublishedSizeBytes !== archive.sizeBytes) return null;
+  // The checkpoint reader validated the measured or corrected boundary.
+  // The original and current manifests must describe the same saved extent.
+  if (!initial || initial.boundaryDigest !== header.boundaryEvidenceDigest ||
+    initial.acceptedEndLbaExclusive !== header.acceptedEndLbaExclusive ||
+    archive.sizeBytes !== header.acceptedEndLbaExclusive * header.sectorSizeBytes) return null;
   const checkpoint = {
     originalDiscArchiveId: archive.id, manifestId: initial.id, manifestRevision: 1, manifestDigest: initial.digest,
     acceptedEndLbaExclusive: header.acceptedEndLbaExclusive,

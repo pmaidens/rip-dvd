@@ -249,7 +249,8 @@ different saved source.
 
 Archive Review exposes playback proof and source decision evidence through
 the same archive playback read available to migration. For a checkpointed
-source, a path must trace to the original copy's Title Identity evidence.
+source, a path must trace to the original copy's Title Identity evidence. A verified corrected extent uses
+the same proof within its retained sectors.
 When the original copy has unrecovered sectors, a valid initial Structural
 Assessment must establish that filesystem, navigation and title enumeration
 were readable. The review preview can select among exact paths the saved

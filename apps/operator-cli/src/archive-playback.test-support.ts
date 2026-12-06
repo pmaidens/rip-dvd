@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { createCleanReadArchiveIntegrityEvidence, DVD_STRUCTURAL_CHECK_KINDS, type DvdTitleIdentityObservation, type DvdTitleIdentityObservationInput } from "@rip-dvd/data-access";
+import { createCleanReadArchiveIntegrityEvidence, createCorrectedDvdArchiveBoundaryEvidence, DVD_STRUCTURAL_CHECK_KINDS, type DvdTitleIdentityObservation, type DvdTitleIdentityObservationInput } from "@rip-dvd/data-access";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
@@ -11,15 +11,20 @@ import type { createOperatorWorkflowFixture } from "./operator-workflow.test-sup
 export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
   const access = cli.openAccess();
   const movie = seedMovie(access, "Synthetic Playback Feature");
-  async function saveArchive() {
+  async function saveArchive(corrected = false) {
     const submitted = await cli.run(["submit-archive-request", "--key", "synthetic-playback-archive",
       "--detected-disc-id", movie.disc.id]);
     if (submitted.exitCode !== 0) throw new Error(JSON.stringify(submitted.result));
     const claim = access.archiveJobs.startForInspection(movie.inspection.id, "synthetic-worker")!;
+    const normalBoundary = createNormalDvdArchiveBoundaryEvidenceForTest(4096);
+    const boundaryEvidence = corrected ? createCorrectedDvdArchiveBoundaryEvidence({
+      reportedSizeBytes: 4096, publishedSizeBytes: 2048, firstExcludedLba: 1, maximumReferencedLba: 0,
+      outOfRangeEvidence: normalBoundary.endpointProof.outOfRangeEvidence,
+    }) : normalBoundary;
     const job = access.archiveJobs.publish(claim, {
       archivePath: join(cli.originalsLibraryPath, "synthetic-playback.iso"),
-      sizeBytes: 4096,
-      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      sizeBytes: boundaryEvidence.publishedSizeBytes,
+      boundaryEvidence,
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
     });
     return access.catalog.listOriginalDiscArchives({ ids: [job.originalDiscArchiveId!] })[0]!;
@@ -27,10 +32,12 @@ export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflo
   return { access, movie, saveArchive };
 }
 
-export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>, withExtra = false) {
+export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>, {
+  withExtra = false, corrected = false,
+}: { withExtra?: boolean; corrected?: boolean } = {}) {
   const { access, movie, saveArchive } = seedArchivePlayback(cli);
   try {
-    const archive = await saveArchive();
+    const archive = await saveArchive(corrected);
     const extra = withExtra ? access.catalog.createMediaItem({
       kind: "bonus_feature", title: "Synthetic Second Title", parentId: movie.movie.id,
     }) : null;
@@ -47,8 +54,11 @@ export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperat
     }) : movie.complete("complete", "synthetic-checkpoint-catalog")).completed!;
     const ownership = createArchiveImageOwnership({ authorityRootPath: cli.originalsLibraryPath });
     const { manifest } = await writeCommittedArchiveEvidence(cli, {
-      archive, ownership, corrected: false, ranges: [{ startLba: 1, sectorCount: 1, classification: "skipped_untested" }],
-      existingPublication: { fixtureId: "synthetic-playback-checkpoint", marker: { archiveRecovery: { id: "synthetic-playback-recovery" } } },
+      archive, ownership, corrected,
+      ranges: corrected ? [] : [{ startLba: 1, sectorCount: 1, classification: "skipped_untested" }],
+      existingPublication: { fixtureId: "synthetic-playback-checkpoint",
+        marker: corrected ? {} : { archiveRecovery: { id: "synthetic-playback-recovery" } },
+      },
     });
     // The synthetic publication fixture creates a stand-in inspection. Attach
     // the saved source job to the actual inspected layout used by this fixture.

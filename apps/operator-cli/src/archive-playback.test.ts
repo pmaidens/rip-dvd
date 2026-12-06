@@ -34,6 +34,26 @@ it.each(["archive-first", "catalog-first"])("proves a completed mapping on a sav
   }
 });
 
+it("proves the inspected title on a saved ISO with a verified corrected extent", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, archive, manifest, recordObservations, observation } = await seedCheckpointPlayback(cli, { corrected: true });
+  try {
+    recordObservations([observation(1)]);
+    expect(await cli.run(["archive-review", "show", archive.id])).toMatchObject({
+      exitCode: 0, result: {
+        archive: { sizeBytes: 2048 },
+        expected: { checkpoint: { manifestId: manifest.id } },
+        binding: { state: "compatible", items: [{ playback: { titleNumber: 1, effectiveAngle: 1 },
+          proof: { kind: "title_identity" } }] },
+        encodingReadiness: { admissionAvailable: false },
+      },
+    });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
 it.each(["unique", "ambiguous", "changed"])("rechecks %s paths when Recovery advances the checkpoint", async (path) => {
   const cli = createOperatorWorkflowFixture();
   const { access, archive, completed, manifest, recordObservations, observation, recordStructure, recordDamage } = await seedCheckpointPlayback(cli);
@@ -272,7 +292,7 @@ it("flags duplicate future names for distinct chapter selections mapped to one e
 
 it("keeps a source decision current only for its exact binding set and preserves its earlier evidence", async () => {
   const cli = createOperatorWorkflowFixture();
-  const { access, archive, completed, movie, extra, observation, recordObservations, recordStructure, recordDamage } = await seedCheckpointPlayback(cli, true);
+  const { access, archive, completed, movie, extra, observation, recordObservations, recordStructure, recordDamage } = await seedCheckpointPlayback(cli, { withExtra: true });
   try {
     const { items } = recordObservations([observation(1), observation(2, 2)]);
     const excludedTitle = items.find((item) => item.observation.displayTitleNumber === 2)!.observation;
