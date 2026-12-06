@@ -1,4 +1,4 @@
-import type { ArchivePlaybackSnapshot, ArchivePlaybackBinding } from "./archive-playback.js";
+import type { ArchivePlaybackSnapshot, ArchivePlaybackBinding, describeArchivePlaybackReadiness } from "./archive-playback.js";
 import { canonicalJson } from "./canonical-json.js";
 import type { DvdTitle } from "./dvd-scan.js";
 import type {
@@ -313,16 +313,24 @@ export interface LegacyCatalogMigrationUnit {
   association: "comparable_fingerprint" | "incomparable_fingerprint";
   selections: readonly LegacyCatalogSelectionOutcome[];
   unresolvedTitleIds: readonly string[];
-  /** Within the staged projection a linked selection still needs completed Cataloging and Archive Review. */
   eligibility: readonly {
     archiveId: OriginalDiscArchiveId;
     legacyReview: string;
     legacyQueueSelectionIds: readonly DiscSelectionId[];
-    replacement: "cataloging_incomplete" | "association_unresolved" | "archive_review_required";
+    replacement: "cataloging_incomplete" | "association_unresolved" | "archive_review_required" | "ready";
+    readiness: ReturnType<typeof describeArchivePlaybackReadiness>;
+    selectionResults: readonly {
+      selectionId: DiscSelectionId;
+      legacyEligible: boolean;
+      replacement: "historical" | "unresolved" | "blocked" | "ready";
+      bindingId: string | null;
+      reasons: ArchivePlaybackSnapshot["readinessReasons"];
+    }[];
   }[];
 }
 
 export interface LegacyCatalogMigrationAccess {
   plan(): LegacyCatalogMigrationUnit[];
-  apply(reviewed: Pick<LegacyCatalogMigrationUnit, "key" | "revision" | "archiveIds" | "associationEpoch">): LegacyCatalogMigrationUnit;
+  planWithProgress(): (LegacyCatalogMigrationUnit & { applied: boolean })[];
+  apply(reviewed: Pick<LegacyCatalogMigrationUnit, "key" | "revision">): LegacyCatalogMigrationUnit;
 }

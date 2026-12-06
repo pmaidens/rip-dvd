@@ -1,6 +1,7 @@
 import {
   archiveReviewSourceRevision,
   ArchivePlaybackError,
+  describeArchivePlaybackReadiness,
   type ArchivePlaybackRequest,
   type DvdTitleIdentityId,
   DomainInvariantError,
@@ -26,6 +27,7 @@ import { describeArchiveReviewChoiceAvailability } from "./catalog-review-workfl
 import { inspectCatalogTitleDamage, InvalidCatalogTitleDamageInputError, StaleCatalogTitleDamageCursorError } from "./catalog-title-damage.js";
 import { detailPageLimit, DiscIntakeEvidenceError, evidenceBinding, pageBoundEvidence, readCursor } from "./disc-intake-pagination.js";
 import { InvalidMutationKeyError, parseMutationKey } from "./mutation-key.js";
+import { legacyHistoryCollection, readLegacyArchiveHistory } from "./legacy-archive-history.js";
 
 export const ARCHIVE_REVIEW_UNAVAILABLE = "Archive Review is temporarily unavailable.";
 
@@ -205,13 +207,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       review: { outcome: archive.catalogReviewOutcome, reviewedAt: archive.catalogReviewedAt?.toISOString() ?? null },
       actions: source.actions,
       expected: { ...expected, completedRevisionId: playback.expected.completedRevisionId },
-      encodingReadiness: {
-        state: playback.readinessReasons.length === 0 && playback.admissionReasons.length === 0 ? "ready" as const : "blocked" as const,
-        sourceReady: playback.readinessReasons.length === 0,
-        admissionAvailable: playback.admissionReasons.length === 0,
-        reasons: playback.readinessReasons,
-        admissionReasons: playback.admissionReasons,
-      },
+      encodingReadiness: describeArchivePlaybackReadiness(playback),
     };
   });
 }
@@ -271,6 +267,13 @@ export function readArchiveReviewHistory(access: DataAccess, archiveId: string, 
   const id = validateArchiveId(archiveId);
   const filter = historyFilter(params);
   const collection = params.get("collection") ?? "checkpoints";
+  if (legacyHistoryCollection(collection)) {
+    if (filter.revision !== undefined) invalid();
+    return access.readConsistentSnapshot((snapshot) => {
+      requireArchive(snapshot, id);
+      return readLegacyArchiveHistory(snapshot, id, collection, filter.historyId, limitFor(params), params.get("cursor") ?? undefined);
+    });
+  }
   if (collection === "recovery-passes") {
     if (filter.revision !== undefined || filter.historyId !== undefined) invalid();
     return readRecoveryHistory(access, { kind: "original-disc-archives", id, collection,

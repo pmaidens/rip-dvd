@@ -69,6 +69,38 @@ The former `interactive`, `rip`, `scan`, `title`, `extras`, `queue`, `encode`,
 and `join` forms are retired. Each returns `LEGACY_COMMAND_RETIRED` with a
 migration direction instead of acquiring a new meaning.
 
+## Offline Disc Selection migration
+
+Use the matching CLI on an existing offline database with the additive schema
+already applied. For a rehearsal, prepare an isolated copy of the legacy
+database. The plan opens SQLite read-only and reports the exact reviewed unit
+revision, every selection outcome, legacy queue eligibility, and prospective
+Archive Review readiness. Keep the plan and outcome files in private operator
+storage because they contain archive IDs and evidence.
+
+```sh
+rip-dvd legacy-catalog-migration plan > migration-plan.json
+jq '.units[] | select(.applied == false)' migration-plan.json
+jq -c '.units[0] | {key, revision}' migration-plan.json |
+  rip-dvd legacy-catalog-migration apply --stdin
+```
+
+Review each unit before applying it. A successful apply records its receipt in
+the same transaction as its added links and draft. After an interruption,
+generate a plan again and continue with pending units. Replaying a committed
+unit returns its original outcome. A stale pending revision requires a new
+plan. A staged draft still needs Cataloging completion before fresh Encoding.
+
+Use Archive Review to find retained selections, Encoding work, and keyed
+outcomes. Use `--history-id` for an exact selection, job, decision, or mutation
+key in its collection.
+
+```sh
+rip-dvd archive-review history <archive-id> --collection legacy-selections
+rip-dvd archive-review history <archive-id> --collection encode-jobs --history-id <job-id>
+rip-dvd archive-review history <archive-id> --collection committed-outcomes --history-id <mutation-key>
+```
+
 # Archive Request commands
 
 Every preservation mutation requires a key chosen before submission. A normal

@@ -6,6 +6,7 @@ import { findArchiveDiscRecordIds, readDiscCatalogArchiveLinks } from "./disc-ca
 import { StaleArchivingReviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
+import { createLegacyCatalogHistory } from "./legacy-catalog-history.js";
 import { createDiscCatalogAccess } from "./disc-catalog-store.js";
 import { createDiscIdentificationLookupAccess, findDiscIdentificationCatalogSeason, queueDiscIdentification, readDiscIdentificationLookup, settleLookupForOperator } from "./disc-identification-lookup-store.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
@@ -901,6 +902,8 @@ function nextCatalogMutationTimestamp(timestamp: Date) {
 
 export interface CreateDataAccessOptions {
   databasePath: string;
+  /** Use the staged schema without running unrelated upgrade or repair writes. */
+  catalogMigration?: "plan" | "apply";
   migrationsFolder?: string;
   mediaLibraryPath?: string;
   originalsLibraryPath?: string;
@@ -1189,17 +1192,21 @@ function reconcileRecordedDiscSettlingSchema(
 function openMigratedDatabase(
   databasePath: string,
   migrationsFolder: string,
+  catalogMigration: CreateDataAccessOptions["catalogMigration"],
   originalsLibraryPath?: string,
   publicationMutationRecoveryLock?: PublicationMutationRecoveryLock,
 ) {
   const releaseMigrationLock =
-    databasePath === ":memory:"
+    catalogMigration || databasePath === ":memory:"
       ? () => undefined
       : acquireMigrationLock(databasePath);
   let sqlite: DatabaseSync | undefined;
 
   try {
-    sqlite = new DatabaseSync(databasePath);
+    if (catalogMigration && !existsSync(databasePath)) {
+      throw new Error("Prepare the additive schema on the migration database before planning or applying.");
+    }
+    sqlite = new DatabaseSync(databasePath, { readOnly: catalogMigration === "plan" });
     sqlite.function(
       "rip_dvd_normalize_media_item_title",
       { deterministic: true },
@@ -1239,6 +1246,7 @@ function openMigratedDatabase(
         "SQLite foreign key integrity check failed before migration",
       );
     }
+    if (catalogMigration) return { database: drizzle({ client: sqlite }), sqlite };
     const journal = sqlite.prepare("PRAGMA journal_mode = WAL").get() as {
       journal_mode: string;
     };
@@ -1477,6 +1485,7 @@ export function createDataAccessInternal(
 export function createDataAccessInternal(
   {
     databasePath,
+    catalogMigration,
     migrationsFolder = DEFAULT_MIGRATIONS_FOLDER,
     mediaLibraryPath,
     originalsLibraryPath,
@@ -1503,13 +1512,14 @@ export function createDataAccessInternal(
       : {
           resolvedPath: resolve(mediaLibraryPath),
         };
-  if (normalizedDatabasePath !== ":memory:") {
+  if (!catalogMigration && normalizedDatabasePath !== ":memory:") {
     mkdirSync(dirname(resolve(normalizedDatabasePath)), { recursive: true });
   }
 
   const { database, sqlite } = openMigratedDatabase(
     normalizedDatabasePath,
     migrationsFolder,
+    catalogMigration,
     normalizedOriginalsLibraryPath,
     publicationMutationRecoveryLock,
   );
@@ -12445,6 +12455,7 @@ export function createDataAccessInternal(
 
   const legacyCatalogMigration = createLegacyCatalogMigrationAccess(
     database, encodeEligibleDiscSelectionCondition, inspectDvdTitleDamageDecision,
+    (id, reader, discRecordId) => archivePlayback.read(id, reader, undefined, { discRecordId }),
   );
   const discCatalog = createDiscCatalogAccess(database, {
     findIdentification: findDiscIdentification,
@@ -16177,6 +16188,7 @@ export function createDataAccessInternal(
     },
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
+        legacyCatalogHistory: createLegacyCatalogHistory(database),
         seasonWorkspace,
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
         discCatalog: discCatalog.snapshot,

@@ -8,6 +8,41 @@ import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 const origin = "http://operator.example";
 const base = `${origin}/api/archive-reviews`;
 
+it("resolves migrated selection, job and committed outcome IDs with the same scope as the CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, movie, saveArchive } = seedArchivePlayback(fixture);
+  try {
+    const archive = await saveArchive();
+    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
+    const mutationKey = "synthetic-http-legacy-review";
+    const [updated] = access.catalog.listOriginalDiscArchives({ ids: [archive.id] });
+    access.catalog.completeCatalogReviewWithReplacements(archive.id, updated!.updatedAt, "reviewed_with_selections", [], { mutationKey });
+    const profile = access.encodingProfiles.create({ key: "synthetic-http-history", displayName: "Synthetic",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
+      outputPath: `${fixture.mediaLibraryPath}/synthetic-http-history.mkv` });
+    const plan = await fixture.run(["legacy-catalog-migration", "plan"]);
+    const { units } = plan.result as { units: unknown[] };
+    expect((await fixture.run(["legacy-catalog-migration", "apply", "--json", JSON.stringify(units[0])])).exitCode).toBe(0);
+    const cases = [
+      ["legacy-selections", selection.id, 200], ["encode-jobs", job.id, 200],
+      ["committed-outcomes", mutationKey, 200], ["legacy-selections", "synthetic-missing-selection", 404],
+    ] as const;
+    for (const [collection, historyId, status] of cases) {
+      const query = new URLSearchParams({ collection, historyId });
+      const response = await readArchiveReviewRoute(new Request(`${base}/${archive.id}/history?${query}`),
+        { view: "history", id: archive.id }, () => access);
+      const cli = await fixture.run(["archive-review", "history", archive.id, "--collection", collection, "--history-id", historyId]);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual(cli.result);
+    }
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("returns the same saved source, recorded evidence and errors as the JSON CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
   const { archive, manifest } = await seedCommittedArchiveEvidence(fixture, [

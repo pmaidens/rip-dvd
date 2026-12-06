@@ -40,8 +40,9 @@ export function createOperatorWorkflowFixture(
   mkdirSync(originalsLibraryPath, { recursive: true });
   mkdirSync(operatorHostPath, { recursive: true });
 
-  const openAccess = () => createDataAccess({
+  const openAccess = (catalogMigration?: "plan" | "apply") => createDataAccess({
     databasePath,
+    catalogMigration,
     mediaLibraryPath,
     originalsLibraryPath,
   });

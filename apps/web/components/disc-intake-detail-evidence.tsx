@@ -133,10 +133,12 @@ export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempt
   );
 }
 
-export function EvidenceDisclosure({ label, children }: { label: string; children: ReactNode }) {
-  const [opened, setOpened] = useState(false);
+export function EvidenceDisclosure({ label, children, initiallyOpen = false }: {
+  label: string; children: ReactNode; initiallyOpen?: boolean;
+}) {
+  const [opened, setOpened] = useState(initiallyOpen);
   return (
-    <details className={styles.disclosure} onToggle={(event) => {
+    <details open={initiallyOpen} className={styles.disclosure} onToggle={(event) => {
       if (event.currentTarget.open) setOpened(true);
     }}>
       <summary>{label}</summary>

@@ -74,6 +74,7 @@ export function withSnapshotOverrides(
     readConsistentSnapshot(read) {
       return access.readConsistentSnapshot((snapshotAccess) =>
         read({
+          legacyCatalogHistory: snapshotAccess.legacyCatalogHistory,
           discCatalog: snapshotAccess.discCatalog,
           archivePlayback: snapshotAccess.archivePlayback,
           seasonWorkspace: snapshotAccess.seasonWorkspace,

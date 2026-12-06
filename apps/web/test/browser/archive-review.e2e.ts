@@ -10,6 +10,55 @@ function writeArchiveFixture(archivePath: string, sizeBytes: number) {
   writeFileSync(archivePath, bytes);
 }
 
+test("finds a historical Encode Job from a migrated Disc Selection", async ({ page }, info) => {
+  const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  try {
+    const fixture = `synthetic-legacy-history-${info.project.name}`;
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/${fixture}`, isEnabled: true, isPresent: true });
+    const { disc } = await inspectDvd(access, drive.id, fixture, 2300);
+    access.catalog.updateDetectedDiscStatus(disc.id, "approved");
+    const archivePath = resolve(root, "originals", `${fixture}.iso`);
+    writeArchiveFixture(archivePath, 4096);
+    const archive = access.catalog.createOriginalDiscArchive({ detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
+      archivePath, fingerprint: disc.fingerprint });
+    const movie = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic History Film" });
+    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.id,
+      sourceIdentity: { kind: "main_feature" }, label: "Synthetic original feature selection" });
+    const mutationKey = `${fixture}-review`;
+    access.catalog.completeCatalogReviewWithReplacements(archive.id,
+      access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt, "reviewed_with_selections", [], { mutationKey });
+    const profile = access.encodingProfiles.create({ key: fixture, displayName: "Synthetic History Profile", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" } });
+    const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
+      outputPath: resolve(root, "media", `${fixture}.mkv`) });
+    const unit = access.legacyCatalogMigration.plan().find(({ archiveIds }) => archiveIds.includes(archive.id))!;
+    access.legacyCatalogMigration.apply(unit);
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+
+    await page.goto(`/discs/archives/${archive.id}/review`);
+    await page.getByText("Legacy Disc Selections", { exact: true }).click();
+    const selections = page.getByRole("group", { name: "Legacy Disc Selections" });
+    await expect(selections.getByText("Synthetic original feature selection")).toBeVisible();
+    await expect(selections.getByText("unresolved · unproved main feature")).toBeVisible();
+    const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+    if (capture) {
+      mkdirSync(capture, { recursive: true });
+      await page.screenshot({ path: resolve(capture, `legacy-disc-selection-${info.project.name}.png`), fullPage: true, animations: "disabled" });
+    }
+    await selections.getByRole("link", { name: `View Encode Job ${job.id}` }).click();
+    const jobs = page.getByRole("group", { name: "Encode Job history" });
+    await expect(jobs.getByText(job.id, { exact: true })).toBeVisible();
+    await expect(jobs.getByText("queued", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(jobs.getByText(job.id, { exact: true })).toBeVisible();
+    await page.getByText("Committed outcomes", { exact: true }).click();
+    await expect(page.getByRole("group", { name: "Committed outcomes" }).getByText(mutationKey, { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+  } finally { access.close(); }
+});
+
 test("opens standalone Archive Review and follows saved evidence before Cataloging", async ({ page, request }, info) => {
   const variant = info.project.name === "desktop" ? "desktop" : "mobile";
   const recoveryResponse = await request.get(

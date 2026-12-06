@@ -71,7 +71,7 @@ export function legacyArchiveLayout(reader: Reader, archive: Archive, sourceJobI
   return {
     fingerprint,
     titles: originalMap?.titles ?? (recordedMap?.contentId === fingerprint ? recordedMap.titles : []),
-    originalInspection: originalMap ? original?.inspection.id : undefined,
+    originalInspection: comparableOriginal ? original?.inspection.id : undefined,
     originalJobId: original?.jobId,
     inspectionCapacity: original?.inspection.mediaCapacityBytes ?? null,
     cleanOriginalCopy: archive.integrity === "clean_read" &&
@@ -120,7 +120,7 @@ export function readLegacyPlayback(
   original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
   inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
   prefetched?: LegacyTitleEvidence,
-): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string } | null {
+): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback } | null {
   const checkpoint = prefetched ? prefetched.checkpoint : reader.select().from(dvdArchiveEvidenceHeaders)
     .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
   if (!checkpoint) {
@@ -137,7 +137,6 @@ export function readLegacyPlayback(
       inspectedTitleNumber: selection.titleNumber, observedChapterCount: title.chapters,
       playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
         proofId: original.originalJobId },
-      path: catalogDigest([original.originalJobId, title, chapterStart, chapterEnd, 1]),
     };
   }
   if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;
@@ -201,6 +200,5 @@ export function readLegacyPlayback(
     playback: {
       titleNumber: evidence.displayTitleNumber, chapterStart, chapterEnd, effectiveAngle: 1, proofId: evidence.id,
     },
-    path: catalogDigest([evidence.contentDigest, chapterStart, chapterEnd, evidence.angleNumber]),
   };
 }

@@ -1,4 +1,6 @@
 import { commitArchiveReview, listArchiveReviews, previewArchiveReview, readArchiveReview, readArchiveReviewDamage, readArchiveReviewHistory } from "./archive-review.js";
+import { applyLegacyCatalogMigration, planLegacyCatalogMigration } from "./legacy-catalog-migration.js";
+export { InvalidLegacyCatalogMigrationInputError } from "./legacy-catalog-migration.js";
 export { ARCHIVE_REVIEW_UNAVAILABLE, describeArchiveReviewError } from "./archive-review.js";
 export type ArchiveReview = ReturnType<typeof readArchiveReview>;
 export type ArchiveReviewHistory = Awaited<ReturnType<typeof readArchiveReviewHistory>>;
@@ -583,6 +585,8 @@ export function createApplicationOperations(
       cancelEncodeJob(access, input),
     listArchiveReviews: (params: URLSearchParams) => listArchiveReviews(access, params),
     readArchiveReview: (archiveId: string, params?: URLSearchParams) => readArchiveReview(access, archiveId, params),
+    planLegacyCatalogMigration: () => planLegacyCatalogMigration(access),
+    applyLegacyCatalogMigration: (input: unknown) => applyLegacyCatalogMigration(access, input),
     readArchiveReviewHistory: (archiveId: string, params: URLSearchParams) => readArchiveReviewHistory(access, archiveId, params),
     readArchiveReviewDamage: (archiveId: string, params: URLSearchParams) =>
       readArchiveReviewDamage(access, archiveId, params, dependencies.archiveImageOwnership),
