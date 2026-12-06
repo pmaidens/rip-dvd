@@ -206,6 +206,7 @@ type EncodeWorklistAction =
         | "Cancellation requested"
         | "Cleanup in progress"
         | "Recovery in progress"
+        | "Output unavailable"
         | "Source unavailable";
       reason: string;
     };
@@ -213,7 +214,8 @@ type EncodeWorklistAction =
 function worklistAction(
   selection: Pick<EncodeSelectionOption, "logicalJob" | "queueAction" | "bindingBlockingReasons">,
 ): EncodeWorklistAction {
-  const recoveryConflict = (selection.bindingBlockingReasons ?? selection.queueAction?.blockingReasons)?.find(
+  const blockingReasons = selection.bindingBlockingReasons ?? selection.queueAction?.blockingReasons;
+  const recoveryConflict = blockingReasons?.find(
     ({ code }) => code === "ENCODE_WORK_CONFLICT",
   );
   if (recoveryConflict !== undefined) {
@@ -222,6 +224,10 @@ function worklistAction(
       label: "Recovery in progress",
       reason: recoveryConflict.message,
     };
+  }
+  const outputBlocker = blockingReasons?.find(({ code }) => code === "ENCODE_OUTPUT_PATH_UNAVAILABLE");
+  if (outputBlocker) {
+    return { kind: "unavailable", label: "Output unavailable", reason: outputBlocker.message };
   }
   if (selection.bindingBlockingReasons?.length) {
     return {

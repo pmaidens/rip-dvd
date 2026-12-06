@@ -360,6 +360,7 @@ export interface DashboardSnapshot {
 }
 
 export interface DashboardSnapshotOptions {
+  mediaLibraryPath?: string;
   activityLimit?: number;
   catalogReviewLimit?: number;
   catalogReviewCursor?: CatalogReviewArchiveListCursor;
@@ -1108,6 +1109,7 @@ function readDashboardSnapshotRecords(
   access: ConsistentReadAccess,
   {
     activityLimit,
+    mediaLibraryPath,
     catalogReviewLimit = activityLimit,
     catalogReviewCursor,
     catalogReviewView = "needs_review",
@@ -1794,7 +1796,7 @@ function readDashboardSnapshotRecords(
           const profilesById = new Map(
             profileSource.value.map((profile) => [profile.id, profile]),
           );
-          const readRequeueAvailability = createEncodeRequeueAvailabilityReader(access);
+          const readRequeueAvailability = createEncodeRequeueAvailabilityReader(access, mediaLibraryPath);
           const relationshipJobs = encodeJobLinkSource.value;
           const encodeJobsById = new Map(
             relationshipJobs.map((job) => [job.id, job]),

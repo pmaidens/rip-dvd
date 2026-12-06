@@ -79,6 +79,7 @@ export function createOperatorWorkflowFixture(
         encodeOutputMediaProbe?: EncodeOutputMediaProbe;
         browserRenditionsEnabled?: boolean;
         openAccess?: () => ReturnType<typeof openAccess>;
+        mediaLibraryPath?: () => string;
       } = {},
     ) {
       const stdout: string[] = [];

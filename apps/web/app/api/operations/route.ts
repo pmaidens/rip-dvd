@@ -16,6 +16,7 @@ export async function createOperationsResponse(
   access: DataAccess,
   request: Request,
   originalsLibraryPath?: string,
+  mediaLibraryPath?: string,
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const kind = params.get("kind");
@@ -44,6 +45,7 @@ export async function createOperationsResponse(
       limit,
       offset,
       originalsLibraryPath,
+      mediaLibraryPath,
     });
     if ("item" in result && result.item === null) {
       return Response.json({ error: { code: "NOT_FOUND" } }, {
@@ -60,10 +62,12 @@ export async function createOperationsResponse(
 
 export async function GET(request: Request): Promise<Response> {
   try {
+    const config = loadConfig();
     return await createOperationsResponse(
       getDataAccess(),
       request,
-      loadConfig().originalsLibraryPath,
+      config.originalsLibraryPath,
+      config.mediaLibraryPath,
     );
   } catch {
     return Response.json({ error: { code: "INSPECTION_UNAVAILABLE" } }, {

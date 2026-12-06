@@ -6,6 +6,8 @@ import { expect, it, vi } from "vitest";
 
 import { correctMoviePlayback, seedBoundCheckpointEncoding, seedReviewedMovieEncoding } from "../../../../operator-cli/src/archive-playback.test-support";
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
+import { readDashboardSnapshot } from "../../../lib/dashboard";
+import { createOperationsResponse } from "../operations/route";
 import { createEncodeJobsRoute } from "./route";
 
 const origin = "http://localhost";
@@ -158,13 +160,33 @@ it("rejects replacing a stored output outside the current media library", async 
       outputPath: join(fixture.originalsLibraryPath, "synthetic-former-library.mkv") });
     access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-former-library-encode")!);
     const completed = access.encodeJobs.find(job.id)!;
+    const blocker = expect.objectContaining({ code: "ENCODE_OUTPUT_PATH_UNAVAILABLE" });
+    const read = (parameters: Record<string, string>) => createEncodeJobsRoute(
+      new Request(`${origin}/api/encode-jobs?${new URLSearchParams(parameters)}`), () => access, config);
+    const queue = await fixture.run(["encode-queue", "--encoding-profile-id", profile.id, "--history-group", "re_encode"]);
+    expect(await (await read({ encodingProfileId: profile.id, historyGroup: "re_encode" })).json()).toEqual(queue.result);
+    expect(queue.result).toMatchObject({ selections: [{ ...pair, logicalJob: { id: job.id, queueAvailable: false },
+      queueAction: { eligible: false, blockingReasons: [blocker] } }] });
+    const resolve = await fixture.run(["encode-resolve", "--encoding-profile-id", profile.id, ...pairArgs]);
+    expect(await (await read({ encodingProfileId: profile.id, resolveBindingId: pair.bindingId,
+      resolveCompletedRevisionId: pair.completedRevisionId })).json()).toEqual(resolve.result);
+    expect(resolve.result).toMatchObject({ resolvedBindings: [{ ...pair, logicalJob: { id: job.id, queueAvailable: false },
+      blockingReasons: [blocker] }] });
+    const detail = await fixture.run(["inspect", "encode-jobs", job.id]);
+    const httpDetail = await createOperationsResponse(access,
+      new Request(`${origin}/api/operations?kind=encode-jobs&id=${job.id}`), fixture.originalsLibraryPath, fixture.mediaLibraryPath);
+    const requeueAction = expect.objectContaining({ name: "requeue", eligible: false, blockingReasons: [blocker] });
+    expect(detail.result).toMatchObject({ item: { id: job.id, availableActions: expect.arrayContaining([requeueAction]) } });
+    expect(await httpDetail.json()).toMatchObject({ item: { id: job.id, availableActions: expect.arrayContaining([requeueAction]) } });
+    expect(readDashboardSnapshot(access, { mediaLibraryPath: fixture.mediaLibraryPath }).encodeJobs)
+      .toMatchObject({ status: "loaded", items: [{ id: job.id, requeueable: false }] });
     const httpPreview = await createEncodeJobsRoute(mutation("PATCH", { action: "preview_requeue", encodeJobId: job.id }),
       () => access, config);
     const preview = await fixture.run(["encode-requeue-preview", "--encode-job-id", job.id]);
     expect(httpPreview.status).toBe(200);
     expect(await httpPreview.json()).toEqual({ preview: preview.result });
     expect(preview.result).toMatchObject({ available: false, acknowledgementRequired: true,
-      blockingReasons: [expect.objectContaining({ code: "ENCODE_OUTPUT_PATH_UNAVAILABLE" })] });
+      blockingReasons: [blocker] });
     const { revision } = preview.result as { revision: string };
     const mutationKey = "synthetic-former-library-requeue";
     const http = await createEncodeJobsRoute(mutation("PATCH", { ...pair, action: "requeue", encodeJobId: job.id,
@@ -177,6 +199,85 @@ it("rejects replacing a stored output outside the current media library", async 
       code: "ENCODE_OUTPUT_PATH_UNAVAILABLE", affectedIds: { ...pair, encodeJobId: job.id },
     } } });
     expect(access.encodeJobs.find(job.id)).toEqual(completed);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("replays explicit output paths after the configured media library changes", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, pairArgs, profile } = await seedReviewedMovieEncoding(fixture);
+  const config = (mediaLibraryPath: string) => () => ({ ...fixture, webTrustedOrigin: origin, mediaLibraryPath });
+  try {
+    const mediaLibraryPath = fixture.mediaLibraryPath;
+    const newLibraryPath = join(fixture.originalsLibraryPath, "synthetic-new-movies");
+    const enqueue = { ...pair, mutationKey: "synthetic-former-library-enqueue", encodingProfileId: profile.id,
+      outputPath: join(mediaLibraryPath, "synthetic-former-target.mkv") };
+    const enqueueArgs = ["encode-enqueue", ...pairArgs, "--key", enqueue.mutationKey,
+      "--encoding-profile-id", profile.id, "--output-path", enqueue.outputPath];
+    const first = await fixture.run(enqueueArgs);
+    expect(first.exitCode).toBe(0);
+    const { job } = first.result as { job: { id: string; discSelectionId: string } };
+    const cancel = () => fixture.run(["encode-cancel", "--encode-job-id", job.id, "--key", "synthetic-former-target-cancel"]);
+    expect((await cancel()).exitCode).toBe(0);
+
+    const requeue = { ...pair, action: "requeue", encodeJobId: job.id, mutationKey: "synthetic-former-library-retry",
+      outputPath: join(mediaLibraryPath, "synthetic-former-retry.mkv") };
+    const requeueArgs = ["encode-requeue", ...pairArgs, "--key", requeue.mutationKey,
+      "--encode-job-id", job.id, "--output-path", requeue.outputPath];
+    const queued = await createEncodeJobsRoute(mutation("PATCH", requeue), () => access, config(mediaLibraryPath));
+    expect(queued.status).toBe(200);
+
+    const cliConfig = { mediaLibraryPath: () => newLibraryPath };
+    expect(await fixture.run(enqueueArgs, undefined, undefined, cliConfig)).toEqual(first);
+    const webEnqueue = await createEncodeJobsRoute(mutation("POST", enqueue), () => access, config(newLibraryPath));
+    expect(webEnqueue.status).toBe(200);
+    expect(await webEnqueue.json()).toMatchObject({ job });
+    const cliRetry = await fixture.run(requeueArgs, undefined, undefined, cliConfig);
+    expect(cliRetry.exitCode).toBe(0);
+    const webRetry = await createEncodeJobsRoute(mutation("PATCH", requeue), () => access, config(newLibraryPath));
+    expect(webRetry.status).toBe(200);
+    const receipt = await queued.json();
+    expect(await webRetry.json()).toEqual(receipt);
+    expect(cliRetry.result).toMatchObject(receipt);
+
+    const neverAdmitted = await createEncodeJobsRoute(mutation("POST", {
+      ...enqueue, mutationKey: "synthetic-fresh-former-library-enqueue",
+    }), () => access, config(newLibraryPath));
+    expect(neverAdmitted.status).toBe(400);
+    expect(await neverAdmitted.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
+
+    expect((await fixture.run(["encode-cancel", "--encode-job-id", job.id, "--key", "synthetic-cancel-before-relocation"])).exitCode).toBe(0);
+    const queue = await fixture.run(["encode-queue", "--encoding-profile-id", profile.id], undefined, undefined, cliConfig);
+    expect(queue.result).toMatchObject({ selections: [{ queueAction: { eligible: false,
+      alternate: { name: "requeue-with-output-path", eligible: true } } }] });
+    const relocated = await createEncodeJobsRoute(mutation("PATCH", {
+      ...requeue, mutationKey: "synthetic-valid-relocation", outputPath: join(newLibraryPath, "synthetic-retry.mkv"),
+    }), () => access, config(newLibraryPath));
+    expect(relocated.status).toBe(200);
+    expect(await relocated.json()).toMatchObject({ job: { id: job.id, status: "queued",
+      outputPath: join(newLibraryPath, "synthetic-retry.mkv") } });
+    expect(access.encodeJobs.list()).toHaveLength(1);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("reports an existing inactive profile as unavailable in paired resolution", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, pairArgs, profile } = await seedReviewedMovieEncoding(fixture);
+  try {
+    access.encodingProfiles.setActive({ id: profile.id, mediaDomain: "dvd_video", isActive: false });
+    const parameters = new URLSearchParams({ encodingProfileId: profile.id,
+      resolveBindingId: pair.bindingId, resolveCompletedRevisionId: pair.completedRevisionId });
+    const http = await createEncodeJobsRoute(new Request(`${origin}/api/encode-jobs?${parameters}`),
+      () => access, () => ({ ...fixture, webTrustedOrigin: origin }));
+    const cli = await fixture.run(["encode-resolve", "--encoding-profile-id", profile.id, ...pairArgs]);
+    expect(http.status).toBe(409);
+    expect(await http.json()).toEqual(cli.result);
+    expect(cli).toMatchObject({ exitCode: 2, result: { error: { code: "ENCODING_PROFILE_UNAVAILABLE" } } });
   } finally {
     access.close();
     fixture.dispose();

@@ -1726,7 +1726,7 @@ describe("Encode Jobs API", () => {
     expect(access.encodeJobs.list()).toEqual([]);
   });
 
-  it("rejects unsafe output paths and cross-origin mutations before opening data access", async () => {
+  it("rejects malformed output paths and cross-origin mutations before opening data access", async () => {
     const getAccess = vi.fn();
     const config = () => ({
       mediaLibraryPath: "/media/movies",
@@ -1734,9 +1734,10 @@ describe("Encode Jobs API", () => {
     });
     const body = JSON.stringify({
       mutationKey: "synthetic-unsafe-output-mutation",
-      discSelectionId: "selection-1",
+      bindingId: "synthetic-binding",
+      completedRevisionId: "synthetic-revision",
       encodingProfileId: "profile-1",
-      outputPath: "/media/originals/not-a-media-output.mkv",
+      outputPath: "relative-output.mkv",
     });
 
     const unsafePath = await createEncodeJobsRoute(
@@ -1763,7 +1764,8 @@ describe("Encode Jobs API", () => {
           Origin: "http://localhost:3000",
         },
         body: JSON.stringify({
-          discSelectionId: "selection-1",
+          bindingId: "synthetic-binding",
+          completedRevisionId: "synthetic-revision",
           encodingProfileId: "profile-1",
           outputPath: "/media/movies/Synthetic.mkv",
         }),

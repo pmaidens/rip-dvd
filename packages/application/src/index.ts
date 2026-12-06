@@ -581,10 +581,11 @@ export function createApplicationOperations(
     resolveEncodeQueue: (input: {
       bindings: Parameters<typeof resolveQueueLogicalJobs>[1];
       encodingProfileId: EncodingProfileId;
+      mediaLibraryPath: string;
       originalsLibraryPath?: string;
     }) => resolveQueueLogicalJobs(
       access, input.bindings, input.encodingProfileId,
-      input.originalsLibraryPath ?? "", dependencies.archiveImageOwnership,
+      input.mediaLibraryPath, input.originalsLibraryPath ?? "", dependencies.archiveImageOwnership,
     ),
     enqueueEncodeJob: (input: Parameters<typeof enqueueEncodeJob>[2] & { mediaLibraryPath: string }) =>
       enqueueEncodeJob(access, input.mediaLibraryPath, input, dependencies.archiveImageOwnership),

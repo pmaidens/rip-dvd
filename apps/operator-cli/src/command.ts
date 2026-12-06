@@ -2243,6 +2243,7 @@ async function inspectCommand(rest: readonly string[], io: CommandIO) {
         view: view === "summary" ? view : undefined,
         originalsLibraryPath:
           io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath,
+        mediaLibraryPath: kind === "encode-jobs" ? encodeMediaLibraryPath(io) : undefined,
       }));
     if ("item" in result && result.item === null) {
       throw new CommandFailure("NOT_FOUND", "Operational record was not found.", 2);
@@ -2618,7 +2619,7 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
   if (["encode-enqueue", "encode-requeue", "encode-cancel"].includes(name)) {
     mutationKey = encodeKey(options);
   }
-  const mediaLibraryPath = name === "encode-cancel" || name === "encode-resolve"
+  const mediaLibraryPath = name === "encode-cancel"
     ? undefined : encodeMediaLibraryPath(io);
   const priority = encodePriority(options);
   const rawQuery = options.get("--query")?.[0];
@@ -2651,6 +2652,7 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
           resolvedBindings: await operations.resolveEncodeQueue({
             encodingProfileId: encodeId(options, "--encoding-profile-id") as EncodingProfileId,
             bindings: parseEncodeBindingPairs(options.get("--binding-id") ?? [], options.get("--completed-revision-id") ?? []),
+            mediaLibraryPath: mediaLibraryPath!,
             originalsLibraryPath: io.originalsLibraryPath?.(),
           }),
         };
@@ -3048,7 +3050,8 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
       let access: DataAccess | undefined;
       try {
         access = io.openAccess();
-        const result = await waitForOperation(access, kind, id, timeoutMs, pollMs);
+        const result = await waitForOperation(access, kind, id, timeoutMs, pollMs,
+          kind === "encode-jobs" ? encodeMediaLibraryPath(io) : undefined);
         if (result.outcome === "not_found") {
           throw new CommandFailure("NOT_FOUND", "Operational record was not found.", 2);
         }

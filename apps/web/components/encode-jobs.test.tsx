@@ -445,11 +445,22 @@ describe("EncodeJobsView", () => {
       status: "running",
       queueAvailable: false,
     });
+    const unavailableSelection = {
+      ...selection("unavailable", "Former library row", {
+        id: "unavailable-job" as EncodeJobId,
+        encodingProfileId: profileId,
+        outputPath: "/media/former/Synthetic.mkv",
+        status: "completed",
+        queueAvailable: false,
+      }, true),
+      bindingBlockingReasons: [{ code: "ENCODE_OUTPUT_PATH_UNAVAILABLE", message: "The stored output is outside the media library." }],
+    };
     const rows = [
       newSelection,
       failedSelection,
       completedSelection,
       runningSelection,
+      unavailableSelection,
     ].map((candidate) => ({
       selection: candidate,
       outputPath: candidate.logicalJob?.outputPath ??
@@ -509,6 +520,8 @@ describe("EncodeJobsView", () => {
     expect(html).toContain("Retry");
     expect(html).toContain("Re-encode");
     expect(html).toContain("Running");
+    expect(html).toContain("Output unavailable");
+    expect(html).toContain("The stored output is outside the media library.");
     expect(html).toContain("DVD library, version 2 · Completed");
     expect(html).toContain(
       "The existing logical Encode Job retains this output reservation.",

@@ -60,6 +60,7 @@ import {
 
 import { describeArchiveRequestWaitingStatus } from "./archive-request-waiting-status.js";
 import { unavailableEncodingProfile, unreadableEncodingBinding } from "./encode-binding.js";
+import { encodeRequeueOutputBlockingReason } from "./media-output-path.js";
 import {
   encodeOutputArtifactReferences,
   retainedEncodeOutputArtifactIdentity,
@@ -106,6 +107,7 @@ export interface OperationInspectionOptions {
   limit?: number;
   offset?: number;
   originalsLibraryPath?: string;
+  mediaLibraryPath?: string;
   archiveImageOwnership?: Pick<ArchiveImageOwnership, "inspect">;
 }
 
@@ -592,17 +594,25 @@ function recoveryAction(
   };
 }
 
+export function encodeRequeueDestinationBlocker(
+  access: Pick<ConsistentReadAccess, "encodeJobs">,
+  job: Pick<EncodeJob, "id" | "outputPath">,
+  mediaLibraryPath?: string,
+) {
+  return encodeRequeueOutputBlockingReason(job.outputPath, mediaLibraryPath) ??
+    (access.encodeJobs.hasReservedOutputPathConflict(job) ? {
+      code: "INVALID_TRANSITION", message: "Encode Job output is reserved by another job.",
+    } : null);
+}
+
 export function encodeRequeueAvailability(
   access: Pick<ConsistentReadAccess, "encodeJobs">,
   job: EncodeJob,
-  selectionEligible: boolean,
-  selectionBlockingReason: {
+  mediaLibraryPath?: string,
+  selectionBlockingReason?: {
     code: string;
     message: string;
     current?: EncodeWorkConflictCurrent;
-  } = {
-    code: "INVALID_TRANSITION",
-    message: "Requires a current playback binding for the Encode Job.",
   },
 ) {
   const replacesOutput = job.status === "completed" || job.replaceExistingOutput;
@@ -621,14 +631,6 @@ export function encodeRequeueAvailability(
   if (!["completed", "failed", "cancelled"].includes(job.status)) {
     return blocked(`Encode Job is ${job.status}.`);
   }
-  if (!selectionEligible) {
-    return {
-      eligible: false,
-      requiredInputs,
-      reason: selectionBlockingReason.message,
-      blockingReasons: [selectionBlockingReason],
-    };
-  }
   if (job.partialCleanupOutputPath !== null ||
     job.partialCleanupClaimToken !== null || job.partialCleanupLeaseToken !== null) {
     return blocked("Encode Job has pending output cleanup.");
@@ -636,15 +638,22 @@ export function encodeRequeueAvailability(
   if (job.publicationPending || job.publicationCompletionPending) {
     return blocked("Encode Job has pending output publication.");
   }
-  if (access.encodeJobs.hasReservedOutputPathConflict(job)) {
-    const reason = "Encode Job output is reserved by another job.";
+  if (selectionBlockingReason) {
     return {
       eligible: false,
       requiredInputs,
-      reason,
-      blockingReasons: [{ code: "INVALID_TRANSITION", message: reason }],
-      alternate: (job.status === "failed" || job.status === "cancelled") &&
-        !job.replaceExistingOutput
+      reason: selectionBlockingReason.message,
+      blockingReasons: [selectionBlockingReason],
+    };
+  }
+  const outputBlocker = encodeRequeueDestinationBlocker(access, job, mediaLibraryPath);
+  if (outputBlocker) {
+    return {
+      eligible: false,
+      requiredInputs,
+      reason: outputBlocker.message,
+      blockingReasons: [outputBlocker],
+      alternate: !replacesOutput
         ? {
           name: "requeue-with-output-path",
           eligible: true,
@@ -670,14 +679,14 @@ export function encodeRequeueAvailability(
     : { eligible: true, requiredInputs, reason: null, blockingReasons: [] };
 }
 
-export function createEncodeRequeueAvailabilityReader(access: ConsistentReadAccess) {
+export function createEncodeRequeueAvailabilityReader(access: ConsistentReadAccess, mediaLibraryPath?: string) {
   const sources = new Map<OriginalDiscArchiveId, ArchiveEncodingSource | null>();
   return (job: EncodeJob, selection?: DiscSelection, profile?: EncodingProfile) => {
     if (!["completed", "failed", "cancelled"].includes(job.status)) {
-      return encodeRequeueAvailability(access, job, false);
+      return encodeRequeueAvailability(access, job, mediaLibraryPath);
     }
     if (!selection) {
-      return encodeRequeueAvailability(access, job, false, {
+      return encodeRequeueAvailability(access, job, mediaLibraryPath, {
         code: "ENCODE_JOB_BINDING_UNAVAILABLE", message: "The Encode Job's original playback selection is unavailable.",
       });
     }
@@ -688,7 +697,7 @@ export function createEncodeRequeueAvailabilityReader(access: ConsistentReadAcce
       sources.set(archiveId, source);
     }
     if (source === null) {
-      return encodeRequeueAvailability(access, job, false, unreadableEncodingBinding);
+      return encodeRequeueAvailability(access, job, mediaLibraryPath, unreadableEncodingBinding);
     }
     const recovery = access.catalog.findArchiveRecovery(archiveId);
     const conflict = recovery?.work == null ? null : {
@@ -702,7 +711,7 @@ export function createEncodeRequeueAvailabilityReader(access: ConsistentReadAcce
         message: "No current binding matches this Encode Job's original playback and Media Item." }) ??
       (!profile || encodingProfileQueueBlockingReasons(profile).length > 0
         ? unavailableEncodingProfile(job.encodingProfileId) : undefined);
-    return encodeRequeueAvailability(access, job, blocker === undefined, blocker);
+    return encodeRequeueAvailability(access, job, mediaLibraryPath, blocker);
   };
 }
 
@@ -984,6 +993,7 @@ function readDetail(
     observedAt: Date;
     view?: "summary";
     originalsLibraryPath?: string;
+    mediaLibraryPath?: string;
     archiveImageOwnership?: Pick<ArchiveImageOwnership, "inspect">;
   },
 ) {
@@ -1259,7 +1269,7 @@ function readDetail(
       const recovery = selection === undefined
         ? null
         : access.catalog.findArchiveRecovery(selection.originalDiscArchiveId);
-      const requeue = createEncodeRequeueAvailabilityReader(access)(job, selection, profile);
+      const requeue = createEncodeRequeueAvailabilityReader(access, options.mediaLibraryPath)(job, selection, profile);
       const history = access.encodeJobs.listForDiscSelection(
         job.discSelectionId,
       );
@@ -1412,6 +1422,7 @@ function inspectOperationsAt(
             offset,
             observedAt: options.observedAt,
             view: options.view,
+            mediaLibraryPath: options.mediaLibraryPath,
             ...(options.originalsLibraryPath === undefined
               ? {}
               : { originalsLibraryPath: options.originalsLibraryPath }),
@@ -1533,6 +1544,7 @@ export async function waitForOperation(
   id: string,
   timeoutMs: number,
   pollMs = 500,
+  mediaLibraryPath?: string,
 ) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 3_600_000 ||
     !Number.isSafeInteger(pollMs) || pollMs < 100 || pollMs > 5_000) {
@@ -1540,7 +1552,7 @@ export async function waitForOperation(
   }
   const deadline = performance.now() + timeoutMs;
   for (;;) {
-    const current = inspectOperations(access, kind, { id });
+    const current = inspectOperations(access, kind, { id, mediaLibraryPath });
     const item = current.item as { status: string } | null;
     if (item === null) return { schemaVersion: 1, outcome: "not_found", kind, id, current: null };
     if (TERMINAL_STATUSES[kind].includes(item.status) &&

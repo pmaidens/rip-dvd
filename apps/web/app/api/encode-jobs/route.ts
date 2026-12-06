@@ -1,10 +1,10 @@
 import { loadConfig } from "@rip-dvd/config";
 import {
+  parseEncodeEnqueueInput,
   createApplicationOperations,
   InvalidEncodeJobInputError,
   EncodeBindingRejectedError,
   parseEncodeBindingPairs,
-  parseEncodeEnqueueInput,
   InvalidEncodeSourceDecisionError,
   InvalidMutationKeyError,
   serializeJob,
@@ -186,6 +186,7 @@ export async function createEncodeJobsRoute(
           resolvedBindings: await operations.resolveEncodeQueue({
             bindings: pairs,
             encodingProfileId: encodingProfileId as EncodingProfileId,
+            mediaLibraryPath: config.mediaLibraryPath,
             originalsLibraryPath: config.originalsLibraryPath,
           }),
         });
@@ -260,7 +261,7 @@ export async function createEncodeJobsRoute(
     if (!body || Object.keys(body).some((field) => field !== "encodingProfileId" && !schedulingFields.includes(field))) {
       throw new InvalidEncodeJobInputError();
     }
-    const input = parseEncodeEnqueueInput(config.mediaLibraryPath, {
+    const { catalogBinding, ...input } = parseEncodeEnqueueInput({
       bindingId: body.bindingId,
       completedRevisionId: body.completedRevisionId,
       encodingProfileId: body.encodingProfileId,
@@ -269,9 +270,9 @@ export async function createEncodeJobsRoute(
       mutationKey: body.mutationKey,
       expectedSourceDecision: body.expectedSourceDecision,
     });
-    const { catalogBinding, ...parsed } = input;
     const job = await createApplicationOperations(getAccess()).enqueueEncodeJob({
-      ...catalogBinding, ...parsed, mediaLibraryPath: config.mediaLibraryPath,
+      ...catalogBinding, ...input,
+      mediaLibraryPath: config.mediaLibraryPath,
       originalsLibraryPath: config.originalsLibraryPath,
     });
     return response({ job: serializeJob(job) });

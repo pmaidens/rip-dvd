@@ -26,18 +26,12 @@ import {
 import { parseEncodeSourceDecision } from "./encode-source-decision.js";
 import { inspectEncodingReadiness } from "./encoding-readiness.js";
 import { readMediaItemsWithAncestors } from "./media-item-ancestor-context.js";
-import { mediaOutputPath, suggestedMediaOutputPath } from "./media-output-path.js";
+import { encodeRequeueOutputBlockingReason, mediaOutputPath, parseMediaOutputPath, suggestedMediaOutputPath } from "./media-output-path.js";
 import { parseMutationKey } from "./mutation-key.js";
-import { encodeRequeueAvailability } from "./operations.js";
+import { encodeRequeueAvailability, encodeRequeueDestinationBlocker } from "./operations.js";
 
 const ENCODE_SELECTION_PAGE_SIZE = 100;
 const ENCODE_PROFILE_PAGE_SIZE = 100;
-
-const unavailableRequeueOutput = {
-  code: "ENCODE_OUTPUT_PATH_UNAVAILABLE",
-  message: "The Encode Job's output must be an MKV path inside the current media library.",
-  details: {},
-};
 
 function isQueueEligibleProfile(profile: EncodingProfile): boolean {
   return encodingProfileQueueBlockingReasons(profile).length === 0;
@@ -79,13 +73,10 @@ interface FreshEncodeInput {
   originalsLibraryPath?: string;
 }
 
-export function parseEncodeEnqueueInput(
-  mediaLibraryPath: string,
-  input: FreshEncodeInput & { encodingProfileId: unknown },
-) {
+export function parseEncodeEnqueueInput(input: FreshEncodeInput & { encodingProfileId: unknown }) {
   const catalogBinding = parseEncodeBinding(input);
   const encodingProfileId = requiredEncodeId(input.encodingProfileId) as EncodingProfileId;
-  const outputPath = mediaOutputPath(input.outputPath, mediaLibraryPath);
+  const outputPath = parseMediaOutputPath(input.outputPath);
   const priority = input.priority === undefined ? 0 : input.priority;
   if (outputPath === null || !Number.isSafeInteger(priority)) {
     throw new InvalidEncodeJobInputError("Invalid Encode Job output path or priority");
@@ -103,7 +94,7 @@ export async function enqueueEncodeJob(
   input: FreshEncodeInput & { encodingProfileId: unknown },
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
 ): Promise<EncodeJob> {
-  const parsed = parseEncodeEnqueueInput(mediaLibraryPath, input);
+  const parsed = parseEncodeEnqueueInput(input);
   const { catalogBinding, encodingProfileId, expectedSourceDecision } = parsed;
   const replay = access.encodeJobs.replayEnqueue(parsed);
   if (replay) return replay;
@@ -125,6 +116,9 @@ export async function enqueueEncodeJob(
   return access.encodeJobs.enqueue({ ...parsed, discSelectionId }, () => access.readConsistentSnapshot((snapshot) => {
     requireEligibleEncodingBinding(createEncodingBindingReader(snapshot, verified)(catalogBinding), expectedSourceDecision, discSelectionId);
     requireSchedulingProfile(snapshot, encodingProfileId);
+    if (mediaOutputPath(parsed.outputPath, mediaLibraryPath) === null) {
+      throw new InvalidEncodeJobInputError("Invalid Encode Job output path or priority");
+    }
   }));
 }
 
@@ -141,7 +135,7 @@ export async function requeueEncodeJob(
   const encodeJobId = requiredEncodeId(input.encodeJobId) as EncodeJobId;
   const catalogBinding = parseEncodeBinding(input);
   const outputPath = input.outputPath === undefined
-    ? undefined : mediaOutputPath(input.outputPath, mediaLibraryPath);
+    ? undefined : parseMediaOutputPath(input.outputPath);
   if (outputPath === null ||
     (input.priority !== undefined && !Number.isSafeInteger(input.priority))) {
     throw new InvalidEncodeJobInputError("Invalid Encode Job output path or priority");
@@ -188,8 +182,12 @@ export async function requeueEncodeJob(
       requireSchedulingProfile(snapshot, job.encodingProfileId);
     }),
     assertOutputPath: (target) => {
-      if (mediaOutputPath(target, mediaLibraryPath) === null) {
-        throw new EncodeBindingRejectedError(null, [unavailableRequeueOutput], { ...catalogBinding, encodeJobId });
+      const blocker = encodeRequeueOutputBlockingReason(target, mediaLibraryPath);
+      if (blocker) {
+        if (outputPath === target) {
+          throw new InvalidEncodeJobInputError("Invalid Encode Job output path or priority");
+        }
+        throw new EncodeBindingRejectedError(null, [{ ...blocker, details: {} }], { ...catalogBinding, encodeJobId });
       }
     },
   });
@@ -219,11 +217,8 @@ export async function previewEncodeRequeue(
     if (!profile || !isQueueEligibleProfile(profile)) {
       reasons.push(unavailableEncodingProfile(job.encodingProfileId));
     }
-    const availability = encodeRequeueAvailability(snapshot, job, true);
+    const availability = encodeRequeueAvailability(snapshot, job, input.mediaLibraryPath);
     reasons.push(...availability.blockingReasons.map((reason) => ({ ...reason, details: {} })));
-    if (mediaOutputPath(job.outputPath, input.mediaLibraryPath) === null) {
-      reasons.push(unavailableRequeueOutput);
-    }
     const replacesOutput = job.status === "completed" || job.replaceExistingOutput;
     return {
       schemaVersion: 1,
@@ -424,7 +419,7 @@ export function readQueueOptions(
                   ["mutationKey", "encodeJobId", "bindingId", "completedRevisionId"],
                   "Encode Job is unavailable.",
                 )
-                : encodeRequeueAvailability(snapshot, requeue, true)
+                : encodeRequeueAvailability(snapshot, requeue, mediaLibraryPath)
             ) }
             : suggestedOutputPath === null
               ? unavailableAction(
@@ -489,7 +484,7 @@ export function readQueueOptions(
               encodingProfileId: logicalJob.encodingProfileId,
               outputPath: logicalJob.outputPath,
               status: logicalJob.status,
-              queueAvailable: logicalJob.queueAvailable,
+              queueAvailable: queueAction.eligible,
             },
           suggestedOutputPath,
           queueAction,
@@ -521,11 +516,12 @@ export async function resolveQueueLogicalJobs(
   access: DataAccess,
   bindings: readonly EncodeCatalogBinding[],
   encodingProfileId: EncodingProfileId,
+  mediaLibraryPath: string,
   originalsLibraryPath: string,
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
 ) {
   const read = (context: EncodeSourceContext) => access.readConsistentSnapshot((snapshot) => {
-    requireQueueEligibleProfile(snapshot, encodingProfileId);
+    requireSchedulingProfile(snapshot, encodingProfileId);
     const resolve = createEncodingBindingReader(snapshot, context);
     const resolutions = new Map<string, ReturnType<typeof resolve>>();
     const results = bindings.map((pair) => {
@@ -539,12 +535,21 @@ export async function resolveQueueLogicalJobs(
         discSelectionId !== null && blockingReasons.length === 0 ? [discSelectionId] : []),
       encodingProfileId,
     });
-    const jobsBySelection = new Map(jobs.map(({ discSelectionId, logicalJob }) => [discSelectionId, logicalJob]));
-    return results.map(({ pair, current, discSelectionId, blockingReasons }) => ({
-      ...pair, current, blockingReasons,
-      logicalJob: discSelectionId === null || blockingReasons.length > 0
-        ? null : jobsBySelection.get(discSelectionId) ?? null,
-    }));
+    const jobsBySelection = new Map(jobs.map(({ discSelectionId, logicalJob }) => [discSelectionId, {
+      logicalJob,
+      outputBlocker: logicalJob?.queueAvailable
+        ? encodeRequeueDestinationBlocker(snapshot, logicalJob, mediaLibraryPath) : null,
+    }]));
+    return results.map(({ pair, current, discSelectionId, blockingReasons }) => {
+      const resolvedJob = discSelectionId === null || blockingReasons.length > 0
+        ? undefined : jobsBySelection.get(discSelectionId);
+      const { logicalJob = null, outputBlocker } = resolvedJob ?? {};
+      return {
+        ...pair, current,
+        logicalJob: outputBlocker && logicalJob ? { ...logicalJob, queueAvailable: false } : logicalJob,
+        blockingReasons: outputBlocker ? [...blockingReasons, { ...outputBlocker, details: {} }] : blockingReasons,
+      };
+    });
   });
   const context = { originalsLibraryPath, ownership };
   const initial = read(context);

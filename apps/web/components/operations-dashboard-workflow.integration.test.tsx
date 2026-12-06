@@ -2614,7 +2614,7 @@ describe("end-to-end operations dashboard workflow", () => {
     const discRecordId = detectedDisc.discRecordId!;
     access.discIdentification.save({
       discRecordId, expectedDecisionRevision: 0, mutationKey: "synthetic-identify-workflow-disc",
-      identity: { kind: "movie", title: "Corrected Workflow Movie", year: 2001, seasonNumber: null },
+      identity: { kind: "movie", title: "Corrected Workflow Movie", seasonNumber: null },
     });
     const pendingCatalog = access.discCatalog.read(discRecordId);
     const [mainTitle, ...unusedTitles] = pendingCatalog.layout!.titles;

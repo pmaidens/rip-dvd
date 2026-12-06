@@ -1,4 +1,5 @@
 import { CATALOG_REVIEW_PAGE_LIMIT } from "@rip-dvd/application";
+import { loadConfig } from "@rip-dvd/config";
 import type {
   CatalogReviewArchiveListCursor,
   DataAccess,
@@ -21,10 +22,12 @@ export function createDashboardResponse(
   catalogReviewFilters: DashboardCatalogReviewFilters = {
     view: "needs_review",
   },
+  mediaLibraryPath?: string,
 ): Response {
   return Response.json(
     readDashboardSnapshot(access, {
       activityLimit: DASHBOARD_ACTIVITY_HISTORY_LIMIT,
+      mediaLibraryPath,
       catalogReviewLimit: CATALOG_REVIEW_PAGE_LIMIT,
       catalogReviewCursor,
       catalogReviewView: catalogReviewFilters.view,
@@ -50,6 +53,7 @@ function dashboardUnavailableResponse(): Response {
 export function createDashboardRoute(
   getAccess: () => DataAccess = getDataAccess,
   request?: Request,
+  getMediaLibraryPath?: () => string,
 ): Response {
   try {
     const catalogReviewCursor = request
@@ -74,6 +78,7 @@ export function createDashboardRoute(
       getAccess(),
       catalogReviewCursor,
       catalogReviewFilters,
+      getMediaLibraryPath?.(),
     );
   } catch {
     return dashboardUnavailableResponse();
@@ -81,5 +86,5 @@ export function createDashboardRoute(
 }
 
 export function GET(request: Request): Response {
-  return createDashboardRoute(getDataAccess, request);
+  return createDashboardRoute(getDataAccess, request, () => loadConfig().mediaLibraryPath);
 }
