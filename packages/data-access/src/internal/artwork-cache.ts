@@ -124,13 +124,16 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
     },
     findDefaultFallbacks(slot, width, languageScope = "preferred") {
       const { minimumWidth, maximumWidth, versionId, checkedAt, preferredLanguage } = artworkDefaultDiscoveries;
-      const languageMatch = languageScope === "preferred" ? eq : ne;
+      const matchesLanguage = eq(preferredLanguage, slot.preferredLanguage);
+      const languageFilter = languageScope === "preferred" ? matchesLanguage
+        : languageScope === "other" ? ne(preferredLanguage, slot.preferredLanguage) : undefined;
       return database.select({ version: artworkVersions }).from(artworkDefaultDiscoveries)
         .innerJoin(artworkVersions, eq(versionId, artworkVersions.versionId))
-        .where(and(defaultSlotMatch(slot), languageMatch(preferredLanguage, slot.preferredLanguage)))
+        .where(and(defaultSlotMatch(slot), languageFilter))
         // Prefer a matching range, the smallest larger rendition, then the largest smaller one.
         .orderBy(desc(sql`${width} BETWEEN ${minimumWidth} AND ${maximumWidth}`), desc(gte(maximumWidth, width)),
-          asc(sql`CASE WHEN ${maximumWidth} >= ${width} THEN ${maximumWidth} ELSE -${maximumWidth} END`), desc(checkedAt), asc(versionId))
+          asc(sql`CASE WHEN ${maximumWidth} >= ${width} THEN ${maximumWidth} ELSE -${maximumWidth} END`),
+          desc(matchesLanguage), desc(checkedAt), asc(versionId))
         .all().map(({ version }) => version);
     },
     findVersion,

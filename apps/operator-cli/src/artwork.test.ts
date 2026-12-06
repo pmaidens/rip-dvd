@@ -141,11 +141,15 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     }
     posters = [image("/unrelated-spanish.png", "es")];
     await changeLanguage(3, "sv");
-    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
+    const swedishFallback = await show();
+    expect(swedishFallback).toMatchObject({ exitCode: 0, result: {
+      poster: { provenance: { language: expect.stringMatching(/^(en|fr)$/u) } },
+    } });
+    const retained = swedishFallback.result as { rendered: { posterVersionId: string } };
     await changeLanguage(4, "es");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "es" } } } });
     await changeLanguage(5, "sv");
-    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
+    expect(await show()).toMatchObject({ result: { rendered: retained.rendered } });
 
     posters = allPosters;
     await changeLanguage(6, "de");

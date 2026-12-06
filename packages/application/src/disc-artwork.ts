@@ -60,8 +60,7 @@ async function resolveAtWidth(
         const retained = prior?.result === "retained" && cached?.state === "available" ? prior.version : null;
         if (retained && matches(retained)) return retained;
         const isUsable = async (version: ArtworkVersion) => matches(version) && await cache.hasFile(version.versionId);
-        return await findUsableDefault(cache, slot, width, isUsable) ??
-          await findUsableDefault(cache, slot, width, isUsable, "other");
+        return findUsableDefault(cache, slot, width, isUsable, "all");
       },
       cachedOnly: refreshFailure !== undefined,
     });
@@ -114,7 +113,7 @@ async function findUsableDefault(
   slot: ArtworkDefaultDiscoverySlot,
   width: number,
   isUsable: (version: ArtworkVersion) => Promise<boolean>,
-  languageScope: "preferred" | "other" = "preferred",
+  languageScope: "preferred" | "other" | "all" = "preferred",
 ) {
   try {
     for (const version of cache.findDefaultFallbacks(slot, width, languageScope)) {
