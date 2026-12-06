@@ -50,7 +50,10 @@ export type ArtworkRefreshFailure = "provider_unavailable" | "rate_limited" | "f
 
 type DownloadedArtwork = { state: "downloaded"; input: ArtworkVersionInput; bytes: Uint8Array };
 type PublishedArtwork = { state: "published"; version: ArtworkVersion };
-type ArtworkDownloadFailure = { state: "no_asset" | "no_matching_language" | "unsuitable" | "withdrawn" | ArtworkRefreshFailure };
+type ArtworkDownloadFailure = {
+  state: "no_asset" | "no_matching_language" | "unsuitable" | "withdrawn" | ArtworkRefreshFailure;
+  retainedVersion?: ArtworkVersion;
+};
 type ArtworkDownload = DownloadedArtwork | ArtworkDownloadFailure;
 
 function providerFailure(error: unknown) {
@@ -225,10 +228,10 @@ export function createTmdbDefaultArtworkLookup(
   async function download(
     slot: Pick<ArtworkVersionInput, "kind" | "seasonNumber">,
     requiredWidth: number,
-    { isWithdrawn, cachedAsset, findPriorAsset, cachedOnly }: {
+    { isWithdrawn, cachedAsset, findPriorVersion, cachedOnly }: {
       isWithdrawn: (asset: string) => boolean;
       cachedAsset?: string;
-      findPriorAsset: () => Promise<string | undefined>;
+      findPriorVersion: () => Promise<ArtworkVersion | null>;
       cachedOnly: boolean;
     },
   ): Promise<((DownloadedArtwork | PublishedArtwork) & { range: ArtworkWidthRange }) |
@@ -238,28 +241,25 @@ export function createTmdbDefaultArtworkLookup(
     let ranked: RankedImage[];
     let candidates: RankedImage[];
     let sized: ReturnType<typeof configuredRendition>;
-    async function unavailable(reason: "no_asset" | "withdrawn" | "unsuitable"): Promise<ArtworkDownloadFailure["state"]> {
-      if (cachedOnly) return "fetch_failed";
-      if (ranked.length === 0) return reason;
-      const prior = cachedAsset ?? await findPriorAsset();
+    async function unavailable(reason: "no_asset" | "withdrawn" | "unsuitable"): Promise<ArtworkDownloadFailure> {
+      if (cachedOnly) return { state: "fetch_failed" };
+      const retainedVersion = cachedAsset ? null : await findPriorVersion();
+      const priorAsset = cachedAsset ?? retainedVersion?.providerAssetId;
       // An omitted asset can still cover this read. A returned asset has a current language tag.
-      const ineligible = prior
-        ? ranked.some(({ asset, tier }) => asset === prior && tier === null)
-        : reason === "no_asset";
-      return ineligible ? "no_matching_language" : reason;
+      const ineligible = priorAsset
+        ? ranked.some(({ asset, tier }) => asset === priorAsset && tier === null)
+        : ranked.length > 0 && reason === "no_asset";
+      if (ineligible) return { state: "no_matching_language" };
+      return retainedVersion ? { state: reason, retainedVersion } : { state: reason };
     }
     try {
       ranked = await discover(slot, cachedOnly);
-      // A provider omission alone does not withdraw a previously permitted image.
-      if (cachedAsset && !isWithdrawn(cachedAsset) && !ranked.some(({ asset }) => asset === cachedAsset)) {
-        return { state: "no_asset" };
-      }
       const eligible = ranked.filter(({ tier }) => tier !== null);
-      if (!eligible.length) return { state: await unavailable("no_asset") };
+      if (!eligible.length) return unavailable("no_asset");
       candidates = eligible.filter(({ asset }) => !isWithdrawn(asset));
-      if (candidates.length === 0) return { state: await unavailable("withdrawn") };
+      if (candidates.length === 0) return unavailable("withdrawn");
       if (kind === "logo") candidates = candidates.filter(({ asset }) => /\.(png|webp)$/u.test(asset));
-      if (candidates.length === 0) return { state: await unavailable("unsuitable") };
+      if (candidates.length === 0) return unavailable("unsuitable");
       sized = await sizing(kind, requiredWidth);
     } catch (error) {
       return { state: providerFailure(error) };
@@ -279,7 +279,7 @@ export function createTmdbDefaultArtworkLookup(
       if (candidate.state === "rate_limited") return candidate;
       if (candidate.state === "fetch_failed") fetchFailures += 1;
     }
-    return fetchFailures ? { state: "fetch_failed" } : { state: await unavailable("unsuitable"), range };
+    return fetchFailures ? { state: "fetch_failed" } : { ...await unavailable("unsuitable"), range };
   }
 
   async function visitPosters(

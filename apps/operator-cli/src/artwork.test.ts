@@ -65,7 +65,7 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
   });
 
   const changeLanguage = async (expectedRevision: number, language: string) => {
-    expect(await fixture.run(["artwork-language", "set", "--key", `synthetic-language-${language}`, "--json",
+    expect(await fixture.run(["artwork-language", "set", "--key", `synthetic-language-${expectedRevision}`, "--json",
       JSON.stringify({ expectedRevision, language })])).toMatchObject({
       exitCode: 0, result: { language, revision: expectedRevision + 1 },
     });
@@ -128,19 +128,22 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     posters = [image("/unrelated-spanish.png", "es")];
     await changeLanguage(2, "sv");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
+    await changeLanguage(3, "es");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "es" } } } });
+    await changeLanguage(4, "sv");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
 
     posters = allPosters;
-    await changeLanguage(3, "de");
+    await changeLanguage(5, "de");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: null } } } });
     posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== null);
-    await changeLanguage(4, "it");
+    await changeLanguage(6, "it");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "ja" } } } });
     posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== "ja");
-    await changeLanguage(5, "es");
+    await changeLanguage(7, "pl");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "en" } } } });
     posters = [];
-    await changeLanguage(6, "nl");
+    await changeLanguage(8, "nl");
     expect(await show()).toMatchObject({ result: { poster: { media: { versionId } } } });
   } finally {
     access.close();

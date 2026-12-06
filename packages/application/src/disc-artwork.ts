@@ -56,9 +56,7 @@ async function resolveAtWidth(
     const discovery = await discover(slot, width, {
       isWithdrawn: cache.isWithdrawn,
       cachedAsset: cached?.state === "available" ? prior?.version?.providerAssetId : undefined,
-      findPriorAsset: async () => (await findUsableDefault(
-        cache, slot, width, (version) => cache.hasFile(version.versionId), "other",
-      ))?.providerAssetId,
+      findPriorVersion: () => findUsableDefault(cache, slot, width, (version) => cache.hasFile(version.versionId), "other"),
       cachedOnly: refreshFailure !== undefined,
     });
     if (discovery.state === "downloaded" || discovery.state === "published") {
@@ -75,10 +73,13 @@ async function resolveAtWidth(
     } else if (!refreshFailure && (discovery.state === "no_asset" || discovery.state === "no_matching_language" ||
         discovery.state === "withdrawn" || discovery.state === "unsuitable")) {
       const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
-      cache.recordDefaultDiscovery(slot, { minimumWidth, maximumWidth, checkedAt, result: discovery.state, versionId: null });
+      cache.recordDefaultDiscovery(slot, {
+        minimumWidth, maximumWidth, checkedAt, result: discovery.state, versionId: discovery.retainedVersion?.versionId ?? null,
+      });
     } else {
       const current = await readCachedArtwork(cache, cache.findDefault(slot, width));
-      return current?.state === "available" || current?.state === "withdrawn" ? current : { state: refreshFailure ?? discovery.state };
+      return current?.state === "available" || current?.state === "withdrawn" || current?.state === "no_matching_language"
+        ? current : { state: refreshFailure ?? discovery.state };
     }
     // Another read may have committed a more recent discovery while we fetched.
     return await readCachedArtwork(cache, cache.findDefault(slot, width)) ?? { state: "cache_unavailable" };
@@ -114,6 +115,11 @@ async function findUsableDefault(
     // A lookup failure leaves the original availability result intact.
   }
   return null;
+}
+
+function discoveryUnavailable(state: ArtworkAvailability["state"]) {
+  return state === "unconfigured" || state === "cache_unavailable" || state === "provider_unavailable" ||
+    state === "rate_limited" || state === "fetch_failed";
 }
 
 type ArtworkReadInput = { revision?: string; width?: string };
@@ -223,8 +229,7 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
   async function resolveLogo() {
     const width = Math.ceil(posterWidth * 0.68);
     const logo = await resolveSlot(logoSlot, width);
-    if (logo.state === "available" || logo.state === "no_matching_language") return logo;
-    return await readPrior(logoSlot, width) ?? logo;
+    return discoveryUnavailable(logo.state) ? await readPrior(logoSlot, width) ?? logo : logo;
   }
   if (choice.kind === "poster") {
     const { poster, restoration } = await resolvePinnedPoster(cache, context, choice.versionId, refreshFailure);
@@ -238,7 +243,7 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
         (slot) => resolveDefault(cache, { ...slot, preferredLanguage: language }, posterWidth));
       if (previous.state === "available") return previous;
     }
-    // Keep a usable prior discovery without caching it as a result for the selected language.
+    // Provider failures leave the selected language eligible for discovery on the next read.
     return resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth),
       (slot) => readPrior(slot, posterWidth));
   }
@@ -344,11 +349,11 @@ async function resolvePoster(
   const show = await resolve(showPoster);
   if (show.state === "available") return show;
   if (readPrior) {
-    if (seasonSlot && season?.state !== "no_matching_language") {
+    if (seasonSlot && season && discoveryUnavailable(season.state)) {
       const cached = await readPrior(seasonSlot);
       if (cached) return cached;
     }
-    if (show.state !== "no_matching_language") {
+    if (discoveryUnavailable(show.state)) {
       const cached = await readPrior(showPoster);
       if (cached) return cached;
     }
