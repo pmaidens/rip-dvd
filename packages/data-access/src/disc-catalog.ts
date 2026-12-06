@@ -1,0 +1,254 @@
+import type { DvdTitle } from "./dvd-scan.js";
+import type {
+  DiscIdentificationDecision, DiscRecordId, DiscSelectionId, MediaItem, MediaItemId, OriginalDiscArchiveId,
+} from "./types.js";
+
+export type DiscCatalogKind = "movie" | "tv_show";
+export type CatalogExtraRole = "trailer" | "bonus_feature" | "other";
+
+export type DiscCatalogSource =
+  | { kind: "whole_title"; layoutTitleId: string }
+  | { kind: "chapter_range"; layoutTitleId: string; chapterStart: number; chapterEnd: number };
+
+export interface DiscCatalogLayout {
+  revision: string;
+  titles: readonly (DvdTitle & { layoutTitleId: string })[];
+}
+
+export interface DiscCatalogExpected {
+  identificationRevision: string;
+  layoutRevision: string | null;
+  draftRevision: string | null;
+}
+
+export interface EpisodeSourceCoverage {
+  episodeId: MediaItemId;
+  discRecordId: DiscRecordId;
+  completedRevisionId: string;
+  mappingId: string;
+}
+
+export interface EpisodeOverlapReview {
+  episodeId: MediaItemId;
+  sources: readonly EpisodeSourceCoverage[];
+}
+
+export type DiscCatalogEvidence =
+  | { kind: "manual" }
+  | { kind: "proposal"; proposalRef: string }
+  | { kind: "legacy" };
+
+export type TitleDisposition =
+  | { action: "dismiss"; layoutTitleId: string; reason: string; evidence: DiscCatalogEvidence }
+  | {
+    action: "map";
+    mappingId: string;
+    role: "main_feature" | "episode" | CatalogExtraRole;
+    source: DiscCatalogSource;
+    mediaItemId: MediaItemId;
+    seasonId: MediaItemId | null;
+    label: string | null;
+    evidence: DiscCatalogEvidence;
+    reviewedOtherSources?: readonly EpisodeSourceCoverage[];
+  };
+
+export interface DiscCatalogRevision {
+  id: string;
+  previousRevisionId: string | null;
+  kind: DiscCatalogKind;
+  subjectId: MediaItemId;
+  identificationRevision: string;
+  identifiedSeasonNumber: number | null;
+  layoutRevision: string;
+  reviewRequiredDispositions: readonly TitleDisposition[];
+  dispositions: readonly TitleDisposition[];
+}
+
+export interface DiscCatalogState {
+  discRecordId: DiscRecordId;
+  identification: DiscIdentificationDecision;
+  resolvedSubjectId: MediaItemId | null;
+  expected: DiscCatalogExpected;
+  layout: DiscCatalogLayout | null;
+  draft: DiscCatalogRevision | null;
+  completed: DiscCatalogRevision | null;
+  reviewRequired: boolean;
+  reviewRequiredDispositions: readonly TitleDisposition[];
+  unresolvedLayoutTitleIds: readonly string[];
+  migrationIssues: readonly LegacyCatalogSelectionOutcome[];
+  archiveIds: readonly OriginalDiscArchiveId[];
+}
+
+type RemoveDisposition = { action: "remove_disposition"; layoutTitleId: string; mappingId?: string };
+type DismissTitle = { action: "dismiss"; layoutTitleId: string; reason: string };
+type MapExtra = {
+  action: "map"; role: CatalogExtraRole; source: DiscCatalogSource; label?: string;
+  target: { mediaItemId: MediaItemId } | { createExtra: { title: string } };
+};
+
+export type MovieCatalogEdit = RemoveDisposition | DismissTitle | MapExtra | {
+  action: "map"; role: "main_feature";
+  source: Extract<DiscCatalogSource, { kind: "whole_title" }>;
+  target: { identifiedMovie: true };
+  label?: string;
+};
+
+export type TvCatalogEdit = RemoveDisposition | DismissTitle | MapExtra | {
+  action: "map"; role: "episode";
+  source: Extract<DiscCatalogSource, { kind: "whole_title" }>;
+  target: { episodeId: MediaItemId } | { clientRef: string };
+  label?: string;
+};
+
+export interface ReviewedMovieOverlap {
+  source: DiscCatalogSource;
+  target:
+    | { mediaItemId: MediaItemId }
+    | { identifiedMovie: true }
+    | { createExtra: { title: string }; role: CatalogExtraRole };
+}
+
+interface DiscCatalogWrite {
+  discRecordId: DiscRecordId;
+  expected: DiscCatalogExpected;
+  intent: "save_draft" | "complete";
+  subject?: { mediaItemId: MediaItemId } | { create: { title: string; year?: number } };
+  reviewedOtherSources?: readonly EpisodeOverlapReview[];
+  /** Exact Movie mappings that the operator reviewed as intentionally overlapping. */
+  reviewedMovieOverlaps?: readonly ReviewedMovieOverlap[];
+}
+
+export type DiscCatalogChanges = DiscCatalogWrite & (
+  | { kind: "movie"; edits: readonly MovieCatalogEdit[] }
+  | {
+    kind: "tv_show";
+    season: { seasonId: MediaItemId; expectedRosterRevision: string } | { seasonNumber: number; create: true };
+    rosterChanges?: {
+      manual?: readonly {
+        clientRef: string; episodeNumber: number; title?: string; acceptNumberedPlaceholder?: true;
+      }[];
+      snapshot?: { snapshotRef: string; acceptedEntryIds: readonly string[] };
+    };
+    edits: readonly TvCatalogEdit[];
+  }
+);
+
+export type PreviewDiscCatalogInput = DiscCatalogChanges & { proposalRef?: string };
+export type SaveDiscCatalogInput = PreviewDiscCatalogInput & {
+  mutationKey: string;
+  previewToken?: string;
+  acknowledge?: true;
+};
+
+export interface DiscCatalogCompletionPreview {
+  previewToken: string;
+  completedRevisionId: string;
+  expected: DiscCatalogExpected;
+  archiveIds: readonly OriginalDiscArchiveId[];
+  previousDispositions: readonly TitleDisposition[];
+  catalogChanges: DiscCatalogChanges;
+  mediaItems: readonly Pick<MediaItem, "id" | "parentId" | "kind" | "title" | "year" | "seasonNumber" | "episodeNumber">[];
+  affectedSources: readonly {
+    archiveId: OriginalDiscArchiveId;
+    archiveRevision: string;
+    checkpointDigest: string | null;
+    selectionId: DiscSelectionId | null;
+    sourceKey: string | null;
+    targetId: MediaItemId | null;
+    titleObservationId: string | null;
+    bindingState: "mapped" | "needs_mapping_review" | null;
+    archiveTitleNumber: number | null;
+    chapterStart: number | null;
+    chapterEnd: number | null;
+    effectiveAngle: number | null;
+    legacyLink: LegacyCatalogSelectionOutcome | null;
+  }[];
+  proposedRosterEntries: TmdbRosterSnapshot["entries"];
+  affectedWork: readonly {
+    id: string; discSelectionId: DiscSelectionId; status: string; outputPath: string;
+  }[];
+}
+
+export interface TmdbRosterSnapshot {
+  tvShowTmdbId: number;
+  seasonNumber: number;
+  locale: string;
+  fetchedAt: string;
+  expiresAt: string;
+  entries: readonly {
+    entryId: string; tmdbEpisodeId: number; episodeNumber: number; title: string; order: number;
+  }[];
+}
+
+export interface SeasonRoster {
+  season: MediaItem;
+  rosterRevision: string;
+  episodes: readonly (MediaItem & {
+    missingName: boolean;
+    provider: { tmdbEpisodeId: number; snapshotRef: string } | null;
+  })[];
+}
+
+export type DiscCatalogSaveResult = DiscCatalogState & { seasonId: MediaItemId | null };
+
+export interface DiscCatalogReadAccess {
+  read(id: DiscRecordId): DiscCatalogState;
+  readRevision(id: DiscRecordId, revisionId: string): DiscCatalogRevision | null;
+  readRoster(seasonId: MediaItemId): SeasonRoster;
+  readEpisodeCoverage(episodeIds: readonly MediaItemId[]): EpisodeSourceCoverage[];
+  readLegacySelection(id: DiscSelectionId): LegacyCatalogSelectionOutcome | null;
+}
+
+export interface DiscCatalogAccess extends DiscCatalogReadAccess {
+  save(input: SaveDiscCatalogInput): DiscCatalogSaveResult;
+  previewCompletion(input: PreviewDiscCatalogInput): DiscCatalogCompletionPreview;
+  reopen(input: {
+    discRecordId: DiscRecordId; mutationKey: string; expected: DiscCatalogExpected;
+    completedRevisionId: string; reason?: string;
+  }): DiscCatalogState;
+  recordProposal(input: DiscCatalogChanges): string;
+  recordTmdbRosterSnapshot(snapshot: TmdbRosterSnapshot): string;
+}
+
+
+export type LegacyCatalogSelectionOutcome = {
+  selectionId: DiscSelectionId;
+  archiveId: OriginalDiscArchiveId;
+  mediaItemId: MediaItemId;
+} & (
+  | { status: "historical"; reason: "superseded" | "inactive" | "deleted_during_staging" }
+  | {
+    status: "unresolved";
+    reason: "incomparable_fingerprint" | "layout_unavailable" | "unsupported_tv_chapters"
+      | "unproved_main_feature" | "unproved_playback" | "invalid_media_hierarchy"
+      | "conflicting_mapping" | "conflicting_subject" | "operator_catalog_exists" | "association_changed";
+  }
+  | {
+    status: "linked"; mappingId: string;
+    playback: { titleNumber: number; chapterStart: number; chapterEnd: number; effectiveAngle: 1; proofId: string };
+  }
+);
+
+export interface LegacyCatalogMigrationUnit {
+  key: string;
+  revision: string;
+  associationEpoch: number;
+  sourceRevision: string;
+  archiveIds: readonly OriginalDiscArchiveId[];
+  discRecordId: DiscRecordId | null;
+  association: "comparable_fingerprint" | "incomparable_fingerprint";
+  selections: readonly LegacyCatalogSelectionOutcome[];
+  unresolvedTitleIds: readonly string[];
+  /** Within the staged projection a linked selection still needs completed Cataloging and Archive Review. */
+  eligibility: readonly {
+    archiveId: OriginalDiscArchiveId;
+    legacyReview: string;
+    legacyQueueSelectionIds: readonly DiscSelectionId[];
+    replacement: "cataloging_incomplete" | "association_unresolved" | "archive_review_required";
+  }[];
+}
+
+export interface LegacyCatalogMigrationAccess {
+  plan(): LegacyCatalogMigrationUnit[];
+  apply(reviewed: Pick<LegacyCatalogMigrationUnit, "key" | "revision" | "archiveIds" | "associationEpoch">): LegacyCatalogMigrationUnit;
+}

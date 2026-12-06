@@ -1045,9 +1045,10 @@ label remains editable. The operator explicitly creates or searches for and
 reuses the TV Show and Season. Submission creates one Episode and one
 whole-title Disc Selection per selected title in a single transaction; a
 failure leaves the complete proposal visible and creates none of the batch.
-This Assisted Mapping path enforces a TV Show → numbered Season → numbered
-Episode shape without adding that restriction to the general Media Item
-editor.
+Assisted Mapping and the general Media Item editor both require each Season
+to belong to a TV Show and each Episode to belong to a Season. Approved Season
+numbers are unique within each Show, and approved Episode numbers are unique
+within each Season.
 New-item titles begin with formatting-only volume-label cleanup: separators
 become spaces, whitespace is normalized, and uniformly cased labels receive
 conservative title case without removing years, disc identifiers, seasons, or

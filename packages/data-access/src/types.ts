@@ -1,3 +1,4 @@
+import type { DiscCatalogAccess, DiscCatalogReadAccess, LegacyCatalogMigrationAccess } from "./disc-catalog.js";
 import type { EncodeClaimSnapshot, EncodeJobClaimOptions } from "./encode-claim-snapshot.js";
 import type {
   ARCHIVE_FAILURE_DETAIL_VERSIONS,
@@ -2361,6 +2362,7 @@ export interface CatalogAccess {
   ): MediaItem;
   inspectMediaItemImpact(id: MediaItemId): {
     affectedArchiveCount: number;
+    affectedCatalogCount: number;
     revision: string;
   };
   deleteMediaItem(id: MediaItemId, options?: MediaItemMutationOptions): MediaItem;
@@ -3236,6 +3238,7 @@ export type SnapshotCatalogAccess = Pick<
 
 export interface ConsistentReadAccess {
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
+  readonly discCatalog: DiscCatalogReadAccess;
   readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findObservation" | "findArchiveAttempt">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
   readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list">;
@@ -3430,6 +3433,8 @@ export interface DataAccess {
     set(input: ArchivingSettings & { mutationKey: string }): ArchivingSettings;
   };
   readonly opticalDriveOrder: OpticalDriveOrderAccess;
+  readonly discCatalog: DiscCatalogAccess;
+  readonly legacyCatalogMigration: LegacyCatalogMigrationAccess;
   readonly discIdentification: DiscIdentificationAccess;
   readonly artworkCache: ArtworkCacheAccess;
   readonly archiveJobs: ArchiveJobAccess;

@@ -1352,6 +1352,11 @@ describe("data-access facade", () => {
         "artwork_versions",
         "browser_renditions",
         "catalog_review_evidence_choices",
+        "disc_catalog_dispositions",
+        "disc_catalog_identification_subjects",
+        "disc_catalog_proposals",
+        "disc_catalog_revisions",
+        "disc_catalogs",
         "disc_identification_signing_key",
         "disc_inspection_attempts",
         "disc_inspection_scans",
@@ -1383,18 +1388,28 @@ describe("data-access facade", () => {
         "kept_failed_encode_outputs",
         "validation_failed_encode_outputs",
         "filesystem_verification_runs",
+        "episode_roster_metadata",
+        "legacy_catalog_associations",
+        "legacy_catalog_association_epoch",
+        "legacy_catalog_layouts",
+        "legacy_catalog_migration_receipts",
+        "legacy_catalog_selection_links",
         "mutation_invocations",
         "optical_drive_order",
         "rearchive_mapping_proposal_items",
         "rearchive_mapping_proposals",
+        "tmdb_roster_snapshots",
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(64);
+    expect(identifierTables).toHaveLength(76);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
       ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],
       ["artwork_versions", "`version_id` text PRIMARY KEY"],
+      ["disc_catalog_dispositions", "PRIMARY KEY(`revision_id`, `ordinal`)"],
+      ["disc_catalog_identification_subjects", "disc_catalog_identification_subjects_disc_record_id_not_null"],
+      ["disc_catalogs", "disc_catalogs_disc_record_id_not_null"],
       ["dvd_archive_evidence_headers", "dvd_archive_evidence_headers_archive_id_not_null"],
       ["dvd_recovery_storage_preflights", "`scope` text PRIMARY KEY"],
       ["dvd_structural_assessments", "dvd_structural_assessments_identity_check"],
@@ -1402,19 +1417,26 @@ describe("data-access facade", () => {
       ["dvd_title_damage_assessment_attempts", "dvd_title_damage_assessment_attempts_identity_check"],
       ["dvd_title_identity_selection_bindings", "PRIMARY KEY(`title_identity_id`, `disc_selection_id`)"],
       ["dvd_title_identity_sets", "dvd_title_identity_sets_manifest_id_not_null"],
+      ["episode_roster_metadata", "episode_roster_metadata_episode_id_not_null"],
+      ["legacy_catalog_associations", "legacy_catalog_associations_archive_id_not_null"],
+      ["legacy_catalog_layouts", "legacy_catalog_layouts_disc_record_id_not_null"],
+      ["legacy_catalog_migration_receipts", "PRIMARY KEY(`unit_key`, `revision`)"],
+      ["legacy_catalog_selection_links", "legacy_catalog_selection_links_selection_id_not_null"],
       ["legacy_cutover_staged_sidecars", "PRIMARY KEY(`originals_library_path`, `sidecar_path`)"],
       ["mutation_invocations", "mutation_invocations_key_not_null"],
       ["rearchive_mapping_proposal_items", "PRIMARY KEY(`target_archive_id`, `source_disc_selection_id`)"],
       ["rearchive_mapping_proposals", "`target_archive_id` text PRIMARY KEY"],
     ]);
     for (const { name, sql } of identifierTables) {
-      if (name === "optical_drive_order" || name === "disc_identification_signing_key") {
+      if (name === "optical_drive_order" || name === "disc_identification_signing_key" || name === "legacy_catalog_association_epoch") {
         expect(sql, name).toContain("`id` integer PRIMARY KEY");
         expect(sql, name).toContain(`${name}_singleton`);
       } else {
         expect(sql, name).toContain(identityClauses.get(name) ?? `${name}_id_not_null`);
       }
     }
+    expect(() => sqlite.exec("INSERT INTO disc_catalog_proposals (id, input) VALUES (NULL, '{}')"))
+      .toThrow(/disc_catalog_proposals_id_not_null/);
     const insertRendition = sqlite.prepare("INSERT INTO browser_renditions (id, source_identity, status, record, created_at) VALUES (?, ?, ?, ?, ?)");
     expect(() => insertRendition.run(null, "synthetic-source", "queued", JSON.stringify({ id: null, sourceIdentity: "synthetic-source", status: "queued" }), 0))
       .toThrow(/browser_renditions_id_not_null/);
@@ -3068,7 +3090,7 @@ describe("data-access facade", () => {
         sourceIdentity: { kind: "dvd_title", titleNumber: 5 },
       },
     })).toThrow(
-      "Assisted Mapping requires a numbered Season beneath a TV Show",
+      "A Season requires an approved number and a top-level TV Show parent.",
     );
     access.close();
   });
@@ -4353,9 +4375,15 @@ describe("data-access facade", () => {
     });
     completeCatalogReview(access, archive.id);
 
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const episode = access.catalog.createMediaItem({
       kind: "episode",
       title: "Newly Found Episode",
+      episodeNumber: 1,
+      parentId: fixtureSeason.id,
     });
     const added = access.catalog.createDiscSelection({
       originalDiscArchiveId: archive.id,
@@ -4546,9 +4574,15 @@ describe("data-access facade", () => {
       archivePath: "/media/originals/Coordinate Decisions.iso",
       fingerprint: contentId,
     });
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const episode = access.catalog.createMediaItem({
       kind: "episode",
       title: "Coordinate Decisions",
+      episodeNumber: 1,
+      parentId: fixtureSeason.id,
     });
     const selection = access.catalog.createDiscSelection({
       originalDiscArchiveId: archive.id,
@@ -8622,15 +8656,24 @@ describe("data-access facade", () => {
       seasonNumber: 0,
       episodeNumber: 1,
     });
+    const nextSeason = access.catalog.createMediaItem({
+      parentId: show.id,
+      kind: "season",
+      title: "Season Two",
+      seasonNumber: 2,
+    });
+    expect(() =>
+      access.catalog.updateMediaItem(episode.id, { parentId: show.id }),
+    ).toThrow("An Episode requires an approved number and a numbered Season under a TV Show.");
     expect(
       access.catalog.updateMediaItem(episode.id, {
-        parentId: show.id,
+        parentId: nextSeason.id,
         title: "The Pilot",
         episodeNumber: 2,
       }),
     ).toMatchObject({
       id: episode.id,
-      parentId: show.id,
+      parentId: nextSeason.id,
       title: "The Pilot",
       episodeNumber: 2,
     });
@@ -8806,7 +8849,7 @@ describe("data-access facade", () => {
   it("rejects reparenting a maximum-depth Media Item subtree", () => {
     const access = openTestDatabase();
     const root = access.catalog.createMediaItem({
-      kind: "tv_show",
+      kind: "other",
       title: "Hierarchy root",
     });
     let parent = root;
@@ -8824,7 +8867,7 @@ describe("data-access facade", () => {
 
     expect(() =>
       access.catalog.updateMediaItem(root.id, { parentId: newRoot.id })
-    ).toThrow(DomainInvariantError);
+    ).toThrow("Media Item hierarchy exceeds the supported depth");
     expect(access.catalog.listMediaItems({ ids: [root.id] })[0]).toMatchObject({
       id: root.id,
       parentId: null,
@@ -8836,7 +8879,7 @@ describe("data-access facade", () => {
     const databasePath = createTestDatabasePath();
     const access = openTestDatabase(databasePath);
     const root = access.catalog.createMediaItem({
-      kind: "tv_show",
+      kind: "other",
       title: "Concurrent hierarchy root",
     });
     let parent = root;
@@ -8889,6 +8932,7 @@ describe("data-access facade", () => {
     expect(access.catalog.listMediaItems()).toHaveLength(
       MAX_MEDIA_ITEM_HIERARCHY_DEPTH,
     );
+    expect(access.catalog.listMediaItems({ ids: [root.id] })[0]).toMatchObject({ parentId: newRoot.id });
     concurrentSqlite.close();
     access.close();
   });
@@ -10006,10 +10050,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 29",
+          "select name from __drizzle_migrations order by id desc limit 30",
         )
         .all(),
       ).toEqual([
+        { name: "20261206000650_disc-catalog-persistence" },
         { name: "20261205224632_artwork-preview-cache" },
         { name: "20261205202335_disc-identification-candidate-signing" },
         { name: "20261205181438_disc-identification" },
@@ -11772,9 +11817,14 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
       archivePath: "/media/originals/Frozen Evidence.iso",
       fingerprint: contentId,
     });
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const episode = access.catalog.createMediaItem({
       kind: "episode",
       title: "Episode Two",
+      parentId: fixtureSeason.id,
       episodeNumber: 2,
     });
     const selection = access.catalog.createDiscSelection({

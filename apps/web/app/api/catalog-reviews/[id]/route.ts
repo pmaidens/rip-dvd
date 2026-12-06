@@ -2,6 +2,7 @@ import {
   CatalogMappingCapacityExceededError,
   CatalogMappingRevisionRequiredError,
   CurrentCatalogMappingSourceError,
+  DiscCatalogError,
   DomainInvariantError,
   DvdRecoveryEvidenceEncodingUnavailableError,
   EncodeWorkConflictError,
@@ -421,6 +422,9 @@ export async function createCatalogReviewRoute(
         code: error.code,
         message: error.message,
       } }, 409);
+    }
+    if (error instanceof DiscCatalogError) {
+      return response({ error: { code: error.code, message: error.message, ...error.details } }, 409);
     }
     if (error instanceof DomainInvariantError) {
       const proposalState = ["stale", "incomplete", "incompatible"].find(

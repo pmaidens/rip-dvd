@@ -74,6 +74,7 @@ export function withSnapshotOverrides(
     readConsistentSnapshot(read) {
       return access.readConsistentSnapshot((snapshotAccess) =>
         read({
+          discCatalog: snapshotAccess.discCatalog,
           discIdentification: snapshotAccess.discIdentification,
           opticalDriveOrder: snapshotAccess.opticalDriveOrder,
           browserRenditions: snapshotAccess.browserRenditions,

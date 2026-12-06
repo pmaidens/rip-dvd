@@ -291,3 +291,18 @@ export class DvdInitialSaveFault extends DomainInvariantError {
     this.cause = options?.cause;
   }
 }
+
+
+export class DiscCatalogError extends DomainInvariantError {
+  constructor(
+    readonly code:
+      | "STALE_CATALOG_REVISION" | "CATALOGING_INCOMPLETE"
+      | "CATALOG_SOURCE_INVALID" | "CATALOG_SOURCE_OVERLAP"
+      | "CATALOG_IDENTITY_CONFLICT" | "TV_HIERARCHY_INVALID" | "TV_NUMBER_CONFLICT",
+    message: string,
+    readonly details: Readonly<Record<string, unknown>> = {},
+  ) {
+    super(message);
+    this.name = "DiscCatalogError";
+  }
+}

@@ -59,6 +59,7 @@ import {
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
 import {
+  DiscCatalogError,
   DiscIdentificationRevisionChangedError,
   InvalidDiscIdentificationCandidateError,
   DomainInvariantError,
@@ -2773,6 +2774,9 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
         }
         if (error instanceof RecordNotFoundError) {
           throw new CommandFailure("MEDIA_ITEM_NOT_FOUND", "Media Item not found.", 2);
+        }
+        if (error instanceof DiscCatalogError) {
+          throw new CommandFailure(error.code, error.message, 2, undefined, error.details);
         }
         if (error instanceof DomainInvariantError) {
           throw new CommandFailure(

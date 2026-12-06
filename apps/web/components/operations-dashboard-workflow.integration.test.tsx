@@ -1296,14 +1296,20 @@ describe("end-to-end operations dashboard workflow", () => {
       archivePath: "/media/originals/Job Free Edit.iso",
       fingerprint: contentId,
     });
+    const fixtureShow = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Archive Show" });
+    const fixtureSeason = access.catalog.createMediaItem({
+      kind: "season", title: "Season 1", parentId: fixtureShow.id, seasonNumber: 1,
+    });
     const originalItem = access.catalog.createMediaItem({
       kind: "episode",
       title: "Original episode",
+      parentId: fixtureSeason.id,
       episodeNumber: 1,
     });
     const correctedItem = access.catalog.createMediaItem({
       kind: "episode",
       title: "Corrected episode",
+      parentId: fixtureSeason.id,
       episodeNumber: 2,
     });
     const selection = access.catalog.createDiscSelection({
