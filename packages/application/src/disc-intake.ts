@@ -25,6 +25,7 @@ import {
   observeRecoveryCheckpoint, readArchiveRecoveryControls, verifyRecoveryControlCheckpoint, type RecoveryCheckpointObservation,
 } from "./archive-recovery-controls.js";
 import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
+import { readCachedDiscOutcomeArtwork } from "./default-artwork.js";
 import { describeInspectionDiscRecord } from "./disc-record.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
 import {
@@ -434,6 +435,7 @@ function readDiscIntakeSnapshot(access: ConsistentReadAccess, includeLastOutcome
           insertion: { state: "empty" as const, observedAt: emptyObservedAt.toISOString() },
           lastOutcome: outcome ? {
             completedAt: outcome.completedAt, status: outcome.status, target: outcome.target, attemptId: outcome.attemptId,
+            discRecordId: outcome.discRecordId,
             label: usableObservedLabel(outcome.volumeLabel) ?? "Unidentified disc",
           } : null,
           presentation: intakePresentation([intakeConditions.empty], null),
@@ -532,7 +534,17 @@ async function observeDiscIntake(
 }
 
 export async function readDiscIntakeOverview(access: DataAccess, ownership?: ArchiveImageOwnership, signal?: AbortSignal) {
-  return (await observeDiscIntake(access, true, ownership, signal)).overview;
+  const { overview } = await observeDiscIntake(access, true, ownership, signal);
+  const drives = await Promise.all(overview.drives.map(async (drive) => {
+    if (!("lastOutcome" in drive)) return drive;
+    const { lastOutcome, ...observation } = drive;
+    if (!lastOutcome) return { ...observation, lastOutcome: null };
+    const { discRecordId, ...outcome } = lastOutcome;
+    const artwork = discRecordId ? await readCachedDiscOutcomeArtwork(access, discRecordId) : null;
+    return { ...observation, lastOutcome: { ...outcome, artwork } };
+  }));
+  signal?.throwIfAborted();
+  return { ...overview, drives };
 }
 
 export async function readPreviousDiscs(access: DataAccess, cursor?: string, ownership?: ArchiveImageOwnership, signal?: AbortSignal) {

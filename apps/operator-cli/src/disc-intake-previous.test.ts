@@ -1,6 +1,7 @@
-import { join } from "node:path";
+import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { DiscIntakeOverview } from "@rip-dvd/application";
+import { createApplicationOperations, type DiscIntakeOverview } from "@rip-dvd/application";
 import { createCleanReadArchiveIntegrityEvidence, DVD_RECOVERY_EVIDENCE_FORMAT } from "@rip-dvd/data-access";
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
@@ -8,6 +9,7 @@ import { expect, it, vi } from "vitest";
 
 import { startTimingAttempt } from "./archive-job-timing.test-support.js";
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
+import { cacheSyntheticOutcomePoster, identifySyntheticOutcomeDisc } from "./last-outcome-artwork.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
 it("pages the full retained set and invalidates a cursor when the same disc is represented again", async () => {
@@ -158,6 +160,66 @@ it("shows one terminal Last outcome while empty and clears it at insertion or di
     expect(inserted.drives[0]).not.toHaveProperty("lastOutcome");
   } finally {
     vi.useRealTimers();
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("projects only permitted cached artwork for the terminal outcome through the shared overview and public CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  const maintenance = new DatabaseSync(fixture.databasePath);
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-token");
+  const fetcher = vi.fn(() => { throw new Error("Last outcome must never contact the provider"); });
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const { drive, disc, inspection } = inspectSyntheticDvd(access, { driveName: "last-outcome-artwork" });
+    const tmdbId = 2094;
+    identifySyntheticOutcomeDisc(access, inspection.discRecordId!, tmdbId);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(inspection.completedAt!);
+    access.archiveRequests.create({ detectedDiscId: disc.id });
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
+    access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 37, progressBytes: 1480 });
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+
+    async function expectArtwork(artwork: { versionId: string; url: string } | null) {
+      const driveSummary = {
+        id: drive.id, insertion: { state: "empty" }, presentation: { ring: "unfilled", metric: null },
+        lastOutcome: { artwork },
+      };
+      expect(await createApplicationOperations(access).readDiscIntakeOverview()).toMatchObject({ drives: [driveSummary] });
+      expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({ exitCode: 0, result: { drives: [driveSummary] } });
+    }
+
+    await expectArtwork(null);
+    const version = await cacheSyntheticOutcomePoster(access, tmdbId);
+    const reference = { versionId: version.versionId, url: `/api/artwork/media/${version.versionId}` };
+    await expectArtwork(reference);
+
+    vi.setSystemTime(new Date(inspection.completedAt!.getTime() + 1_000));
+    access.archiveJobs.fail(claim, "Synthetic archive failure");
+    vi.useRealTimers();
+    expect(await fixture.run(["disc-intake", "overview"])).toMatchObject({ result: { drives: [{
+      lastOutcome: { status: "Archive failed", target: { kind: "archive-requests", id: claim.archiveRequestId }, artwork: reference },
+    }] } });
+
+    vi.stubEnv("TMDB_ARTWORK_PERMISSION", "false");
+    await expectArtwork(null);
+    vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+    rmSync(join(dirname(fixture.databasePath), "artwork", "v1", version.versionId.slice(0, 2), version.versionId));
+    await expectArtwork(null);
+    await cacheSyntheticOutcomePoster(access, tmdbId);
+    await expectArtwork(reference);
+    maintenance.prepare("INSERT INTO artwork_withdrawals (provider_asset_id) VALUES (?)").run(version.providerAssetId);
+    await expectArtwork(null);
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    maintenance.close();
     access.close();
     fixture.dispose();
   }

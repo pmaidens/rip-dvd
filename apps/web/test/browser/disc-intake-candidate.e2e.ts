@@ -589,7 +589,7 @@ test("shows the terminal Last outcome while empty and removes it when a replacem
   const observed = snapshot({ middle: empty });
   observed.drives[1] = { ...observed.drives[1]!, insertion: empty, lastOutcome: {
     label: "Synthetic prior disc", status: "Archive failed", completedAt: observedAt, attemptId,
-    target: { kind: "archive-requests", id: requestId },
+    target: { kind: "archive-requests", id: requestId }, artwork: null,
   } };
   const transport = await controlObservations(page, observed);
   await page.goto(candidate);

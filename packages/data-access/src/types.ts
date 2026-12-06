@@ -2213,6 +2213,7 @@ export interface CatalogAccess {
     inspection: {
       id: DiscInspectionId;
       attemptId: DiscInspectionAttemptId | null;
+      discRecordId: DiscRecordId | null;
       status: DiscInspectionAttemptOutcome;
       completedAt: Date;
       volumeLabel: string | null;
@@ -2221,6 +2222,7 @@ export interface CatalogAccess {
       id: ArchiveJobId;
       archiveRequestId: ArchiveRequestId;
       originalDiscArchiveId: OriginalDiscArchiveId | null;
+      discRecordId: DiscRecordId | null;
       status: ArchiveJobStatus;
       completedAt: Date | null;
       volumeLabel: string | null;
