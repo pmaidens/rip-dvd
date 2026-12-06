@@ -3365,7 +3365,6 @@ export interface DvdCheckpointReadOptions {
 }
 
 export interface DataAccess {
-  readonly seasonWorkspace: ConsistentReadAccess["seasonWorkspace"];
   readonly encodeOutputKeeps: import("./encode-output-keep.js").EncodeOutputKeepAccess;
   readonly browserRenditions: import("./browser-rendition.js").BrowserRenditionAccess;
   readonly encodeOutputInspectionReceipts: import("./encode-output-inspection-receipt.js").EncodeOutputInspectionReceiptAccess;

@@ -9,10 +9,10 @@ import type {
 import { DiscCatalogError } from "../errors.js";
 import type { DiscRecordId, DvdTitleDamageDecisionInspection, MediaItem, MediaItemId, OriginalDiscArchiveId } from "../types.js";
 import { sourcesOverlap, unresolvedTitles } from "./disc-catalog-dispositions.js";
-import { legacyArchiveLayout, legacyCatalogSourceRevision, readLegacyPlayback } from "./disc-catalog-legacy-evidence.js";
+import { legacyArchiveLayout, legacyCatalogSourceRevision, readLegacyPlayback, readLegacyTitleEvidence } from "./disc-catalog-legacy-evidence.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
 import { catalogLayout, insertCatalogRevision, readDiscCatalogLayout } from "./disc-catalog-store.js";
-import { validateTvMediaItem } from "./media-item-validation.js";
+import { readRetainedMediaHierarchy } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {
   discCatalogIdentificationSubjects, discCatalogs, discRecords, discSelections,
@@ -27,20 +27,13 @@ type Selection = typeof discSelections.$inferSelect;
 type UnresolvedReason = Extract<LegacyCatalogSelectionOutcome, { status: "unresolved" }>["reason"];
 type Mapping = Extract<TitleDisposition, { action: "map" }>;
 
-function legacyTarget(reader: Reader, item: MediaItem, selection: Selection) {
-  const parentOf = (child: MediaItem) => child.parentId === null ? undefined :
-    reader.select().from(mediaItems).where(eq(mediaItems.id, child.parentId)).get();
+function legacyTarget(hierarchy: ReturnType<typeof readRetainedMediaHierarchy>, item: MediaItem, selection: Selection) {
+  const { parentOf, allowsTvNumber } = hierarchy;
   const parent = parentOf(item);
   if (item.kind === "episode" && parent?.kind === "season") {
     const show = parentOf(parent);
     if (!show || show.kind !== "tv_show") return null;
-    try {
-      validateTvMediaItem(parent.id, parent, reader);
-      validateTvMediaItem(item.id, item, reader);
-    } catch (error) {
-      if (error instanceof DiscCatalogError) return null;
-      throw error;
-    }
+    if (!allowsTvNumber(parent) || !allowsTvNumber(item)) return null;
     return { subjectId: show.id, kind: show.kind, role: "episode" as const, seasonId: parent.id };
   }
   if (item.kind === "movie" && item.parentId === null) {
@@ -54,14 +47,7 @@ function legacyTarget(reader: Reader, item: MediaItem, selection: Selection) {
   const season = parent?.kind === "season" ? parent : null;
   const subject = season ? parentOf(season) : parent;
   if (!subject || (subject.kind !== "movie" && subject.kind !== "tv_show") || subject.parentId !== null) return null;
-  if (season) {
-    try {
-      validateTvMediaItem(season.id, season, reader);
-    } catch (error) {
-      if (error instanceof DiscCatalogError) return null;
-      throw error;
-    }
-  }
+  if (season && !allowsTvNumber(season)) return null;
   return { subjectId: subject.id, kind: subject.kind, role: item.kind, seasonId: season?.id ?? null };
 }
 
@@ -113,6 +99,11 @@ export function createLegacyCatalogMigrationAccess(
         .leftJoin(discSelectionSupersessions, eq(discSelections.id, discSelectionSupersessions.supersededDiscSelectionId))
         .where(inArray(discSelections.originalDiscArchiveId, archiveIds)).orderBy(asc(discSelections.id)).all();
 
+      const hierarchy = readRetainedMediaHierarchy(reader, rows.flatMap(({ selection, item, replacedBy }) =>
+        selection.isCatalogActive && !replacedBy && item.parentId ? [item.id] : []));
+      const titleEvidence = readLegacyTitleEvidence(reader, rows.flatMap(({ selection, replacedBy }) =>
+        selection.isCatalogActive && !replacedBy && selection.kind !== "main_feature" &&
+          byArchive.get(selection.originalDiscArchiveId)?.layout?.originalInspection ? [selection.id] : []));
       const mappings = new Map<string, { value: Mapping; subjectId: MediaItemId; kind: DiscCatalogKind }>();
       const subjects = new Set<MediaItemId>();
       const outcomes = rows.map(({ selection, item, replacedBy }): LegacyCatalogSelectionOutcome => {
@@ -123,7 +114,7 @@ export function createLegacyCatalogMigrationAccess(
         }
         if (!fingerprint || !discRecordId) return unresolved("incomparable_fingerprint");
         if (item.kind === "episode" && selection.kind === "dvd_chapters") return unresolved("unsupported_tv_chapters");
-        const target = legacyTarget(reader, item, selection);
+        const target = legacyTarget(hierarchy, item, selection);
         if (!target) return unresolved("invalid_media_hierarchy");
         if (target.kind === "tv_show" && selection.kind === "dvd_chapters") return unresolved("unsupported_tv_chapters");
         subjects.add(target.subjectId);
@@ -132,7 +123,9 @@ export function createLegacyCatalogMigrationAccess(
         if (!layout) return unresolved("layout_unavailable");
         const member = byArchive.get(selection.originalDiscArchiveId);
         const original = member?.layout;
-        const proof = original?.originalInspection ? readLegacyPlayback(reader, selection.originalDiscArchiveId, selection, original, inspectTitleDamageDecision) : null;
+        const proof = original?.originalInspection ? readLegacyPlayback(
+          reader, selection.originalDiscArchiveId, selection, original, inspectTitleDamageDecision, titleEvidence.get(selection.id),
+        ) : null;
         if (!proof || !member) return unresolved(selection.kind === "main_feature" ? "unproved_main_feature" : "unproved_playback");
         const title = layout.titles.find((candidate) => candidate.number === proof.inspectedTitleNumber);
         const observed = original?.titles.find((candidate) => candidate.number === proof.inspectedTitleNumber);

@@ -354,7 +354,8 @@ function proposedEpisodeRows(proposal: NonNullable<WorkspaceProposal>, seasonNum
 
 export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonWorkspaceQuery) {
   const cursor = workspaceCursor(query);
-  const state = access.discCatalog.read(query.discRecordId);
+  const catalog = access.seasonWorkspace.readCatalog(query.discRecordId);
+  const { state } = catalog;
   const identification = state.identification.identity;
   const subject = readSubject(access, state);
   const context = readProposedContext(access, state, query, subject.resolved ?? subject.proposed);
@@ -376,7 +377,7 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   const readMetadataConflicts = indexEpisodeMetadataConflicts(roster);
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
   const proposal = season?.state === "conflicting" ? null
-    : readWorkspaceProposal(access, state, seasonNumber, roster, subject.resolved ?? proposedSubjectId, readMetadataConflicts);
+    : readWorkspaceProposal(access, catalog, seasonNumber, roster, subject.resolved ?? proposedSubjectId, readMetadataConflicts);
   const titles = query.collection === "roster" ? [] : nameDispositions(access, titleRows(state, proposal));
   const migrationIssues = state.migrationIssues.map((issue) => ({ kind: "legacy_issue" as const, ...issue }));
   const coverage = seasonId ? access.seasonWorkspace.readCoverageSummary(state.discRecordId, seasonId) : null;

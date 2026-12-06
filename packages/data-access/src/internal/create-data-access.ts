@@ -12284,9 +12284,10 @@ export function createDataAccessInternal(
     checkStagedSources: legacyCatalogMigration.stagedSourcesCurrent,
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
   });
-  const seasonWorkspace = createSeasonWorkspaceReads(database, legacyCatalogMigration.stagedSourcesCurrent);
+  const seasonWorkspace = createSeasonWorkspaceReads(
+    database, discCatalog.snapshot.readWithCarry, legacyCatalogMigration.stagedSourcesCurrent,
+  );
   const access: LegacySidecarDataAccess = {
-    seasonWorkspace,
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
     encodeOutputInspectionReceipts: createEncodeOutputInspectionReceiptAccess(sqlite, now),

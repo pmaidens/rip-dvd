@@ -528,6 +528,71 @@ it("names proposed roster entries and matches adopted Episodes by provider ident
   }
 });
 
+it("keeps conflicting proposal references and invalid dismissals visible in the workspace", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const { inspection } = inspectSyntheticDvd(access, { driveName: "proposal-reference-review" });
+    const discRecordId = inspection.discRecordId!;
+    const title = "Synthetic Signal Cabin";
+    const tmdbId = 301;
+    identifyShow(access, discRecordId, title, tmdbId);
+    const { expected, layout } = access.discCatalog.read(discRecordId);
+    const { layoutTitleId } = layout!.titles[0]!;
+    const run = (...flags: string[]) => fixture.run(["disc-catalog", "show", discRecordId, ...flags], null);
+    const proposal = {
+      discRecordId, expected, kind: "tv_show", intent: "save_draft",
+      season: { seasonNumber: 1, create: true }, subject: { create: { title } },
+      edits: [{ action: "map", role: "episode", source: { kind: "whole_title", layoutTitleId },
+        target: { clientRef: "signal" } }],
+    } as const;
+    const manual = { clientRef: " signal ", episodeNumber: 2, title: "Signal received" };
+    const snapshotRef = access.discCatalog.recordTmdbRosterSnapshot({
+      tvShowTmdbId: tmdbId, seasonNumber: 1, locale: "en-US",
+      fetchedAt: "2025-01-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z",
+      entries: [{ entryId: "signal", tmdbEpisodeId: 701, episodeNumber: 3, title: "Synthetic weather", order: 0 }],
+    });
+    const firstRef = access.discCatalog.recordProposal({ ...proposal, rosterChanges: { manual: [manual] } });
+    expect(await run("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+      proposal: { proposalRef: firstRef, status: "proposed" },
+      page: { items: [{ proposedDispositions: [{
+        targetEpisode: { clientRef: "signal", name: "Signal received" }, targetNeedsReview: false,
+      }] }] },
+    } });
+    for (const entry of [
+      { manual: [manual, { clientRef: "signal", episodeNumber: 3, title: "Synthetic weather" }] },
+      { manual: [manual], snapshot: { snapshotRef, acceptedEntryIds: ["signal"] } },
+    ]) {
+      const proposalRef = access.discCatalog.recordProposal({ ...proposal, rosterChanges: entry });
+      const conflict = { code: "EPISODE_REFERENCE_CONFLICT" };
+      expect(await run()).toMatchObject({ exitCode: 0, result: {
+        proposal: { proposalRef, status: "needs_review", episodeCount: 2 },
+        page: { items: [
+          { name: "Signal received", conflicts: [conflict] }, { name: "Synthetic weather", conflicts: [conflict] },
+        ] },
+      } });
+      expect(await run("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+        page: { items: [{ state: "needs_mapping_review",
+          proposedDispositions: [{ targetEpisode: null, targetNeedsReview: true }] }] },
+      } });
+      expect(() => access.discCatalog.save({
+        ...proposal, proposalRef, edits: [], mutationKey: "synthetic-ambiguous-reference",
+      })).toThrow(expect.objectContaining({ code: "CATALOG_IDENTITY_CONFLICT" }));
+    }
+
+    const dismissal = access.discCatalog.recordProposal({
+      ...proposal, edits: [{ action: "dismiss", layoutTitleId, reason: " " }],
+    });
+    expect(await run("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+      proposal: { proposalRef: dismissal, status: "needs_review", sourceIssue: { code: "CATALOG_SOURCE_INVALID" } },
+      page: { items: [{ layoutTitleId, state: "needs_mapping_review", proposedDispositions: [{ action: "dismiss" }] }] },
+    } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
 it("uses an explicitly proposed local Show and stops offering a consumed proposal", async () => {
   const fixture = createOperatorWorkflowFixture();
   const access = fixture.openAccess();

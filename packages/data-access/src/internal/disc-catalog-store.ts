@@ -14,7 +14,7 @@ import type { DiscIdentificationDecision, DiscRecordId, MediaItem, MediaItemId, 
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { applyDispositions, dispositionTitleId, reviewAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { adoptSeasonRoster, catalogDigest, readSeasonRoster, saveRosterSnapshot, type InsertCatalogItem } from "./disc-catalog-roster.js";
-import { validateTvMediaItem } from "./media-item-validation.js";
+import { readRetainedMediaHierarchy, validateTvMediaItem } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {
   detectedDiscs, discCatalogDispositions, discCatalogIdentificationSubjects, discCatalogProposals,
@@ -226,18 +226,16 @@ function completionEffects(
 
 const completionPreviewOperation = "disc_catalog.preview_completion";
 
-function validImportedTarget(reader: Reader, mapping: Extract<TitleDisposition, { action: "map" }>, revision: DiscCatalogRevision): boolean {
-  const item = reader.select().from(mediaItems).where(eq(mediaItems.id, mapping.mediaItemId)).get();
+function validImportedTarget(
+  hierarchy: ReturnType<typeof readRetainedMediaHierarchy>,
+  mapping: Extract<TitleDisposition, { action: "map" }>,
+  revision: DiscCatalogRevision,
+): boolean {
+  const item = hierarchy.item(mapping.mediaItemId);
   if (!item || (revision.kind === "tv_show" && mapping.source.kind !== "whole_title")) return false;
-  const season = mapping.seasonId ? reader.select().from(mediaItems).where(eq(mediaItems.id, mapping.seasonId)).get() : null;
+  const season = mapping.seasonId ? hierarchy.item(mapping.seasonId) : null;
   if (mapping.seasonId && (season?.kind !== "season" || season.parentId !== revision.subjectId)) return false;
-  try {
-    if (season) validateTvMediaItem(season.id, season, reader);
-    if (item.kind === "episode") validateTvMediaItem(item.id, item, reader);
-  } catch (error) {
-    if (error instanceof DiscCatalogError) return false;
-    throw error;
-  }
+  if ((season && !hierarchy.allowsTvNumber(season)) || (item.kind === "episode" && !hierarchy.allowsTvNumber(item))) return false;
   if (mapping.role === "main_feature") return item.kind === "movie" && item.id === revision.subjectId;
   if (mapping.role === "episode") return item.kind === "episode" && season != null && item.parentId === season.id;
   if (mapping.role === "other" && item.kind === "movie" && item.id === revision.subjectId &&
@@ -261,13 +259,17 @@ export function reviewContext(
   const seasonId = seasons.length === 1 ? seasons[0]!.id : null;
   const staged = reader.select({ outcome: legacyCatalogMigrationReceipts.outcome }).from(legacyCatalogMigrationReceipts)
     .where(eq(legacyCatalogMigrationReceipts.stagedDraftRevision, active.id)).get()?.outcome;
-  const currentStagedSources = !staged || checkStagedSources(reader, staged);
+  const imported = resolvedSubjectId !== active.subjectId ? [] : active.dispositions.flatMap((item) =>
+    item.action === "map" && item.evidence.kind === "legacy" && layoutIds.has(dispositionTitleId(item))
+      ? [item.mediaItemId, ...(item.seasonId ? [item.seasonId] : [])] : []);
+  const hierarchy = imported.length && (!staged || checkStagedSources(reader, staged))
+    ? readRetainedMediaHierarchy(reader, imported) : null;
   const fits = (item: TitleDisposition) =>
     resolvedSubjectId === active.subjectId && layoutIds.has(dispositionTitleId(item)) &&
     (item.action !== "map" || (
       (correctedSeason === null || (seasonId !== null && item.seasonId === seasonId)) &&
       (item.evidence.kind !== "legacy" ||
-        (currentStagedSources && validImportedTarget(reader, item, active)))
+        (hierarchy !== null && validImportedTarget(hierarchy, item, active)))
     ));
   const carry: TitleDisposition[] = [];
   const review = [...active.reviewRequiredDispositions];
@@ -282,8 +284,12 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
   insertItem: InsertCatalogItem;
   checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean;
   ensureTmdbIdentity: (transaction: Transaction, item: MediaItem, identity: TmdbIdentity, timestamp: Date) => void;
-}): DiscCatalogAccess & { snapshot: DiscCatalogReadAccess } {
-  function read(id: DiscRecordId, reader: Reader): DiscCatalogState {
+}): DiscCatalogAccess & {
+  snapshot: DiscCatalogReadAccess & {
+    readWithCarry(id: DiscRecordId): { state: DiscCatalogState; carry: TitleDisposition[] };
+  };
+} {
+  function readWithCarry(id: DiscRecordId, reader: Reader): { state: DiscCatalogState; carry: TitleDisposition[] } {
     const identification = dependencies.findIdentification(id, reader);
     if (!identification) throw new RecordNotFoundError("Disc Record", id);
     const identificationRevision = String(identification.subjectRevision);
@@ -307,7 +313,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .where(eq(legacyCatalogAssociation.discRecordId, id)).orderBy(asc(legacyCatalogSelectionLinks.selectionId))
       .all().flatMap(({ outcome }) => outcome.status === "unresolved" ? [outcome] : []);
     const archiveIds = readDiscCatalogArchiveLinks(reader, [id]).map((archive) => archive.id);
-    return {
+    const state = {
       discRecordId: id, identification, resolvedSubjectId, layout, draft, completed, archiveIds,
       expected: { identificationRevision, layoutRevision: layout?.revision ?? null, draftRevision: draft?.id ?? null },
       reviewRequired: review.length > 0 || (!completed && migrationIssues.length > 0) || (active !== null && (active.identificationRevision !== identificationRevision ||
@@ -316,7 +322,10 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       unresolvedLayoutTitleIds: unresolvedTitles(layout, carry),
       migrationIssues,
     };
+    return { state, carry };
   }
+
+  const read = (id: DiscRecordId, reader: Reader) => readWithCarry(id, reader).state;
 
   function resolveSubject(
     state: DiscCatalogState, changes: DiscCatalogChanges, transaction: Transaction, timestamp: Date,
@@ -367,6 +376,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
     snapshot: {
       readLegacySelection,
       read: (id) => read(id, database),
+      readWithCarry: (id) => readWithCarry(id, database),
       readRevision: (id, revisionId) => readRevision(database, id, revisionId),
       readRoster: (id) => readSeasonRoster(database, id),
       readEpisodeCoverage: (ids) => episodeCoverage(database, ids),

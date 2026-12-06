@@ -1,6 +1,6 @@
 import { isDiscCatalogExtraTarget } from "@rip-dvd/data-access";
 import type {
-  ConsistentReadAccess, DiscCatalogChanges, DiscCatalogState, MediaItemId, SeasonRoster,
+  ConsistentReadAccess, DiscCatalogChanges, MediaItemId, SeasonRoster,
 } from "@rip-dvd/data-access";
 
 type ProviderEntry = NonNullable<ReturnType<ConsistentReadAccess["seasonWorkspace"]["readProposedRoster"]>>;
@@ -27,12 +27,13 @@ export type WorkspaceProposalEdit = ProposalEdit & {
 
 export function readWorkspaceProposal(
   access: ConsistentReadAccess,
-  state: DiscCatalogState,
+  catalog: ReturnType<ConsistentReadAccess["seasonWorkspace"]["readCatalog"]>,
   seasonNumber: number | null,
   roster: SeasonRoster | null,
   knownSubjectId: MediaItemId | null,
   readMetadataConflicts: ReadEpisodeMetadataConflicts,
 ) {
+  const { state } = catalog;
   const identification = state.identification.identity;
   if (!identification || !state.layout || (state.completed && !state.draft)) return null;
   const recorded = access.seasonWorkspace.findCurrentProposal({
@@ -70,12 +71,20 @@ export function readWorkspaceProposal(
   const episodesById = new Map(roster?.episodes.map((episode) => [episode.id, episode]));
   const episodesByProviderId = new Map(roster?.episodes.flatMap((episode) =>
     episode.provider ? [[episode.provider.tmdbEpisodeId, episode] as const] : []));
-  const proposedEpisodes = new Map<string, ProposedEpisode>();
-  for (const { clientRef, title, episodeNumber } of rosterChanges?.manual ?? []) {
+  const proposedEpisodes: ProposedEpisode[] = [];
+  for (const { clientRef, title, episodeNumber, acceptNumberedPlaceholder } of rosterChanges?.manual ?? []) {
+    const reference = clientRef.trim();
     const name = title?.trim();
-    proposedEpisodes.set(clientRef, {
-      clientRef, id: null, name: name || `Episode ${episodeNumber}`, episodeNumber,
-      missingName: !name, source: "local", provider: null, conflicts: [],
+    const approvedNumber = Number.isSafeInteger(episodeNumber) && episodeNumber > 0;
+    proposedEpisodes.push({
+      clientRef: reference, id: null, name: name || `Episode ${episodeNumber}`, episodeNumber,
+      missingName: !name, source: "local", provider: null,
+      conflicts: [
+        ...(!reference ? [{ code: "EPISODE_REFERENCE_MISSING", affectedIds: [] }] : []),
+        ...(!approvedNumber ? [{ code: "EPISODE_NUMBER_INVALID", affectedIds: [] }] : []),
+        ...(Boolean(name) === (acceptNumberedPlaceholder === true)
+          ? [{ code: "EPISODE_NAME_REVIEW_REQUIRED", affectedIds: [] }] : []),
+      ],
     });
   }
   if (snapshot) {
@@ -86,7 +95,7 @@ export function readWorkspaceProposal(
     for (const entry of entries) {
       const existing = episodesByProviderId.get(entry.tmdbEpisodeId);
       const adoptedId = adoptedByProviderId.get(entry.tmdbEpisodeId);
-      proposedEpisodes.set(entry.entryId, {
+      proposedEpisodes.push({
         clientRef: entry.entryId, id: existing?.id ?? null, name: existing?.title ?? entry.title,
         episodeNumber: existing ? existing.episodeNumber : entry.episodeNumber, missingName: existing?.missingName ?? false,
         source: "tmdb", provider: { ...provenance, entry },
@@ -95,7 +104,22 @@ export function readWorkspaceProposal(
       });
     }
   }
-  const entries = [...proposedEpisodes.values()].filter(({ id }) => id === null)
+  const episodesByRef = new Map<string, ProposedEpisode[]>();
+  for (const episode of proposedEpisodes) {
+    const matches = episodesByRef.get(episode.clientRef);
+    if (matches) matches.push(episode);
+    else episodesByRef.set(episode.clientRef, [episode]);
+  }
+  for (const matches of episodesByRef.values()) {
+    if (matches.length < 2) continue;
+    const affectedIds = matches.flatMap(({ id }) => id ? [id] : []);
+    for (const episode of matches) episode.conflicts.push({ code: "EPISODE_REFERENCE_CONFLICT", affectedIds });
+  }
+  const targetByReference = (clientRef: string) => {
+    const matches = episodesByRef.get(clientRef);
+    return matches?.length === 1 ? matches[0]! : null;
+  };
+  const entries = proposedEpisodes.filter(({ id }) => id === null)
     .sort((left, right) => (left.episodeNumber ?? 0) - (right.episodeNumber ?? 0) || left.clientRef.localeCompare(right.clientRef));
   const approvedByNumber = new Map<number, MediaItemId[]>();
   for (const { id, episodeNumber } of roster?.episodes ?? []) {
@@ -136,13 +160,8 @@ export function readWorkspaceProposal(
       return [{ ...edit, targetEpisode: null, targetName: edit.target.createExtra.title, targetNeedsReview: false }];
     }
     const target = edit.target;
-    if ("clientRef" in target) {
-      const targetEpisode = proposedEpisodes.get(target.clientRef) ?? null;
-      return [{ ...edit, targetEpisode, targetName: targetEpisode?.name ?? null,
-        targetNeedsReview: !targetEpisode || targetEpisode.conflicts.length > 0 }];
-    }
-    const existing = episodesById.get(target.episodeId);
-    const targetEpisode = existing ? {
+    const existing = "episodeId" in target ? episodesById.get(target.episodeId) : undefined;
+    const targetEpisode = "clientRef" in target ? targetByReference(target.clientRef) : existing ? {
       clientRef: existing.id, id: existing.id, name: existing.title, episodeNumber: existing.episodeNumber,
       missingName: existing.missingName, source: existing.provider ? "tmdb" as const : "local" as const, provider: null,
       conflicts: readMetadataConflicts(existing),
@@ -153,16 +172,14 @@ export function readWorkspaceProposal(
   const proposalSources = changes.kind === "tv_show" ? access.seasonWorkspace.checkTvProposal({
     layout: state.layout,
     seasonId: roster?.season.id ?? null,
-    draft: state.draft,
-    completed: state.completed,
-    identification: state.identification,
+    catalog,
     subjectId: selectedSubjectId,
     complete: changes.intent === "complete",
     reviewedOtherSources: changes.reviewedOtherSources ?? [],
     edits: changes.edits.map((edit) => ({
       edit,
       mediaItemId: edit.action !== "map" ? null : edit.role === "episode"
-        ? "episodeId" in edit.target ? edit.target.episodeId : proposedEpisodes.get(edit.target.clientRef)?.id ?? null
+        ? "episodeId" in edit.target ? edit.target.episodeId : targetByReference(edit.target.clientRef)?.id ?? null
         : "mediaItemId" in edit.target ? edit.target.mediaItemId : null,
     })),
   }) : null;
@@ -172,7 +189,7 @@ export function readWorkspaceProposal(
   const overlapTitleIds = new Set(overlapConflicts.map(({ layoutTitleId }) => layoutTitleId));
   const unresolvedTargets = edits.some(({ targetNeedsReview }) => targetNeedsReview);
   const evidenceNeedsReview = subjectNeedsReview || snapshotNeedsReview;
-  const rosterNeedsReview = [...proposedEpisodes.values()].some(({ conflicts }) => conflicts.length > 0);
+  const rosterNeedsReview = proposedEpisodes.some(({ conflicts }) => conflicts.length > 0);
   const status = sourceIssue || needsOverlapReview.size || evidenceNeedsReview || unresolvedTargets || rosterNeedsReview
     ? "needs_review" as const : "proposed" as const;
 

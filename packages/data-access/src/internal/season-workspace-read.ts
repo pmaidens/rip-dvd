@@ -4,10 +4,10 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 import { alias } from "drizzle-orm/sqlite-core";
 
 import type {
-  DiscCatalogExpected, DiscCatalogKind, DiscCatalogRevision, EpisodeOverlapReview, LegacyCatalogMigrationUnit, TmdbRosterSnapshot,
+  DiscCatalogExpected, DiscCatalogKind, DiscCatalogState, EpisodeOverlapReview, LegacyCatalogMigrationUnit, TitleDisposition, TmdbRosterSnapshot,
 } from "../disc-catalog.js";
 import { DiscCatalogError } from "../errors.js";
-import type { DiscIdentificationDecision, DiscRecordId, MediaItemId, OriginalDiscArchiveId } from "../types.js";
+import type { DiscRecordId, MediaItemId, OriginalDiscArchiveId } from "../types.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { checkProposedTvSources, evaluateAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { episodeCoverage, reviewContext } from "./disc-catalog-store.js";
@@ -47,19 +47,21 @@ function legacySelectionSources(reader: Reader) {
 
 export function createSeasonWorkspaceReads(
   reader: Reader,
+  readCatalog: (discRecordId: DiscRecordId) => { state: DiscCatalogState; carry: readonly TitleDisposition[] },
   checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean,
 ) {
   return {
+    readCatalog,
     checkTvProposal(input: Omit<Parameters<typeof checkProposedTvSources>[0], "previous"> & {
-      draft: DiscCatalogRevision | null;
-      completed: DiscCatalogRevision | null;
-      identification: DiscIdentificationDecision;
+      catalog: ReturnType<typeof readCatalog>;
       subjectId: MediaItemId | null;
       reviewedOtherSources: readonly EpisodeOverlapReview[];
       complete: boolean;
     }) {
-      const { draft, completed, identification, subjectId, reviewedOtherSources, complete, ...proposal } = input;
-      const previous = draft ? reviewContext(reader, draft, proposal.layout, subjectId, identification, checkStagedSources).carry : [];
+      const { catalog, subjectId, reviewedOtherSources, complete, ...proposal } = input;
+      const { draft, completed, identification, resolvedSubjectId } = catalog.state;
+      const previous = !draft ? [] : resolvedSubjectId === subjectId ? catalog.carry
+        : reviewContext(reader, draft, proposal.layout, subjectId, identification, checkStagedSources).carry;
       const { dispositions, sourceIssue } = checkProposedTvSources({ ...proposal, previous });
       if (!dispositions) return { sourceIssue, overlapConflicts: [] };
       const missing = complete ? unresolvedTitles(proposal.layout, dispositions) : [];

@@ -7,7 +7,6 @@ import type {
 import { DiscCatalogError } from "../errors.js";
 import type { MediaItemId } from "../types.js";
 import { newId } from "./persistence.js";
-import { requireNonEmpty } from "./validation.js";
 
 type Edit = MovieCatalogEdit | TvCatalogEdit;
 type MapEdit = Extract<Edit, { action: "map" }>;
@@ -77,8 +76,12 @@ export function applyDispositions(input: {
       if (matching.some((item) => item.action === "map")) {
         throw new DiscCatalogError("CATALOG_SOURCE_OVERLAP", "Remove mapped slices before dismissing this title.", { layoutTitleId });
       }
+      const reason = edit.reason.trim();
+      if (!reason) {
+        throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "Enter a reason for dismissing this title.", { layoutTitleId });
+      }
       for (const item of matching) dispositions.splice(dispositions.indexOf(item), 1);
-      dispositions.push({ action: "dismiss", layoutTitleId, reason: requireNonEmpty(edit.reason, "Dismissal reason"), evidence });
+      dispositions.push({ action: "dismiss", layoutTitleId, reason, evidence });
       continue;
     }
     const source = edit.source;

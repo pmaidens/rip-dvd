@@ -54,7 +54,7 @@ export function damagePreviewMediaState(record: DamagePreviewRecord, targets = p
   return { state, token, lastAccessedAt: record.mediaLastAccessedAt ?? record.updatedAt, removal, history: record.mediaRemovalHistory ?? [], files };
 }
 
-export function damagePreviewRetention(access: ConsistentReadAccess, record: DamagePreviewRecord, outdated: boolean, outputInspection: DamagePreviewFinishedOutputInspection | null) {
+export function damagePreviewRetention(access: Pick<ConsistentReadAccess, "catalog">, record: DamagePreviewRecord, outdated: boolean, outputInspection: DamagePreviewFinishedOutputInspection | null) {
   const archive = access.catalog.listOriginalDiscArchives({ ids: [record.originalDiscArchiveId as OriginalDiscArchiveId] })[0];
   const archiveOnly = archive?.catalogReviewOutcome === "archive_only";
   const activeCatalogReview = archive !== undefined && archive.catalogReviewedAt === null && !archiveOnly;

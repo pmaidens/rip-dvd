@@ -241,7 +241,7 @@ function uniqueReasons(
 }
 
 export function describeCatalogReviewWorkflow(
-  access: ConsistentReadAccess,
+  access: Pick<ConsistentReadAccess, "archiveJobs" | "catalog" | "dvdTitleDamageAssessments">,
   originalDiscArchiveId: OriginalDiscArchiveId,
   prefetched?: DvdCatalogReviewWorkflowEvidence,
 ): CatalogReviewWorkflow | null {
