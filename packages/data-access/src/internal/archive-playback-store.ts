@@ -3,7 +3,7 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { ArchivePlaybackError } from "../archive-playback.js";
 import type {
-  ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackHistoryItem,
+  ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackExpected, ArchivePlaybackHistoryItem,
   ArchivePlaybackReadAccess, ArchivePlaybackReason, ArchivePlaybackRequest, ArchivePlaybackReviewEvidence, ArchivePlaybackSnapshot, CatalogMapping,
 } from "../archive-playback.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
@@ -192,11 +192,16 @@ function playbackReviewEvidence(
   checkpointRequired: boolean,
   inspection: DvdTitleDamageDecisionInspection | null,
   items: readonly ArchivePlaybackBinding[],
+  expected: ArchivePlaybackExpected,
 ): ArchivePlaybackReviewEvidence {
   if (!checkpointRequired) return { outcome, titleDamage: null };
   const decision = inspection?.current;
   const playbackKey = (titleNumber: number, angle: number, start: number | null, end: number | null,
     observationId: string, target: string, label: string | null) => canonicalJson([titleNumber, angle, start, end, observationId, target, label]);
+  const scopedKey = ({ playback, proof, mapping }: Pick<ArchivePlaybackBinding, "playback" | "proof" | "mapping">) =>
+    playback && proof?.kind === "title_identity"
+      ? canonicalJson([playback, proof, mapping.mediaItemId, mapping.label, mapping.role]) : null;
+  const scoped = decision?.snapshot.archiveReview;
   const reviewed = decision?.snapshot.reviewedContent.flatMap((content) => content.catalogMappings.map((mapping) => {
     const { resolvedSourceIdentity: path, sourceIdentity } = mapping;
     const isChapterRange = sourceIdentity.kind === "dvd_chapters";
@@ -207,8 +212,11 @@ function playbackReviewEvidence(
   const current = included.flatMap(({ playback, proof, mapping }) => playback && proof?.kind === "title_identity"
     ? [playbackKey(playback.titleNumber, playback.effectiveAngle, playback.chapterStart, playback.chapterEnd,
       proof.id, mapping.mediaItemId, mapping.label)] : []);
-  const applicable = Boolean(included.length && current.length === included.length && reviewed.length === current.length &&
-    canonicalJson(current.sort()) === canonicalJson(reviewed.sort()));
+  const applicable = scoped ? scoped.expected.sourceRevision === expected.sourceRevision && items.length > 0 &&
+    items.every((item) => scopedKey(item) !== null) &&
+    canonicalJson(items.map(scopedKey).sort()) === canonicalJson(scoped.bindings.map(scopedKey).sort())
+    : Boolean(included.length && current.length === included.length && reviewed.length === current.length &&
+      canonicalJson(current.sort()) === canonicalJson(reviewed.sort()));
   return {
     outcome,
     titleDamage: {
@@ -294,7 +302,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const sourceReasons = archiveReadiness(archive, checkpointRequired);
     const admissionReasons = checkpointRequired ? [DVD_RECOVERY_EVIDENCE_ENCODING] : [];
     if (!catalog || !catalog.completed) {
-      const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, []);
+      const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, [], expected);
       return { expected, items: [], admissionReasons, readinessReasons: [catalogIncomplete, ...sourceReasons],
         decisionRevision: catalogDigest(reviewEvidence), reviewEvidence };
     }
@@ -342,7 +350,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         readinessReasons: [...(path ? [] : result.reasons), ...sourceReasons, ...reviewReasons],
       };
     });
-    const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, paths);
+    const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, paths, expected);
     const observationsById = new Map<string, DvdTitleIdentityObservation>(observations.map((item) => [item.id, item]));
     const items = paths.map((item) => ({ ...item, readinessReasons: [...item.readinessReasons,
       ...titleDamageReadiness(reviewEvidence.titleDamage?.state === "accepted" && !excludedByDamageDecision(item, damageDecision?.current),

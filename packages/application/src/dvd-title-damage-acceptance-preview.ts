@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 
 import {
+  archiveDamageBindings,
+  type ArchiveDamageReviewScope,
+  type ArchivePlaybackSnapshot,
+  type ConsistentReadAccess,
   DomainInvariantError,
   MAX_DVD_TITLES,
   RecordNotFoundError,
@@ -10,6 +14,7 @@ import {
   type DiscSelectionId,
   type DiscSelection,
   type DvdTitleDamageAssessmentItem,
+  type DvdTitleDamageAcceptancePreviewDecisionInput,
   type DvdTitleIdentityId,
   type DvdTitleIdentityReviewSetItem,
   type EncodeJob,
@@ -152,6 +157,20 @@ function actionFor(
   return action;
 }
 
+export function archiveDamageWorkflowReasons(workflow: CatalogReviewWorkflow) {
+  return actionFor(workflow.actions).reasons.filter(({ code }) => code !== "MAPPING_REVIEW_REQUIRED" && code !== "SELECTION_UNIDENTIFIED");
+}
+
+export function archiveDamageBindingReasons(playback: Pick<ArchivePlaybackSnapshot, "expected" | "items">) {
+  if (!playback.expected.completedRevisionId) return [{
+    code: "CATALOGING_INCOMPLETE", message: "Complete the Disc Catalog before recording a damage decision.",
+  }];
+  if (!playback.items.length || playback.items.some(({ playback, proof }) => !playback || proof?.kind !== "title_identity")) return [{
+    code: "PLAYBACK_BINDING_UNRESOLVED", message: "Prove the playback path for every mapped selection before reviewing damage.",
+  }];
+  return [];
+}
+
 function uniqueReasons(
   reasons: readonly CatalogReviewWorkflowReason[],
 ): CatalogReviewWorkflowReason[] {
@@ -284,10 +303,17 @@ function evidenceIdentity(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+interface ArchiveReviewDamagePreviewOptions {
+  readPlayback(snapshot: ConsistentReadAccess): ArchivePlaybackSnapshot;
+  operator: string;
+  mainFeatureResolutions: ArchiveDamageReviewScope["mainFeatureResolutions"];
+}
+
 export function previewDvdTitleDamageAcceptance(
   access: DataAccess,
   archiveId: OriginalDiscArchiveId,
   input: unknown = {},
+  archiveReview?: ArchiveReviewDamagePreviewOptions,
 ) {
   const parsedInput = parsePreviewInput(input);
   const excludedTitleIdentityIds = parseExcludedTitleIdentityIds(
@@ -296,48 +322,26 @@ export function previewDvdTitleDamageAcceptance(
   const mainFeatureResolutions = parseMainFeatureResolutions(
     parsedInput.mainFeatureResolutions,
   );
-  const plan = access.readConsistentSnapshot((snapshot) => {
-    const archive = snapshot.catalog.listOriginalDiscArchives({
-      ids: [archiveId],
-    })[0];
-    if (archive === undefined) {
-      throw new RecordNotFoundError("Original Disc Archive", archiveId);
-    }
-    const workflow = describeCatalogReviewWorkflow(snapshot, archiveId);
-    if (workflow === null) {
-      return {
-        unsupported: true as const,
-        archive,
-      };
-    }
-    const reviewSet = snapshot.catalog.readDvdTitleIdentityReviewSet(archiveId);
-    const titleDamage = snapshot.dvdTitleDamageAssessments.inspect(archiveId);
-    const selections = snapshot.catalog.listDiscSelections({
-      originalDiscArchiveId: archiveId,
-      limit: MAX_DVD_TITLES,
-    });
-    const mediaItems = readMediaItemsWithAncestors(
-      snapshot.catalog,
-      selections.map((selection) => selection.mediaItemId),
-    );
-    const affectedWork = snapshot.encodeJobs.listActiveForDiscSelections({
-      discSelectionIds: selections.map((selection) => selection.id),
-      limit: MAX_AFFECTED_ENCODE_JOBS,
-    });
-    return {
-      unsupported: false as const,
-      archive,
-      workflow,
-      reviewSet,
-      titleDamage,
-      selections,
-      mediaItems,
-      affectedWork,
-    };
-  });
+  const { preview, decisionInput } = access.readConsistentSnapshot((snapshot) =>
+    readDvdTitleDamageAcceptancePreview(snapshot, archiveId, excludedTitleIdentityIds, mainFeatureResolutions, archiveReview));
+  if (decisionInput) access.catalog.recordDvdTitleDamageAcceptancePreviewDecision(decisionInput);
+  return preview;
+}
 
-  if (plan.unsupported) {
-    return {
+function readDvdTitleDamageAcceptancePreview(
+  snapshot: ConsistentReadAccess,
+  archiveId: OriginalDiscArchiveId,
+  excludedTitleIdentityIds: readonly DvdTitleIdentityId[],
+  mainFeatureResolutions: readonly MainFeatureResolution[],
+  archiveReview?: ArchiveReviewDamagePreviewOptions,
+) {
+  if (!snapshot.catalog.listOriginalDiscArchives({ ids: [archiveId] }).length) {
+    throw new RecordNotFoundError("Original Disc Archive", archiveId);
+  }
+  const playback = archiveReview?.readPlayback(snapshot);
+  const workflow = describeCatalogReviewWorkflow(snapshot, archiveId);
+  if (workflow === null) {
+    return { decisionInput: null, preview: {
       schemaVersion: 1 as const,
       evidenceFormat: null,
       available: false as const,
@@ -376,19 +380,22 @@ export function previewDvdTitleDamageAcceptance(
           message: "Damage Preview is optional and is not available in this slice.",
         }],
       },
-    };
+    } };
   }
 
-  const {
-    workflow,
-    reviewSet,
-    titleDamage,
-    selections,
-    mediaItems,
-  } = plan;
+  const reviewSet = snapshot.catalog.readDvdTitleIdentityReviewSet(archiveId);
+  const titleDamage = snapshot.dvdTitleDamageAssessments.inspect(archiveId);
+  const selections = snapshot.catalog.listDiscSelections({ originalDiscArchiveId: archiveId, limit: MAX_DVD_TITLES });
+  const mediaItems = readMediaItemsWithAncestors(snapshot.catalog, selections.map((selection) => selection.mediaItemId));
   const currentItems = reviewSet === null
     ? []
     : orderedCurrentItems(reviewSet.items);
+  const archiveReviewScope = archiveReview && playback && {
+    expected: playback.expected,
+    bindings: archiveDamageBindings(playback.items),
+    mainFeatureResolutions: archiveReview.mainFeatureResolutions,
+    priorDecisionId: playback.reviewEvidence.titleDamage?.latestDecisionId ?? null,
+  };
   const currentIdentityIds = new Set(currentItems.map((item) =>
     item.titleIdentityId
   ));
@@ -437,6 +444,38 @@ export function previewDvdTitleDamageAcceptance(
       item,
     ]),
   );
+  const bindings = archiveReviewScope?.bindings;
+  if (archiveReviewScope?.mainFeatureResolutions.some(({ bindingId, titleIdentityId }) =>
+    excluded.has(titleIdentityId) || !bindings?.some(({ id, mapping, playback }) =>
+      id === bindingId && mapping.role === "main_feature" && playback?.titleIdentityId === titleIdentityId))) {
+    throw new InvalidDvdTitleDamageAcceptancePreviewInputError(
+      "Confirm a main feature using its included proved binding and Title Identity.",
+    );
+  }
+  const archiveReviewMainFeatureChoices = bindings?.flatMap((binding) => {
+    const { playback, mapping, id: bindingId } = binding;
+    if (mapping.role !== "main_feature" || !playback?.titleIdentityId || playback.chapterStart !== null || excluded.has(playback.titleIdentityId) ||
+      !mainFeatureSelections.some(({ mediaItemId, label }) => mediaItemId === mapping.mediaItemId && label === mapping.label)) return [];
+    return [{ bindingId, titleIdentityId: playback.titleIdentityId, titleNumber: playback.titleNumber }];
+  }) ?? [];
+  const mainFeatureReasons: { code: string; message: string }[] = [];
+  if (archiveReviewScope) {
+    const choicesById = new Map(archiveReviewMainFeatureChoices.map((choice) => [choice.bindingId, choice]));
+    const confirmed = new Set(archiveReviewScope.mainFeatureResolutions.map(({ bindingId }) => bindingId));
+    for (const selection of mainFeatureSelections) {
+      const candidates = archiveReviewScope.bindings.filter(({ id, mapping }) => choicesById.has(id) &&
+        mapping.mediaItemId === selection.mediaItemId && mapping.label === selection.label);
+      if (candidates.length === 0) continue;
+      const matches = candidates.filter(({ id }) => confirmed.has(id));
+      if (matches.length === 1) mainFeatureResolutionBySelectionId.set(selection.id, choicesById.get(matches[0]!.id)!.titleIdentityId);
+      else if (matches.length === 0) mainFeatureReasons.push({
+        code: "MAIN_FEATURE_RESOLUTION_REQUIRED", message: "Confirm one proved title for the matching legacy main-feature selection.",
+      });
+      else mainFeatureReasons.push({
+        code: "MAIN_FEATURE_RESOLUTION_AMBIGUOUS", message: "Choose one proved title for the matching legacy main-feature selection.",
+      });
+    }
+  }
   const allContent = currentItems.map((item) => {
     const assessment = assessmentByIdentity.get(item.titleIdentityId) ?? null;
     const boundMappings = item.discSelectionMappings.map((mapping) => {
@@ -497,7 +536,16 @@ export function previewDvdTitleDamageAcceptance(
         }];
       },
     );
-    const mappings = [...boundMappings, ...resolvedMainFeatureMappings].sort(
+    const mappings = [...boundMappings, ...resolvedMainFeatureMappings].filter((mapping) => !bindings || bindings.some((binding) => {
+      const { playback, proof } = binding;
+      const source = mapping.sourceIdentity;
+      return playback !== null && proof?.kind === "title_identity" && proof.id === item.observation.id &&
+        playback.titleIdentityId === item.titleIdentityId && playback.titleNumber === item.observation.displayTitleNumber &&
+        playback.effectiveAngle === item.observation.angleNumber && mapping.mappingState === "mapped" &&
+        playback.chapterStart === (source.kind === "dvd_chapters" ? source.chapterStart : null) &&
+        playback.chapterEnd === (source.kind === "dvd_chapters" ? source.chapterEnd : null) &&
+        binding.mapping.mediaItemId === mapping.mediaItem.id && binding.mapping.label === mapping.label;
+    })).sort(
       (left, right) => left.discSelectionId.localeCompare(right.discSelectionId),
     );
     return {
@@ -505,7 +553,7 @@ export function previewDvdTitleDamageAcceptance(
       titleIdentityObservationId: item.observation.id,
       included: !excluded.has(item.titleIdentityId),
       mappingState: item.mappingState,
-      preflightMappingState: item.mappingState === "needs_mapping_review"
+      preflightMappingState: !bindings && item.mappingState === "needs_mapping_review"
         ? "needs_mapping_review" as const
         : mappings.length > 0
         ? "mapped" as const
@@ -587,10 +635,7 @@ export function previewDvdTitleDamageAcceptance(
   }).sort((left, right) =>
     left.discSelectionId.localeCompare(right.discSelectionId)
   );
-  const preflightAction = actionFor(workflow.actions);
-  const baseReasons = preflightAction.reasons.filter(({ code }) =>
-    code !== "MAPPING_REVIEW_REQUIRED" && code !== "SELECTION_UNIDENTIFIED"
-  );
+  const baseReasons = archiveDamageWorkflowReasons(workflow);
   const mappingReviewItems = reviewedContent.filter((item) =>
     item.preflightMappingState === "needs_mapping_review"
   );
@@ -599,7 +644,7 @@ export function previewDvdTitleDamageAcceptance(
   const missingReviewSet = reviewSet === null;
   const reasons = orderedReasons(uniqueReasons([
     ...baseReasons,
-    ...(mappingReviewItems.length === 0 && unresolvedSelections.length === 0
+    ...(bindings || (mappingReviewItems.length === 0 && unresolvedSelections.length === 0)
       ? []
       : [{
         code: "MAPPING_REVIEW_REQUIRED" as const,
@@ -614,9 +659,9 @@ export function previewDvdTitleDamageAcceptance(
           ),
         },
       }]),
-    ...(unresolvedMainFeatureSelectionIds.length === 0 &&
+    ...(bindings || (unresolvedMainFeatureSelectionIds.length === 0 &&
         unresolvedSelections.length === 0 &&
-        !emptyReviewedContent && !missingReviewSet
+        !emptyReviewedContent && !missingReviewSet)
       ? []
       : [{
         code: "SELECTION_UNIDENTIFIED" as const,
@@ -632,7 +677,38 @@ export function previewDvdTitleDamageAcceptance(
         },
       }]),
   ]), workflow.current.recovery?.state ?? null);
-  const affectedWork = [...new Map(plan.affectedWork
+  const bindingReasons: { code: string; message: string; details?: undefined }[] = [];
+  if (archiveReviewScope && playback) {
+    const { bindings } = archiveReviewScope;
+    const unproved = archiveDamageBindingReasons(playback);
+    if (unproved.length) bindingReasons.push(...unproved);
+    else if (bindings.every(({ playback }) => excluded.has(playback!.titleIdentityId!))) bindingReasons.push({
+      code: "NO_INCLUDED_PLAYBACK_BINDINGS", message: "Include at least one proved playback binding in the decision.",
+    });
+    else if (bindings.some(({ playback, proof }) => {
+      const title = allContent.find(({ titleIdentityId, titleIdentityObservationId }) =>
+        titleIdentityId === playback?.titleIdentityId && titleIdentityObservationId === proof?.id);
+      const assessment = title?.assessmentSnapshot;
+      return !title || (title.included && (!assessment || assessment.selection.angleNumber !== playback?.effectiveAngle ||
+        assessment.selection.chapterStart > (playback?.chapterStart ?? 1) ||
+        assessment.selection.chapterEnd < (playback?.chapterEnd ?? title.sourceIdentity.chapterCount)));
+    })) bindingReasons.push({
+      code: "TITLE_DAMAGE_ASSESSMENT_REQUIRED", message: "A current assessment must cover each included title, chapter range and angle.",
+    });
+    bindingReasons.push(...new Map(mainFeatureReasons.map((reason) => [reason.code, reason])).values());
+  }
+  const affectedSelectionIds = bindings ? reviewedContent.flatMap(({ catalogMappings }) =>
+    catalogMappings.map(({ discSelectionId }) => discSelectionId)) : selections.map(({ id }) => id);
+  let jobs: EncodeJob[] = [];
+  try {
+    jobs = snapshot.encodeJobs.listActiveForDiscSelections({
+      discSelectionIds: [...new Set(affectedSelectionIds)], limit: MAX_AFFECTED_ENCODE_JOBS,
+    });
+  } catch (error) {
+    if (!archiveReviewScope || !(error instanceof DomainInvariantError)) throw error;
+    bindingReasons.push({ code: "AFFECTED_ENCODE_WORK_LIMIT", message: "The included selections have more Encode Jobs than can be reviewed together." });
+  }
+  const affectedWork = [...new Map(jobs
     .map((job) => [job.id, affectedWorkView(job)] as const)).values()]
     .sort((left, right) => left.id.localeCompare(right.id));
   const archiveImpactRequiresAcknowledgement = reviewedContent.length > 0 && (
@@ -648,6 +724,7 @@ export function previewDvdTitleDamageAcceptance(
     ? null
     : evidenceIdentity([
       reviewSet.reviewSetIdentity,
+      ...(archiveReviewScope ? [archiveReviewScope] : []),
       allContent.map((item) => [
         item.titleIdentityId,
         item.titleIdentityObservationId,
@@ -666,11 +743,12 @@ export function previewDvdTitleDamageAcceptance(
     acknowledgementRequired,
     affectedWork,
   ]);
-  const available = reasons.length === 0 && reviewSet !== null &&
+  const available = reasons.length === 0 && bindingReasons.length === 0 && reviewSet !== null &&
     titleDamage.state === "current";
   const previewToken = available
     ? createDvdTitleDamageAcceptancePreviewToken()
     : null;
+  let decisionInput: DvdTitleDamageAcceptancePreviewDecisionInput | null = null;
   if (previewToken !== null) {
     if (
       workflow.current.checkpoint === null ||
@@ -700,12 +778,15 @@ export function previewDvdTitleDamageAcceptance(
         assessmentSnapshot: item.assessmentSnapshot,
       };
     });
-    access.catalog.recordDvdTitleDamageAcceptancePreviewDecision({
+    decisionInput = {
       previewToken,
       originalDiscArchiveId: archiveId,
       excludedTitleIdentityIds,
       mainFeatureResolutions,
       expectedPreviewEvidence,
+      archiveReviewExpected: archiveReviewScope?.expected,
+      archiveReviewMainFeatureResolutions: archiveReviewScope?.mainFeatureResolutions,
+      operator: archiveReview?.operator,
       decisionSnapshot: {
         schemaVersion: 1,
         current: {
@@ -732,19 +813,20 @@ export function previewDvdTitleDamageAcceptance(
           createdAt: currentAssessment.createdAt.toISOString(),
         },
         acknowledgementRequired,
+        ...(archiveReviewScope ? { archiveReview: archiveReviewScope } : {}),
         affectedWork,
       },
-    });
+    };
   }
 
-  return {
+  const preview = {
     schemaVersion: 1 as const,
     evidenceFormat: "dvd-recovery-evidence-v1" as const,
     available,
     previewToken,
     action: {
       available,
-      reasons,
+      reasons: [...reasons, ...bindingReasons],
       expectedInputs: available
         ? [
           "mutationKey",
@@ -776,6 +858,7 @@ export function previewDvdTitleDamageAcceptance(
     assessmentSnapshot: currentAssessment,
     acknowledgementRequired,
     affectedWork,
+    ...(archiveReviewScope ? { archiveReview: archiveReviewScope, archiveReviewMainFeatureChoices } : {}),
     damagePreview: {
       required: false,
       available: false,
@@ -785,6 +868,7 @@ export function previewDvdTitleDamageAcceptance(
       }],
     },
   };
+  return { decisionInput, preview };
 }
 
 export type DvdTitleDamageAcceptancePreview = ReturnType<

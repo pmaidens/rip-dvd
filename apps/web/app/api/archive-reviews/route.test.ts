@@ -1,4 +1,4 @@
-import { seedArchivePlayback } from "../../../../operator-cli/src/archive-playback.test-support";
+import { seedArchiveDamageReview, seedArchivePlayback } from "../../../../operator-cli/src/archive-playback.test-support";
 import { expect, it } from "vitest";
 
 import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "../../../../operator-cli/src/archive-evidence.test-support";
@@ -60,6 +60,51 @@ it("resolves migrated selection, job and committed outcome IDs with the same sco
         expect(receipt.outcome).not.toHaveProperty("claimedBy");
       }
     }
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("commits the exact damage preview through HTTP and replays the same acceptance and withdrawal through the CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, archive } = await seedArchiveDamageReview(fixture);
+  try {
+    const get = (view: "show" | "history", query = "") => readArchiveReviewRoute(
+      new Request(`${base}/${archive.id}?${query}`), { view, id: archive.id }, () => access);
+    const post = (operation: "preview" | "commit", body: unknown) => archiveReviewDecisionRoute(new Request(`${base}/${archive.id}/${operation}`, {
+      method: "POST", headers: { origin, host: "operator.example", "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }), archive.id, operation, () => access, () => origin);
+    const { expected } = await (await get("show")).json();
+    const acceptance = { action: "accept_title_damage", expected, operator: "Synthetic reviewer" };
+    const viewed = await post("preview", acceptance);
+    expect(viewed.status).toBe(200);
+    const { previewToken, evidence } = await viewed.json();
+    const commit = { ...acceptance, previewToken, evidence, acknowledge: true, damageAcknowledgement: true };
+    const readCli = (verb: string, input: object, mutationKey?: string) => fixture.run(["archive-review", verb, archive.id,
+      "--json", JSON.stringify(input), ...(mutationKey ? ["--key", mutationKey] : [])]);
+    const invalid = { ...commit, damageAcknowledgement: false };
+    const rejection = await post("commit", { ...invalid, mutationKey: "synthetic-http-missing-damage-ack" });
+    expect(rejection.status).toBe(400);
+    expect((await readCli("commit", invalid, "synthetic-cli-missing-damage-ack")).result).toEqual(await rejection.json());
+    const accepted = await post("commit", { ...commit, mutationKey: "synthetic-http-accepted" });
+    expect(accepted.status).toBe(200);
+    const receipt = await accepted.json();
+    expect((await readCli("commit", commit, "synthetic-http-accepted")).result).toEqual(receipt);
+
+    const withdrawal = { action: "withdraw_title_damage", expected, operator: acceptance.operator, acceptedDecisionId: receipt.decision.id };
+    const plan = await readCli("preview", withdrawal);
+    expect(plan).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    const reviewed = { ...withdrawal, previewToken: (plan.result as { previewToken: string }).previewToken, acknowledge: true };
+    const withdrawn = await post("commit", { ...reviewed, mutationKey: "synthetic-http-withdrawn" });
+    expect(withdrawn.status).toBe(200);
+    expect((await readCli("commit", reviewed, "synthetic-http-withdrawn")).result).toEqual(await withdrawn.json());
+    const result = await fixture.run(["archive-review", "history", archive.id, "--collection", "decisions"]);
+    expect((await (await get("history", "collection=decisions")).json())).toEqual(result.result);
+    const wrongCollection = await get("history", "collection=legacy-selections&discSelectionId=synthetic-selection");
+    expect(wrongCollection.status).toBe(400);
+    expect(await wrongCollection.json()).toEqual((await fixture.run(["archive-review", "history", archive.id,
+      "--collection", "legacy-selections", "--disc-selection-id", "synthetic-selection"])).result);
   } finally {
     access.close();
     fixture.dispose();

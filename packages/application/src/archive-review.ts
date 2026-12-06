@@ -21,29 +21,18 @@ import {
 import type { ArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 
 import { inspectArchiveEvidence, InvalidArchiveEvidenceInputError } from "./archive-evidence.js";
+import { commitArchiveDamageDecision, describeArchiveDamageActions, previewArchiveDamageDecision } from "./archive-review-damage-decision.js";
+import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
 import { findInitialArchiveJob, readRecoveryHistory, readRecordedArchiveCheckpoint } from "./archive-investigation.js";
 import { parseCatalogReviewCursor, readCatalogReviewPage } from "./catalog-review-page.js";
 import { describeArchiveReviewChoiceAvailability } from "./catalog-review-workflow.js";
 import { inspectCatalogTitleDamage, InvalidCatalogTitleDamageInputError, StaleCatalogTitleDamageCursorError } from "./catalog-title-damage.js";
 import { detailPageLimit, DiscIntakeEvidenceError, evidenceBinding, pageBoundEvidence, readCursor } from "./disc-intake-pagination.js";
 import { InvalidMutationKeyError, parseMutationKey } from "./mutation-key.js";
+import { InvalidDvdTitleDamageAcceptancePreviewInputError } from "./dvd-title-damage-acceptance-preview.js";
 import { legacyHistoryCollection, readLegacyArchiveHistory } from "./legacy-archive-history.js";
 
 export const ARCHIVE_REVIEW_UNAVAILABLE = "Archive Review is temporarily unavailable.";
-
-export class ArchiveReviewError extends Error {
-  constructor(
-    readonly code: "INVALID_ARGUMENTS" | "STALE_CURSOR" | "STALE_ARCHIVE_REVIEW" | "ARCHIVE_REVIEW_CHOICE_UNAVAILABLE",
-    message: string,
-    readonly details: Record<string, unknown> = {},
-  ) {
-    super(message);
-  }
-}
-
-function invalid(message = "Invalid Archive Review arguments."): never {
-  throw new ArchiveReviewError("INVALID_ARGUMENTS", message);
-}
 
 function validateArchiveId(value: string | undefined): OriginalDiscArchiveId {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) invalid("A valid archive ID is required.");
@@ -205,7 +194,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       recovery: recovery && { id: recovery.id, attemptId: recovery.attemptId, status: recovery.status,
         pauseReason: recovery.pauseReason, faultCode: recovery.faultCode },
       review: { outcome: archive.catalogReviewOutcome, reviewedAt: archive.catalogReviewedAt?.toISOString() ?? null },
-      actions: source.actions,
+      actions: [...source.actions, ...describeArchiveDamageActions(snapshot, id, playback)],
       expected: { ...expected, completedRevisionId: playback.expected.completedRevisionId },
       encodingReadiness: describeArchivePlaybackReadiness(playback),
     };
@@ -257,16 +246,19 @@ function historyFilter(params: URLSearchParams, allowMutationKey = false) {
   const rawRevision = params.get("revision");
   const revision = rawRevision === null ? undefined : Number(rawRevision);
   const historyId = params.get("historyId") ?? undefined;
+  const discSelectionId = params.get("discSelectionId") ?? undefined;
   if ((revision !== undefined && (!/^\d+$/.test(rawRevision!) || !Number.isSafeInteger(revision) || revision < 1)) ||
     (historyId !== undefined && !(allowMutationKey ? /^[A-Za-z0-9._:-]{1,128}$/ : /^[A-Za-z0-9_:-]{1,128}$/).test(historyId))) invalid();
-  return { revision, historyId };
+  if (discSelectionId !== undefined && !/^[A-Za-z0-9_:-]{1,128}$/.test(discSelectionId)) invalid();
+  return { revision, historyId, discSelectionId };
 }
 
 export function readArchiveReviewHistory(access: DataAccess, archiveId: string, params: URLSearchParams) {
-  queryFields(params, ["collection", "cursor", "limit", "revision", "historyId"]);
+  queryFields(params, ["collection", "cursor", "limit", "revision", "historyId", "discSelectionId"]);
   const id = validateArchiveId(archiveId);
   const collection = params.get("collection") ?? "checkpoints";
   const filter = historyFilter(params, collection === "committed-outcomes");
+  if (filter.discSelectionId !== undefined && collection !== "decisions") invalid("Filter by Disc Selection in decision history.");
   if (legacyHistoryCollection(collection)) {
     if (filter.revision !== undefined) invalid();
     return access.readConsistentSnapshot((snapshot) => {
@@ -278,6 +270,26 @@ export function readArchiveReviewHistory(access: DataAccess, archiveId: string, 
     if (filter.revision !== undefined || filter.historyId !== undefined) invalid();
     return readRecoveryHistory(access, { kind: "original-disc-archives", id, collection,
       limit: String(limitFor(params)), cursor: params.get("cursor") ?? undefined });
+  }
+  if (collection === "damage-previews") {
+    const query = { id, collection: `archive-review:damage-previews:${filter.historyId ?? ""}`,
+      title: filter.revision ?? null, limit: limitFor(params), cursor: params.get("cursor") ?? undefined };
+    const cursor = readCursor(query, "INVALID_ARGUMENTS");
+    return access.readConsistentSnapshot((snapshot) => {
+      requireArchive(snapshot, id);
+      const { checkpoint } = readRecordedArchiveCheckpoint(snapshot, id);
+      const { count, items: [head] } = snapshot.damagePreviews.history(id, filter, 0, 1);
+      if (filter.historyId && count === 0) throw new RecordNotFoundError("Damage Preview", filter.historyId);
+      const page = pageBoundEvidence(query, cursor, {
+        binding: evidenceBinding([id, filter, count, head?.id, checkpoint?.currentManifestId, checkpoint?.currentManifestDigest]),
+        count,
+        page: (offset, end) => snapshot.damagePreviews.history(id, filter, offset, end - offset || 1).items.map((item) => ({
+          ...item, current: checkpoint !== null && checkpoint.currentManifestId === item.manifestId &&
+            checkpoint.currentManifestDigest === item.manifestDigest,
+        })),
+      }, "DAMAGE_PREVIEW_NOT_RECORDED");
+      return { schemaVersion: 1, originalDiscArchiveId: id, collection: "damage-previews" as const, count, ...page };
+    });
   }
   if (collection === "bindings") {
     const query = { id, collection: `archive-review:bindings:${filter.historyId ?? ""}`,
@@ -304,7 +316,7 @@ export function readArchiveReviewHistory(access: DataAccess, archiveId: string, 
     });
   }
   const kind = historyCollection(collection);
-  const query = { id, collection: `archive-review:${kind}:${filter.historyId ?? ""}`,
+  const query = { id, collection: `archive-review:${kind}:${filter.historyId ?? ""}${filter.discSelectionId ? `:${filter.discSelectionId}` : ""}`,
     title: filter.revision ?? null, limit: limitFor(params), cursor: params.get("cursor") ?? undefined };
   const cursor = readCursor(query, "INVALID_ARGUMENTS");
   return access.readConsistentSnapshot((snapshot) => {
@@ -317,13 +329,14 @@ export function readArchiveReviewHistory(access: DataAccess, archiveId: string, 
       ? readAssessment(() => snapshot.dvdStructuralAssessments.inspect(id))?.currentAssessmentIdentity ?? null : null;
     const damageId = kind === "title-damage-assessments" && availability === "available"
       ? readAssessment(() => snapshot.dvdTitleDamageAssessments.inspect(id))?.currentAssessmentIdentity ?? null : null;
-    const binding = evidenceBinding([id, kind, filter, count, head?.id, checkpoint?.currentManifestId, structuralId, damageId]);
+    const decisionId = kind === "decisions" ? snapshot.archivePlayback.read(id).reviewEvidence.titleDamage?.currentDecisionId : null;
+    const binding = evidenceBinding([id, kind, filter, count, head?.id, checkpoint?.currentManifestId, structuralId, damageId, decisionId]);
     const page = pageBoundEvidence(query, cursor, {
       binding, count,
       page: (offset, end) => snapshot.catalog.readArchiveReviewHistory(id, kind, { ...filter, offset, limit: end - offset || 1 }).map((item) => ({
         ...item,
         recordedAt: item.recordedAt.toISOString(),
-        current: item.id === (kind === "checkpoints" ? checkpoint?.currentManifestId : (structuralId ?? damageId)),
+        current: item.id === (kind === "checkpoints" ? checkpoint?.currentManifestId : (structuralId ?? damageId ?? decisionId)),
         ...(kind === "decisions" ? { decision: snapshot.catalog.findArchiveReviewDecision(id, item.id) } : {}),
       })),
     }, "ARCHIVE_REVIEW_HISTORY_UNAVAILABLE");
@@ -394,12 +407,6 @@ export async function readArchiveReviewDamage(
   });
 }
 
-function record(value: unknown, fields: readonly string[]) {
-  if (value === null || typeof value !== "object" || Array.isArray(value) ||
-    Object.keys(value).some((key) => !fields.includes(key))) invalid();
-  return value as Record<string, unknown>;
-}
-
 function parseChoice(raw: unknown, commit: boolean) {
   const input = record(raw, commit ? ["action", "expected", "mutationKey", "previewToken", "acknowledge"] : ["action", "expected"]);
   if (input.action !== "archive_only" && input.action !== "reopen") invalid("Choose archive_only or reopen.");
@@ -421,6 +428,15 @@ function parseSourceExpected(value: unknown) {
     archiveReviewRevision, sourceRevision,
     checkpoint: checkpoint && { manifestId: String(checkpoint.manifestId), revision: Number(checkpoint.revision), manifestDigest: String(checkpoint.manifestDigest) },
   };
+}
+
+function parseDamageExpected(value: unknown) {
+  const expected = parseSourceExpected(value);
+  const { completedRevisionId } = value as Record<string, unknown>;
+  if (completedRevisionId !== null && (typeof completedRevisionId !== "string" || !/^[A-Za-z0-9_:-]{1,256}$/.test(completedRevisionId))) {
+    invalid("Provide the reviewed completed Catalog revision.");
+  }
+  return { ...expected, completedRevisionId };
 }
 
 function parsePlayback(input: unknown, committing: boolean): ArchivePlaybackRequest | null {
@@ -461,6 +477,10 @@ function previewToken(id: OriginalDiscArchiveId, choice: ReturnType<typeof parse
 
 export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown) {
   const id = validateArchiveId(archiveId);
+  if (input && typeof input === "object" && "action" in input && "expected" in input &&
+    (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {
+    return previewArchiveDamageDecision(access, id, input.action, parseDamageExpected(input.expected), input);
+  }
   const playback = parsePlayback(input, false);
   if (playback) return access.archivePlayback.preview(id, playback);
   const choice = parseChoice(input, false);
@@ -479,8 +499,12 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
   });
 }
 
-export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown) {
+export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown, ownership?: ArchiveImageOwnership) {
   const id = validateArchiveId(archiveId);
+  if (input && typeof input === "object" && "action" in input && "expected" in input &&
+    (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {
+    return commitArchiveDamageDecision(access, id, input.action, parseDamageExpected(input.expected), input, ownership);
+  }
   const playback = parsePlayback(input, true);
   const body = input as Record<string, unknown>;
   if (playback) {
@@ -528,7 +552,8 @@ export function describeArchiveReviewError(error: unknown) {
   if (error instanceof InvalidMutationKeyError) return { code: "INVALID_MUTATION_KEY", message: error.message };
   if (error instanceof MutationKeyConflictError) return { code: "MUTATION_KEY_CONFLICT", message: error.message };
   if (error instanceof RecordNotFoundError) return { code: "NOT_FOUND", message: "The archive or requested Archive Review evidence was not found." };
-  if (error instanceof InvalidArchiveEvidenceInputError || error instanceof InvalidCatalogTitleDamageInputError) {
+  if (error instanceof InvalidArchiveEvidenceInputError || error instanceof InvalidCatalogTitleDamageInputError ||
+    error instanceof InvalidDvdTitleDamageAcceptancePreviewInputError) {
     return { code: "INVALID_ARGUMENTS", message: error.message };
   }
   if (error instanceof StaleCatalogTitleDamageCursorError) return { code: "STALE_CURSOR", message: error.message, current: error.current };

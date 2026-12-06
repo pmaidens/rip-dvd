@@ -52,6 +52,17 @@ export interface ArchivePlaybackBinding {
   readinessReasons: readonly ArchivePlaybackReason[];
 }
 
+export function archiveDamageBindings(items: readonly ArchivePlaybackBinding[]) {
+  return items.map(({ id, mapping, playback, proof }) => ({ id, mapping, playback, proof }));
+}
+
+export interface ArchiveDamageReviewScope {
+  expected: ArchivePlaybackExpected;
+  bindings: ReturnType<typeof archiveDamageBindings>;
+  mainFeatureResolutions: readonly { bindingId: string; titleIdentityId: DvdTitleIdentityId }[];
+  priorDecisionId: string | null;
+}
+
 export interface ArchivePlaybackReviewEvidence {
   outcome: CatalogReviewOutcome;
   titleDamage: {

@@ -3162,7 +3162,7 @@ export const notificationDispatcher = sqliteTable("notification_dispatcher", {
 export const damagePreviews = sqliteTable("damage_previews", {
   id: text("id").notNull().primaryKey(),
   originalDiscArchiveId: text("original_disc_archive_id").notNull().references(() => originalDiscArchives.id, { onDelete: "restrict" }),
-  status: text("status").notNull(),
+  status: text("status").$type<import("../damage-preview.js").DamagePreviewStatus>().notNull(),
   record: text("record").notNull(),
   createdAt: integer("created_at").notNull(),
 }, (table) => [
