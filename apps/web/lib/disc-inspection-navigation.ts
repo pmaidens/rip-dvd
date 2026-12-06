@@ -55,3 +55,12 @@ export function intakeTargetHref(
 ) {
   return kind === "disc-inspections" ? inspectionHref(id, options) : archiveDetailHref(kind, id, options);
 }
+
+export function discCatalogHref(id: string, driveId?: string) {
+  const query = driveId ? `?${new URLSearchParams({ drive: driveId })}` : "";
+  return `/catalog/discs/${encodeURIComponent(id)}${query}`;
+}
+
+export function catalogReturnFocus(id: string) {
+  return `cataloging:${id}`;
+}

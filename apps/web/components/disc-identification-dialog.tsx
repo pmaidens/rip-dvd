@@ -39,7 +39,7 @@ function ArchiveStatus({ archive, lastKnown }: { archive: Archive; lastKnown: bo
 }
 
 export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
-  target: DiscIdentificationTarget;
+  target: Pick<DiscIdentificationTarget, "discRecordId" | "historyId" | "label"> & { inspectionId?: string };
   driveMessage: string;
   onDismiss(saved: DiscIdentificationDecision | null): void;
 }) {
@@ -90,7 +90,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   useEffect(() => {
     const controller = new AbortController();
     let nextRead: ReturnType<typeof setTimeout>;
-    const readUrl = `${url}?inspection=${encodeURIComponent(target.inspectionId)}`;
+    const readUrl = target.inspectionId ? `${url}?inspection=${encodeURIComponent(target.inspectionId)}` : url;
     async function read() {
       try {
         const response = await fetch(readUrl, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]) });

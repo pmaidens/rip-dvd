@@ -1,0 +1,110 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+
+import { createMutationKey } from "../lib/mutation-key";
+import { DiscIdentificationDialog, discIdentificationHistoryKey } from "./disc-identification-dialog";
+import styles from "./disc-intake-details.module.css";
+
+export function IdentifyCatalogDisc({ id, label }: { id: string; label: string | null }) {
+  const router = useRouter();
+  const button = useRef<HTMLButtonElement>(null);
+  const [historyId, setHistoryId] = useState<string | null>(null);
+  return <>
+    <button ref={button} type="button" onClick={() => {
+      const key = createMutationKey();
+      window.history.pushState({ ...window.history.state, [discIdentificationHistoryKey]: key }, "");
+      setHistoryId(key);
+    }}>Identify disc</button>
+    {historyId && <DiscIdentificationDialog target={{ discRecordId: id, historyId, label }} driveMessage=""
+      onDismiss={(saved) => {
+        setHistoryId(null);
+        button.current?.focus();
+        if (saved) router.refresh();
+      }} />}
+  </>;
+}
+
+export function ReopenDiscCatalog({ id, review }: {
+  id: string;
+  review: { completedRevisionId: string; expected: {
+    identificationRevision: string; layoutRevision: string | null; draftRevision: string | null;
+  } } | null;
+}) {
+  const router = useRouter();
+  const storageKey = `rip-dvd.disc-catalog.reopen:${id}`;
+  const inFlight = useRef(false);
+  const [ready, setReady] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [message, setMessage] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [editingReason, setEditingReason] = useState(false);
+  useEffect(() => {
+    try { setPending(sessionStorage.getItem(storageKey)); } catch { /* The current page also keeps the request. */ }
+    setReady(true);
+  }, [storageKey]);
+
+  async function send(body: string) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(body);
+    setSending(true);
+    setMessage("");
+    try { sessionStorage.setItem(storageKey, body); } catch { /* The current page also keeps the request. */ }
+    try {
+      const response = await fetch(`/api/disc-catalogs/${encodeURIComponent(id)}/reopen`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(12_000),
+      });
+      const result = await response.json();
+      if (response.ok && result.schemaVersion === 1 && result.discRecordId === id && typeof result.draft?.id === "string") {
+        setConfirmed(true);
+        setMessage("Correction draft opened.");
+      } else if ([400, 403, 404, 409, 415].includes(response.status) && typeof result.error?.message === "string") {
+        setMessage(result.error.message);
+        setNeedsRefresh(response.status === 409);
+      } else {
+        throw new Error("Disc Catalog response unavailable");
+      }
+      setPending(null);
+      try { sessionStorage.removeItem(storageKey); } catch { /* Storage is optional. */ }
+      router.refresh();
+    } catch {
+      setMessage("The result is unconfirmed. Retry the original request or review the current Disc Catalog.");
+      router.refresh();
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
+  }
+
+  function open(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!review || !ready || pending || confirmed || needsRefresh) return;
+    const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
+    void send(JSON.stringify({ ...review, mutationKey: createMutationKey(), ...(reason && { reason }) }));
+  }
+
+  if (!review && !pending && !message) return null;
+  return <section className={styles.panel} aria-label="Cataloging correction">
+    {review && !pending && !confirmed && !needsRefresh && (editingReason
+      ? <form onSubmit={open}>
+        <label>Reason (optional) <input name="reason" maxLength={2_000} /></label>
+        <div className={styles.controls}>
+          <button type="submit" disabled={!ready}>Open correction draft</button>
+          <button type="button" onClick={() => setEditingReason(false)}>Cancel</button>
+        </div>
+      </form>
+      : <button type="button" disabled={!ready} onClick={() => setEditingReason(true)}>Correct Disc Catalog</button>)}
+    {pending && !sending && <button type="button" onClick={() => void send(pending)}>Retry opening correction draft</button>}
+    {(sending || message) && <p role="status">{sending ? "Opening correction draft…" : message}</p>}
+    {needsRefresh && review && <button type="button" onClick={() => {
+      setNeedsRefresh(false);
+      setEditingReason(false);
+      setMessage("");
+      router.refresh();
+    }}>Review current revision</button>}
+  </section>;
+}

@@ -1,0 +1,104 @@
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { expect, test } from "@playwright/test";
+import { createDataAccess } from "@rip-dvd/data-access";
+import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
+
+const browserDataRoot = resolve("test-results/catalog-review-browser-data");
+
+test("opens one durable Cataloging destination and keeps the completed revision during correction", async ({ page }, info) => {
+  const access = createDataAccess({
+    databasePath: resolve(browserDataRoot, "rip-dvd.sqlite"), originalsLibraryPath: resolve(browserDataRoot, "originals"),
+    mediaLibraryPath: resolve(browserDataRoot, "media"),
+  });
+  try {
+    const title = "Synthetic Orchard Feature";
+    const volumeLabel = `SYNTHETIC_ORCHARD_${info.project.name}`;
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-catalog-${info.project.name}`,
+      displayName: "Synthetic Cataloging drive", isPresent: true, isEnabled: true });
+    const observation = { opticalDriveId: drive.id, mediaGeneration: volumeLabel, mediaCapacityBytes: 4096 };
+    let { claim } = access.discInspections.beginOrResume(observation);
+    if (!claim) throw new Error("Missing synthetic inspection claim");
+    for (let count = 0; count < 2; count += 1) {
+      await setTimeout(2505);
+      claim = access.discInspections.recordSettlingObservation(claim, observation).claim;
+    }
+    const titles = [2700, 40].map((durationSeconds, index) => ({
+      number: index + 1, durationSeconds, chapters: 2, audioStreams: [], subtitles: [],
+    }));
+    const fingerprint = createDvdMetadataFingerprint({ volumeLabel, titles, sizeBytes: 4096 });
+    const disc = access.catalog.registerDetectedDisc({ opticalDriveId: drive.id, discKind: "dvd", fingerprint, volumeLabel,
+      scanData: { schemaVersion: 2, contentId: fingerprint, titles } });
+    access.discInspections.record(claim, { type: "metadata", volumeLabel, titleCount: 2, chapterCount: 4,
+      audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 4096 });
+    const { discRecordId: id } = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id, publishScanned: true });
+    if (!id) throw new Error("Missing synthetic Disc Record");
+    access.discIdentification.save({ discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,
+      identity: { kind: "movie", title, seasonNumber: null } });
+    const media = access.catalog.createMediaItem({ kind: "movie", title });
+    const expected = access.discCatalog.read(id).expected;
+    const [feature, menu] = access.discCatalog.read(id).layout!.titles;
+    const changes = { discRecordId: id, kind: "movie", subject: { mediaItemId: media.id }, edits: [
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+        target: { identifiedMovie: true }, label: title },
+      { action: "dismiss", layoutTitleId: menu!.layoutTitleId, reason: "Disc menu" },
+    ] } as const;
+
+    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    const start = page.getByRole("link", { name: "Start Cataloging" });
+    await start.click();
+    await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}`));
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText("No saved archive")).toBeVisible();
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(start).toBeFocused();
+    const draft = access.discCatalog.save({ ...changes, expected, intent: "save_draft", mutationKey: `draft-${id}` });
+    await page.getByRole("link", { name: "Resume Cataloging" }).click();
+    await expect(page.getByRole("region", { name: "Draft dispositions" }).first()).toContainText(title);
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    const completed = access.discCatalog.save({ ...changes, expected: draft.expected, intent: "complete", mutationKey: `complete-${id}` });
+    await page.getByRole("link", { name: "View Disc Catalog" }).click();
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    await page.getByRole("link", { name: "Revision history" }).click();
+    await page.getByRole("link", { name: "View revision" }).click();
+    await expect(page).toHaveURL(new RegExp(`revisionId=${completed.completed!.id}`));
+    await expect(page.getByText("Dismissed · Disc menu")).toBeVisible();
+    const screenshots = process.env.RIP_DVD_CATALOG_REVIEW_DIR;
+    if (screenshots && info.project.name === "desktop") {
+      mkdirSync(screenshots, { recursive: true });
+      await page.screenshot({ path: resolve(screenshots, "revision-history.png"), animations: "disabled" });
+    }
+    await page.getByRole("link", { name: "Cataloging", exact: true }).click();
+    await page.getByRole("button", { name: "Correct Disc Catalog" }).click();
+    await page.getByLabel("Reason (optional)").fill("Confirm the menu title");
+    let sent: string | null = null;
+    const reopenUrl = `**/api/disc-catalogs/${id}/reopen`;
+    await page.route(reopenUrl, async (route) => {
+      sent = route.request().postData();
+      const upstream = new URL(route.request().url());
+      const host = upstream.host;
+      upstream.hostname = "127.0.0.1";
+      const result = await route.fetch({ url: upstream.href, headers: { ...await route.request().allHeaders(), host } });
+      expect(result.ok()).toBe(true);
+      await route.abort();
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Open correction draft" }).click();
+    await expect(page.getByRole("button", { name: "Retry opening correction draft" })).toBeVisible();
+    await page.reload();
+    const replayed = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith(`/api/disc-catalogs/${id}/reopen`));
+    await page.getByRole("button", { name: "Retry opening correction draft" }).click();
+    expect((await replayed).postData()).toBe(sent);
+    await expect(page.getByText("Correction draft open. The completed revision is still current.")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Draft dispositions" }).last()).toContainText("Disc menu");
+    await expect(page.getByRole("region", { name: "Completed dispositions" }).last()).toContainText("Disc menu");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
+    if (screenshots && info.project.name === "desktop") {
+      await page.screenshot({ path: resolve(screenshots, "correction-draft.png"), animations: "disabled" });
+    }
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(page.getByRole("heading", { name: "Synthetic Cataloging drive" })).toBeFocused();
+  } finally {
+    access.close();
+  }
+});

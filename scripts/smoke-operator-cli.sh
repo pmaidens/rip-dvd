@@ -225,7 +225,16 @@ printf '%s\n' "$(invoke artwork show "$record_id" --subject-revision 3)" |
   assert_json_fields "discRecordId=$record_id" 'subjectRevision=3' 'choice.language=en' 'poster.state=permission_unavailable'
 printf '%s\n' "$(invoke disc-catalog show "$record_id" --collection titles)" | assert_json_fields \
   'schemaVersion=1' "discRecordId=$record_id" 'identification.title=The Tern Signal' \
-  'layoutRevision=null' 'page.collection=titles' 'page.availability=unavailable' 'savedArchives.length=0'
+  'layoutRevision=null' 'page.collection=titles' 'page.availability=unavailable' 'savedArchives.length=0' 'actions.start=false'
+printf '%s\n' "$(invoke disc-catalog list --state completed --query synthetic --limit 1)" | assert_json_fields \
+  'schemaVersion=1' 'count=0' 'items.length=0'
+printf '%s\n' "$(invoke disc-catalog history "$record_id")" | assert_json_fields \
+  'schemaVersion=1' "discRecordId=$record_id" 'count=0' 'items.length=0'
+if reopen_result="$(invoke disc-catalog reopen "$record_id" --key synthetic-unavailable-reopen --json \
+  '{"completedRevisionId":"synthetic-revision","expected":{"identificationRevision":"3","layoutRevision":null,"draftRevision":null}}')"; then
+  exit 1
+fi
+printf '%s\n' "$reopen_result" | assert_json_fields 'error.code=STALE_CATALOG_REVISION' 'error.completedRevisionId=null'
 printf '%s\n' "$(invoke disc-catalog suggest "$record_id")" | assert_json_fields \
   'schemaVersion=1' "discRecordId=$record_id" 'status=unavailable' 'questions.0.code=MOVIE_CATALOG' 'acceptance=null'
 

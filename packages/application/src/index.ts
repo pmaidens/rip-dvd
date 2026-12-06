@@ -45,6 +45,7 @@ export {
   DISC_CATALOG_UNAVAILABLE, InvalidSeasonWorkspaceQueryError, StaleSeasonWorkspaceCursorError,
 } from "./season-workspace-query.js";
 import { parseSeasonWorkspaceQuery } from "./season-workspace-query.js";
+import { listDiscCatalogs, readDiscCatalogHistory, reopenDiscCatalog } from "./disc-catalog-operations.js";
 import { readSeasonWorkspace } from "./season-workspace.js";
 import { saveTvCatalog } from "./tv-catalog-write.js";
 import { suggestTvCatalog } from "./tv-catalog-suggestion.js";
@@ -309,6 +310,7 @@ export function toEncodingProfileDto(profile: EncodingProfile) {
 }
 
 export { generateMutationKey, InvalidMutationKeyError, parseMutationKey };
+export { InvalidDiscCatalogInputError, StaleDiscCatalogCursorError } from "./disc-catalog-operations.js";
 export { InvalidTvCatalogInputError } from "./tv-catalog-write.js";
 export {
   describeArchiveRequestWaitingStatus,
@@ -418,6 +420,11 @@ export function createApplicationOperations(
       const query = parseSeasonWorkspaceQuery(id, parameters);
       return access.readConsistentSnapshot((snapshot) => readSeasonWorkspace(snapshot, query));
     },
+    listDiscCatalogs: (parameters: URLSearchParams) =>
+      access.readConsistentSnapshot((snapshot) => listDiscCatalogs(snapshot, parameters)),
+    readDiscCatalogHistory: (id: string | undefined, parameters: URLSearchParams) =>
+      access.readConsistentSnapshot((snapshot) => readDiscCatalogHistory(snapshot, id, parameters)),
+    reopenDiscCatalog: (id: string | undefined, input: unknown) => reopenDiscCatalog(access, id, input),
     saveTvCatalog: (id: string | undefined, input: unknown) => saveTvCatalog(access, id, input),
     suggestTvCatalog: (id: string | undefined, parameters: URLSearchParams, getProvider: () => Partial<TvSeasonProvider> | null) =>
       suggestTvCatalog(access, id, parameters, getProvider),

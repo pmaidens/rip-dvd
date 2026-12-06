@@ -20,6 +20,8 @@ import {
   type ReadEpisodeMetadataConflicts,
 } from "./season-workspace-proposal.js";
 
+import { describeCataloging, observedDiscCatalogLabel } from "./disc-catalog-lifecycle.js";
+
 type Mapping = Extract<TitleDisposition, { action: "map" }>;
 type Episode = SeasonRoster["episodes"][number];
 
@@ -422,11 +424,10 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
         ], "INSPECTION_LAYOUT_UNAVAILABLE")
       : pageCollection(query, cursor, seasonId, titleRevision,
         titles.length, (offset, end) => titles.slice(offset, end), "INSPECTION_LAYOUT_UNAVAILABLE");
-  const observation = access.discIdentification.findObservation(state.discRecordId);
   return {
     schemaVersion: 1 as const,
-    discRecordId: state.discRecordId,
-    observedLabel: observation?.volumeLabel?.trim() || observation?.detectedVolumeLabel?.trim() || null,
+    ...describeCataloging(state),
+    observedLabel: observedDiscCatalogLabel(access, state.discRecordId),
     identification,
     identificationProvenance: state.identification.provenance,
     identificationRevision: state.expected.identificationRevision,
@@ -436,8 +437,6 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
     draftRevision: state.expected.draftRevision,
     completedRevisionId: state.completed?.id ?? null,
     layoutRevision: state.expected.layoutRevision,
-    state: state.reviewRequired ? "needs_mapping_review" as const
-      : state.draft ? "draft" as const : state.completed ? "completed" as const : "not_started" as const,
     savedArchives,
     inspection: { state: state.layout ? "available" as const : "unavailable" as const },
     availability: {
