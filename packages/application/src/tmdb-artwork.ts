@@ -225,29 +225,41 @@ export function createTmdbDefaultArtworkLookup(
   async function download(
     slot: Pick<ArtworkVersionInput, "kind" | "seasonNumber">,
     requiredWidth: number,
-    isWithdrawn: (asset: string) => boolean,
-    cachedAsset: string | undefined,
-    cachedOnly = false,
+    { isWithdrawn, cachedAsset, findPriorAsset, cachedOnly }: {
+      isWithdrawn: (asset: string) => boolean;
+      cachedAsset?: string;
+      findPriorAsset: () => Promise<string | undefined>;
+      cachedOnly: boolean;
+    },
   ): Promise<((DownloadedArtwork | PublishedArtwork) & { range: ArtworkWidthRange }) |
     (ArtworkDownloadFailure & { range?: ArtworkWidthRange })> {
     const { kind, seasonNumber } = slot;
     if (cachedOnly && (kind === "logo" || !configuration)) return { state: "fetch_failed" };
+    let ranked: RankedImage[];
     let candidates: RankedImage[];
     let sized: ReturnType<typeof configuredRendition>;
+    async function unavailable(reason: "no_asset" | "withdrawn" | "unsuitable"): Promise<ArtworkDownloadFailure["state"]> {
+      if (cachedOnly) return "fetch_failed";
+      if (ranked.length === 0) return reason;
+      const prior = cachedAsset ?? await findPriorAsset();
+      // An omitted asset can still cover this read. A returned asset has a current language tag.
+      const ineligible = prior
+        ? ranked.some(({ asset, tier }) => asset === prior && tier === null)
+        : reason === "no_asset";
+      return ineligible ? "no_matching_language" : reason;
+    }
     try {
-      const ranked = await discover(slot, cachedOnly);
+      ranked = await discover(slot, cachedOnly);
       // A provider omission alone does not withdraw a previously permitted image.
       if (cachedAsset && !isWithdrawn(cachedAsset) && !ranked.some(({ asset }) => asset === cachedAsset)) {
         return { state: "no_asset" };
       }
       const eligible = ranked.filter(({ tier }) => tier !== null);
-      if (!eligible.length) {
-        return { state: cachedOnly ? "fetch_failed" : ranked.length ? "no_matching_language" : "no_asset" };
-      }
+      if (!eligible.length) return { state: await unavailable("no_asset") };
       candidates = eligible.filter(({ asset }) => !isWithdrawn(asset));
-      if (candidates.length === 0) return { state: cachedOnly ? "fetch_failed" : "withdrawn" };
+      if (candidates.length === 0) return { state: await unavailable("withdrawn") };
       if (kind === "logo") candidates = candidates.filter(({ asset }) => /\.(png|webp)$/u.test(asset));
-      if (candidates.length === 0) return { state: "unsuitable" };
+      if (candidates.length === 0) return { state: await unavailable("unsuitable") };
       sized = await sizing(kind, requiredWidth);
     } catch (error) {
       return { state: providerFailure(error) };
@@ -267,7 +279,7 @@ export function createTmdbDefaultArtworkLookup(
       if (candidate.state === "rate_limited") return candidate;
       if (candidate.state === "fetch_failed") fetchFailures += 1;
     }
-    return cachedOnly || fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
+    return fetchFailures ? { state: "fetch_failed" } : { state: await unavailable("unsuitable"), range };
   }
 
   async function visitPosters(

@@ -43,10 +43,11 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
   vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
   vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
   let providerAvailable = true;
-  let posters = [
+  const allPosters = [
     image("/english.png", "en", 10), image("/untagged.png", null, 9), image("/original.png", "ja", 8),
     image("/french.png", "fr", 5),
   ];
+  let posters = allPosters;
   vi.stubGlobal("fetch", async (input: URL | string) => {
     const url = new URL(input);
     if (!providerAvailable) return new Response(null, { status: 503 });
@@ -117,23 +118,29 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     providerAvailable = false;
     expect(await show()).toEqual(french);
     providerAvailable = true;
-    await changeLanguage(1, "de");
-    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: null } } } });
-    posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== null);
-    await changeLanguage(2, "it");
-    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "ja" } } } });
-    posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== "ja");
-    await changeLanguage(3, "es");
-    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "en" } } } });
-    posters = [image("/french.png", "fr")];
-    await changeLanguage(4, "ko");
+    posters = allPosters.filter(({ iso_639_1 }) => iso_639_1 === "fr");
+    await changeLanguage(1, "ko");
     for (let read = 0; read < 2; read += 1) {
       expect(await show()).toMatchObject({ exitCode: 0, result: {
         poster: { state: "no_matching_language" }, rendered: { posterVersionId: null },
       } });
     }
+    posters = [image("/unrelated-spanish.png", "es")];
+    await changeLanguage(2, "sv");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "fr" } } } });
+
+    posters = allPosters;
+    await changeLanguage(3, "de");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: null } } } });
+    posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== null);
+    await changeLanguage(4, "it");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "ja" } } } });
+    posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== "ja");
+    await changeLanguage(5, "es");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "en" } } } });
     posters = [];
-    await changeLanguage(5, "sv");
+    await changeLanguage(6, "nl");
     expect(await show()).toMatchObject({ result: { poster: { media: { versionId } } } });
   } finally {
     access.close();
