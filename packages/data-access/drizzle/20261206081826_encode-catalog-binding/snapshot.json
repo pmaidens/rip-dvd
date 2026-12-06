@@ -3,7 +3,7 @@
   "dialect": "sqlite",
   "id": "1e070de4-90db-4a94-8e9a-932c21566bd8",
   "prevIds": [
-    "a293a173-ed01-432d-af6c-5d4a6723d67d"
+    "cf005a40-7bff-44b5-b22e-61345ed2e8c7"
   ],
   "ddl": [
     {
@@ -2511,6 +2511,16 @@
       "default": null,
       "generated": null,
       "name": "review_required_dispositions",
+      "entityType": "columns",
+      "table": "disc_catalog_revisions"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "'[]'",
+      "generated": null,
+      "name": "revived_title_ids",
       "entityType": "columns",
       "table": "disc_catalog_revisions"
     },
