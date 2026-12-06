@@ -1,6 +1,10 @@
 import {
   archiveReviewSourceRevision,
   ArchivePlaybackError,
+  ArchiveReviewRearchiveError,
+  type ArchiveReviewRearchiveRequest,
+  type EncodeJobId,
+  type EncodingProfileId,
   describeArchivePlaybackReadiness,
   type ArchivePlaybackRequest,
   type DvdTitleIdentityId,
@@ -24,6 +28,7 @@ import { inspectArchiveEvidence, InvalidArchiveEvidenceInputError } from "./arch
 import { commitArchiveDamageDecision, describeArchiveDamageActions, previewArchiveDamageDecision } from "./archive-review-damage-decision.js";
 import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
 import { findInitialArchiveJob, readRecoveryHistory, readRecordedArchiveCheckpoint } from "./archive-investigation.js";
+import { mediaOutputPath, parseMediaOutputPath } from "./media-output-path.js";
 import { parseCatalogReviewCursor, readCatalogReviewPage } from "./catalog-review-page.js";
 import { describeArchiveReviewChoiceAvailability } from "./catalog-review-workflow.js";
 import { inspectCatalogTitleDamage, InvalidCatalogTitleDamageInputError, StaleCatalogTitleDamageCursorError } from "./catalog-title-damage.js";
@@ -177,6 +182,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       },
       ...catalog,
       binding: { ...binding, reviewEvidence: playback.reviewEvidence },
+      rearchive: archive.rearchiveSourceArchiveId === null ? null : snapshot.archiveReviewRearchive.read(id),
       evidence: {
         format: source.evidenceFormat,
         checkpoint,
@@ -444,9 +450,17 @@ function parsePlayback(input: unknown, committing: boolean): ArchivePlaybackRequ
   const body = record(input, ["action", "expected", "mappingId", "playback", ...(committing ? ["mutationKey", "acknowledge", "previewToken"] : [])]);
   const expected = parseSourceExpected(body.expected);
   const { completedRevisionId } = body.expected as Record<string, unknown>;
-  const validReference = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_:-]{1,256}$/.test(value);
   if (!validReference(completedRevisionId) || !validReference(body.mappingId)) invalid("Select a mapping from a completed Catalog revision.");
-  const path = record(body.playback, ["titleNumber", "titleIdentityId", "chapterStart", "chapterEnd", "effectiveAngle"]);
+  return { action: "bind_playback", expected: { ...expected, completedRevisionId }, mappingId: body.mappingId,
+    playback: parsePlaybackPath(body.playback) };
+}
+
+function validReference(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_:-]{1,256}$/.test(value);
+}
+
+function parsePlaybackPath(value: unknown) {
+  const path = record(value, ["titleNumber", "titleIdentityId", "chapterStart", "chapterEnd", "effectiveAngle"]);
   const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
   const { titleNumber, effectiveAngle } = path;
   const titleIdentityId = path.titleIdentityId ?? null;
@@ -458,11 +472,55 @@ function parsePlayback(input: unknown, committing: boolean): ArchivePlaybackRequ
       (!positiveInteger(chapterStart) || !positiveInteger(chapterEnd) || chapterEnd < chapterStart))) {
     invalid("Provide a valid title, inclusive chapter range and effective angle.");
   }
-  return {
-    action: "bind_playback", expected: { ...expected, completedRevisionId }, mappingId: body.mappingId,
-    playback: { titleNumber, titleIdentityId: titleIdentityId as DvdTitleIdentityId | null, effectiveAngle,
-      chapterStart: chapterStart as number | null, chapterEnd: chapterEnd as number | null },
-  };
+  return { titleNumber, titleIdentityId: titleIdentityId as DvdTitleIdentityId | null, effectiveAngle,
+    chapterStart: chapterStart as number | null, chapterEnd: chapterEnd as number | null };
+}
+
+function parseRearchive(input: unknown, committing: boolean): ArchiveReviewRearchiveRequest | null {
+  if (!input || typeof input !== "object" || !("action" in input) ||
+    (input.action !== "save_rearchive_plan" && input.action !== "accept_rearchive")) return null;
+  const action = input.action;
+  const body = record(input, ["action", "sourceArchiveId", "expected",
+    ...(action === "save_rearchive_plan" ? ["bindings"] : ["planRevision", "replacementEncodes"]),
+    ...(committing ? ["mutationKey", "previewToken", "acknowledge"] : [])]);
+  const sourceArchiveId = validateArchiveId(typeof body.sourceArchiveId === "string" ? body.sourceArchiveId : undefined);
+  const revisions = record(body.expected, ["prior", "fresh"]);
+  const expected = { prior: parseDamageExpected(revisions.prior), fresh: parseDamageExpected(revisions.fresh) };
+  if (action === "save_rearchive_plan") {
+    if (!Array.isArray(body.bindings) || body.bindings.length === 0) {
+      invalid("Select proved playback paths for the fresh Disc Catalog.");
+    }
+    const bindings = body.bindings.map((value: unknown) => {
+      const binding = record(value, ["mappingId", "playback"]);
+      if (!validReference(binding.mappingId)) invalid("Provide a valid Catalog mapping.");
+      return { mappingId: binding.mappingId, playback: parsePlaybackPath(binding.playback) };
+    });
+    return { action, sourceArchiveId, expected, bindings };
+  }
+  const { planRevision, replacementEncodes } = body;
+  if (typeof planRevision !== "string" || !/^[a-f0-9]{64}$/.test(planRevision) ||
+    !Array.isArray(replacementEncodes) || replacementEncodes.length > 100) {
+    invalid("Provide the saved plan revision and up to 100 selected replacements.");
+  }
+  return { action, sourceArchiveId, expected, planRevision, replacementEncodes: replacementEncodes.map((value: unknown) => {
+    const { predecessorEncodeJobId, bindingId, encodingProfileId, outputPath, priority } =
+      record(value, ["predecessorEncodeJobId", "bindingId", "encodingProfileId", "outputPath", "priority"]);
+    const path = parseMediaOutputPath(outputPath);
+    if (!validReference(predecessorEncodeJobId) || !validReference(bindingId) || !validReference(encodingProfileId) ||
+      path === null || (priority !== undefined && (typeof priority !== "number" || !Number.isSafeInteger(priority)))) {
+      invalid("Each replacement needs a predecessor, fresh binding, profile and absolute MKV output path.");
+    }
+    return { predecessorEncodeJobId: predecessorEncodeJobId as EncodeJobId, bindingId, encodingProfileId: encodingProfileId as EncodingProfileId,
+      outputPath: path, priority: priority as number | undefined };
+  }) };
+}
+
+function validateRearchiveDestinations(request: ArchiveReviewRearchiveRequest, getMediaLibraryPath?: () => string) {
+  if (request.action !== "accept_rearchive" || request.replacementEncodes.length === 0) return;
+  const library = getMediaLibraryPath?.() ?? "";
+  if (request.replacementEncodes.some(({ outputPath }) => mediaOutputPath(outputPath, library) === null)) {
+    invalid("Replacement output paths must be inside the media library.");
+  }
 }
 
 function stale(id: OriginalDiscArchiveId, current: ReturnType<typeof readSource>["expected"]) {
@@ -475,8 +533,11 @@ function previewToken(id: OriginalDiscArchiveId, choice: ReturnType<typeof parse
   return evidenceBinding(["archive-review-choice-v1", id, choice]);
 }
 
-export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown) {
+export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown, getMediaLibraryPath?: () => string) {
   const id = validateArchiveId(archiveId);
+  const rearchive = parseRearchive(input, false);
+  if (rearchive) return access.archiveReviewRearchive.preview(id, rearchive,
+    () => validateRearchiveDestinations(rearchive, getMediaLibraryPath));
   if (input && typeof input === "object" && "action" in input && "expected" in input &&
     (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {
     return previewArchiveDamageDecision(access, id, input.action, parseDamageExpected(input.expected), input);
@@ -499,8 +560,18 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
   });
 }
 
-export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown, ownership?: ArchiveImageOwnership) {
+export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown, ownership?: ArchiveImageOwnership, getMediaLibraryPath?: () => string) {
   const id = validateArchiveId(archiveId);
+  const rearchive = parseRearchive(input, true);
+  if (rearchive) {
+    const body = input as Record<string, unknown>;
+    const key = parseMutationKey(body.mutationKey);
+    if (body.acknowledge !== true || typeof body.previewToken !== "string" || !/^[a-f0-9]{64}$/.test(body.previewToken)) {
+      invalid("Confirm the preview for this Re-archive decision.");
+    }
+    return access.archiveReviewRearchive.commit(id, rearchive, key, body.previewToken,
+      () => validateRearchiveDestinations(rearchive, getMediaLibraryPath));
+  }
   if (input && typeof input === "object" && "action" in input && "expected" in input &&
     (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {
     return commitArchiveDamageDecision(access, id, input.action, parseDamageExpected(input.expected), input, ownership);
@@ -547,7 +618,7 @@ export function commitArchiveReview(access: DataAccess, archiveId: string, input
 }
 
 export function describeArchiveReviewError(error: unknown) {
-  if (error instanceof ArchiveReviewError || error instanceof ArchivePlaybackError) return { code: error.code, message: error.message, ...error.details };
+  if (error instanceof ArchiveReviewError || error instanceof ArchivePlaybackError || error instanceof ArchiveReviewRearchiveError) return { code: error.code, message: error.message, ...error.details };
   if (error instanceof DiscIntakeEvidenceError) return { code: error.code, message: error.message };
   if (error instanceof InvalidMutationKeyError) return { code: "INVALID_MUTATION_KEY", message: error.message };
   if (error instanceof MutationKeyConflictError) return { code: "MUTATION_KEY_CONFLICT", message: error.message };

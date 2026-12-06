@@ -328,3 +328,97 @@ test("reviews a proved path and can reopen its recorded binding evidence", async
     access.close();
   }
 });
+
+test("saves the fresh-source plan before explicitly accepting a selected replacement", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const { createCleanReadArchiveIntegrityEvidence, createDataAccess } = await import("@rip-dvd/data-access");
+  const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const access = createDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  const fixture = `synthetic-rearchive-review-${info.project.name}`;
+  const title = "Synthetic Harbour Film";
+
+  async function inspect(suffix: string) {
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/${fixture}-${suffix}`, isEnabled: true, isPresent: true });
+    return { drive, ...await inspectDvd(access, drive.id, fixture, 2400) };
+  }
+
+  function publish(inspection: Awaited<ReturnType<typeof inspect>>["inspection"], suffix: string) {
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-rearchive-worker")!;
+    const archivePath = resolve(root, "originals", `${fixture}-${suffix}.iso`);
+    writeArchiveFixture(archivePath, 4096);
+    return access.archiveJobs.publish(claim, {
+      archivePath, sizeBytes: 4096, boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-clean-v1"),
+    }).originalDiscArchiveId!;
+  }
+
+  try {
+    const { drive, disc, inspection } = await inspect("prior");
+    access.archiveRequests.submit({ mutationKey: `${fixture}-source`, detectedDiscId: disc.id });
+    const source = publish(inspection, "prior");
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    const id = inspection.discRecordId!;
+    const movie = access.catalog.createMediaItem({ kind: "movie", title });
+    access.discIdentification.save({ discRecordId: id, mutationKey: `${fixture}-identify`, expectedDecisionRevision: 0,
+      identity: { kind: "movie", title, seasonNumber: null } });
+    const { expected, layout } = access.discCatalog.read(id);
+    access.discCatalog.save({ discRecordId: id, expected, mutationKey: `${fixture}-catalog`, kind: "movie", intent: "complete",
+      subject: { mediaItemId: movie.id }, edits: [{ action: "map", role: "main_feature",
+        source: { kind: "whole_title", layoutTitleId: layout!.titles[0]!.layoutTitleId }, target: { identifiedMovie: true } }],
+    });
+    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: source, mediaItemId: movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
+    const [archive] = access.catalog.listOriginalDiscArchives({ ids: [source] });
+    access.catalog.completeCatalogReview(source, archive!.updatedAt, "reviewed_with_selections");
+    const profile = access.encodingProfiles.create({ key: fixture, displayName: "Synthetic DVD", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" } });
+    const predecessor = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
+      outputPath: resolve(root, "media", `${fixture}.mkv`) });
+    access.encodeJobs.requestCancellation(predecessor.id, `${fixture}-cancel`);
+    access.archiveRequests.submitRearchive({ mutationKey: `${fixture}-fresh`, sourceArchiveId: source });
+    const fresh = await inspect("fresh");
+    const freshId = publish(fresh.inspection, "fresh");
+    access.discInspections.clearCurrent({ opticalDriveId: fresh.drive.id });
+
+    await page.goto(`/discs/archives/${freshId}/review`);
+    const region = page.getByRole("region", { name: "Re-archive Acceptance" });
+    const planButton = region.getByRole("button", { name: "Preview fresh-source plan" });
+    await expect(planButton).toBeEnabled();
+    await planButton.focus();
+    await page.keyboard.press("Enter");
+    const plan = page.getByRole("dialog", { name: "Save fresh-source plan" });
+    await expect(plan.getByText(`${title} · Title 1, angle 1`)).toBeVisible();
+    const capture = process.env.RIP_DVD_REARCHIVE_SCREENSHOTS;
+    if (capture) {
+      mkdirSync(capture, { recursive: true });
+      await plan.screenshot({ path: resolve(capture, `fresh-source-plan-${info.project.name}.png`), animations: "disabled" });
+    }
+    await page.keyboard.press("Escape");
+    await expect(planButton).toBeFocused();
+    await planButton.click();
+    await plan.getByRole("button", { name: "Save plan" }).click();
+    await expect(region.getByText("Fresh-source plan saved", { exact: true })).toBeVisible();
+    await expect(region.getByText("Fresh source accepted.", { exact: false })).toHaveCount(0);
+    await page.reload();
+
+    const acceptanceButton = region.getByRole("button", { name: "Review acceptance" });
+    await acceptanceButton.click();
+    const acceptance = page.getByRole("dialog", { name: "Accept fresh source" });
+    const replacement = acceptance.getByRole("checkbox");
+    await expect(replacement).not.toBeChecked();
+    await replacement.check();
+    await expect(acceptance.getByRole("button", { name: "Accept Re-archive" })).toHaveCount(0);
+    await acceptance.getByRole("button", { name: "Preview selected replacements" }).click();
+    await expect(acceptance.getByText("1 replacement Encode Jobs selected.", { exact: true })).toBeVisible();
+    await acceptance.getByRole("button", { name: "Accept Re-archive" }).click();
+    await expect(region.getByText("Fresh source accepted. New Encoding from the prior archive is blocked.")).toBeVisible();
+    await expect(region.getByText("Replacement Encode Jobs queued: 1", { exact: true })).toBeVisible();
+    if (capture) {
+      await region.screenshot({ path: resolve(capture, `rearchive-accepted-${info.project.name}.png`), animations: "disabled" });
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
+  } finally {
+    access.close();
+  }
+});

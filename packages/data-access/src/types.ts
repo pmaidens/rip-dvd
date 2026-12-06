@@ -3373,6 +3373,7 @@ export type SnapshotCatalogAccess = Pick<
 export interface ConsistentReadAccess {
   readonly legacyCatalogHistory: ReturnType<typeof import("./internal/legacy-catalog-history.js").createLegacyCatalogHistory>;
   readonly archivePlayback: import("./archive-playback.js").ArchivePlaybackReadAccess;
+  readonly archiveReviewRearchive: Pick<import("./internal/archive-review-rearchive-store.js").ArchiveReviewRearchiveAccess, "read">;
   readonly seasonWorkspace: import("./internal/season-workspace-read.js").SeasonWorkspaceReadAccess;
   readonly opticalDriveOrder: Pick<OpticalDriveOrderAccess, "read">;
   readonly discCatalog: DiscCatalogReadAccess;
@@ -3577,6 +3578,7 @@ export interface DataAccess {
   readonly opticalDriveOrder: OpticalDriveOrderAccess;
   readonly discCatalog: DiscCatalogAccess;
   readonly archivePlayback: import("./archive-playback.js").ArchivePlaybackAccess;
+  readonly archiveReviewRearchive: import("./internal/archive-review-rearchive-store.js").ArchiveReviewRearchiveAccess;
   readonly legacyCatalogMigration: LegacyCatalogMigrationAccess;
   readonly discIdentification: DiscIdentificationAccess;
   readonly artworkCache: ArtworkCacheAccess;

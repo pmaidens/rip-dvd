@@ -1,10 +1,11 @@
 import { join } from "node:path";
 
-import { createCleanReadArchiveIntegrityEvidence, createCorrectedDvdArchiveBoundaryEvidence, DVD_STRUCTURAL_CHECK_KINDS, type DvdTitleIdentityObservation, type DvdTitleIdentityObservationInput } from "@rip-dvd/data-access";
+import { createCleanReadArchiveIntegrityEvidence, createCorrectedDvdArchiveBoundaryEvidence, DVD_STRUCTURAL_CHECK_KINDS, type DvdTitleIdentityObservation, type DataAccess, type OriginalDiscArchiveId, type DvdTitleIdentityObservationInput } from "@rip-dvd/data-access";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
 import { withEvidenceGuardsDisabled, writeCommittedArchiveEvidence } from "./archive-evidence.test-support.js";
+import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
 import type { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
@@ -223,4 +224,25 @@ export function retainReviewedEncodingPath(seeded: Awaited<ReturnType<typeof see
   const input = { action: "bind_playback" as const, expected, mappingId: binding!.mapping.mappingId, playback: binding!.playback! };
   const { previewToken } = access.archivePlayback.preview(archive.id, input);
   access.archivePlayback.commit(archive.id, input, "synthetic-retain-before-injected-checkpoint", previewToken!);
+}
+
+export async function saveFreshSource(
+  cli: ReturnType<typeof createOperatorWorkflowFixture>,
+  access: DataAccess,
+  sourceId: OriginalDiscArchiveId,
+) {
+  const source = access.catalog.listOriginalDiscArchives({ ids: [sourceId] })[0]!;
+  const submitted = await cli.run(["request-rearchive", "--key", "synthetic-fresh-request", "--source-archive-id", sourceId]);
+  if (submitted.exitCode !== 0) throw new Error(JSON.stringify(submitted.result));
+  const { inspection } = inspectSyntheticDvd(access, {
+    driveName: "fresh-source", volumeLabel: "Synthetic Playback Feature", titleDurationsSeconds: [2500, 45],
+    fingerprint: source.fingerprint,
+  });
+  const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-rearchive-worker")!;
+  const job = access.archiveJobs.publish(claim, {
+    archivePath: join(cli.originalsLibraryPath, "synthetic-fresh.iso"),
+    sizeBytes: 4096, boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+    integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+  });
+  return job.originalDiscArchiveId!;
 }

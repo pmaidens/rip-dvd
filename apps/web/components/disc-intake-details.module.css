@@ -84,6 +84,10 @@
 .sourceDialog button:disabled { opacity: .55; cursor: default; }
 .acknowledgement { display: flex; align-items: baseline; gap: .6rem; margin-block-start: .75rem; }
 
+.rearchiveReplacements { min-inline-size: 0; }
+.rearchiveReplacements label { display: block; margin-block: .35rem; }
+.rearchiveReplacements :is(input:not([type="checkbox"]), select) { display: block; max-inline-size: 100%; }
+
 .damageInputs { display: grid; gap: .5rem; min-inline-size: 0; }
 .damageInputs input { max-inline-size: 100%; }
 .damageAssessment > span { display: block; margin-block: .35rem; }

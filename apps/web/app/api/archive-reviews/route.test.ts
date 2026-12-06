@@ -1,4 +1,4 @@
-import { seedArchiveDamageReview, seedArchivePlayback } from "../../../../operator-cli/src/archive-playback.test-support";
+import { saveFreshSource, seedArchiveDamageReview, seedArchivePlayback, seedReviewedMovieEncoding } from "../../../../operator-cli/src/archive-playback.test-support";
 import { expect, it } from "vitest";
 
 import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "../../../../operator-cli/src/archive-evidence.test-support";
@@ -237,6 +237,57 @@ it("shares proved paths, guarded binding previews and keyed receipts with the CL
       { view: "history", id: archive.id }, () => access);
     expect(await history.json()).toEqual((await fixture.run(["archive-review", "history", archive.id, "--collection", "bindings",
       "--history-id", receipt.decision.id])).result);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("shares the exact Re-archive plan, acceptance guards and keyed receipts with the JSON CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, archive } = await seedReviewedMovieEncoding(fixture);
+  try {
+    const freshId = await saveFreshSource(fixture, access, archive.id);
+    const post = (verb: "preview" | "commit", body: object, key?: string) => archiveReviewDecisionRoute(
+      new Request(`${base}/${freshId}/${verb}`, {
+        method: "POST", headers: { origin, host: "operator.example", "Content-Type": "application/json" },
+        body: JSON.stringify(key ? { ...body, mutationKey: key } : body),
+      }), freshId, verb, () => access, () => origin, () => fixture.mediaLibraryPath);
+    const cli = (verb: string, input: object, key?: string) => fixture.run(["archive-review", verb, freshId,
+      "--json", JSON.stringify(input), ...(key ? ["--key", key] : [])]);
+    const { expected, items: [binding] } = access.archivePlayback.read(freshId);
+    const scope = { sourceArchiveId: archive.id, expected: { fresh: expected, prior: access.archivePlayback.read(archive.id).expected } };
+    const save = { ...scope, action: "save_rearchive_plan", bindings: [{ mappingId: binding!.mapping.mappingId, playback: binding!.playback }] };
+    const planPreview = await post("preview", save);
+    expect(planPreview.status).toBe(200);
+    const planResult = await planPreview.json();
+    expect((await cli("preview", save)).result).toEqual(planResult);
+    const planCommit = { ...save, previewToken: planResult.previewToken, acknowledge: true };
+    const saved = await cli("commit", planCommit, "synthetic-http-rearchive-plan");
+    expect(saved.exitCode).toBe(0);
+    expect(await (await post("commit", planCommit, "synthetic-http-rearchive-plan")).json()).toEqual(saved.result);
+
+    const { plan } = saved.result as { plan: { revision: string } };
+    const acceptance = { ...scope, action: "accept_rearchive", planRevision: plan.revision, replacementEncodes: [] };
+    const stale = { ...acceptance, expected: { ...scope.expected, prior: { ...scope.expected.prior, sourceRevision: "a".repeat(64) } } };
+    const rejected = await post("preview", stale);
+    expect(rejected.status).toBe(409);
+    const rejection = await rejected.json();
+    expect(rejection).toMatchObject({ error: {
+      code: "STALE_REARCHIVE_PLAN", current: scope, affectedIds: { originalDiscArchiveId: freshId, sourceArchiveId: archive.id },
+      reasons: [expect.objectContaining({ code: "STALE_REARCHIVE_PLAN" })],
+    } });
+    expect((await cli("preview", stale)).result).toEqual(rejection);
+    const reviewed = await post("preview", acceptance);
+    expect(reviewed.status).toBe(200);
+    const acceptanceResult = await reviewed.json();
+    expect((await cli("preview", acceptance)).result).toEqual(acceptanceResult);
+    const commit = { ...acceptance, previewToken: acceptanceResult.previewToken, acknowledge: true };
+    const accepted = await post("commit", commit, "synthetic-http-accept-fresh");
+    expect(accepted.status).toBe(200);
+    expect((await cli("commit", commit, "synthetic-http-accept-fresh")).result).toEqual(await accepted.json());
+    const show = await readArchiveReviewRoute(new Request(`${base}/${freshId}`), { view: "show", id: freshId }, () => access);
+    expect((await fixture.run(["archive-review", "show", freshId])).result).toEqual(await show.json());
   } finally {
     access.close();
     fixture.dispose();

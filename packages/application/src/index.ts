@@ -602,8 +602,10 @@ export function createApplicationOperations(
     readArchiveReviewHistory: (archiveId: string, params: URLSearchParams) => readArchiveReviewHistory(access, archiveId, params),
     readArchiveReviewDamage: (archiveId: string, params: URLSearchParams) =>
       readArchiveReviewDamage(access, archiveId, params, dependencies.archiveImageOwnership),
-    previewArchiveReview: (archiveId: string, input: unknown) => previewArchiveReview(access, archiveId, input),
-    commitArchiveReview: (archiveId: string, input: unknown) => commitArchiveReview(access, archiveId, input, dependencies.archiveImageOwnership),
+    previewArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string) =>
+      previewArchiveReview(access, archiveId, input, getMediaLibraryPath),
+    commitArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string) =>
+      commitArchiveReview(access, archiveId, input, dependencies.archiveImageOwnership, getMediaLibraryPath),
     inspectArchiveEvidence: (archiveId: string, options?: { limit?: number; cursor?: string }) =>
       inspectArchiveEvidence(
         access,

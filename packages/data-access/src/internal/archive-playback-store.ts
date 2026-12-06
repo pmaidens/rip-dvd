@@ -49,6 +49,11 @@ const reason = (code: string, message: string): ArchivePlaybackReason => ({ code
 const catalogIncomplete = reason("PLAYBACK_BINDING_UNRESOLVED", "Playback binding requires a completed Disc Catalog.");
 const bindingUnproved = reason("PLAYBACK_BINDING_UNRESOLVED", "Review this selection against the exact saved playback evidence.");
 
+export function archivePlaybackBindingId(archiveId: OriginalDiscArchiveId, sourceRevision: string, completedRevisionId: string,
+  mappingId: string, candidate?: Pick<ArchivePlaybackCandidate, "playback" | "proof">) {
+  return catalogDigest(["archive-playback-v1", archiveId, sourceRevision, completedRevisionId, mappingId, candidate?.playback, candidate?.proof]);
+}
+
 function matchesLegacySelection(
   selection: typeof discSelections.$inferSelect,
   mapping: CatalogMapping,
@@ -188,7 +193,7 @@ function readProofs(reader: Reader, archive: Archive, catalog: DiscCatalogState,
   };
 }
 
-function archiveReadiness(archive: Archive, checkpointRequired: boolean): ArchivePlaybackReason[] {
+function archiveReadiness(archive: Archive, checkpointRequired: boolean, superseded: boolean): ArchivePlaybackReason[] {
   const reasons: ArchivePlaybackReason[] = [];
   if (archive.catalogReviewOutcome === "archive_only") {
     reasons.push(reason("CATALOG_REVIEW_ARCHIVE_ONLY", "Reopen Archive Review before using this saved source for Encoding."));
@@ -198,6 +203,7 @@ function archiveReadiness(archive: Archive, checkpointRequired: boolean): Archiv
     else if (!checkpointRequired) reasons.push(
       reason("ARCHIVE_REVIEW_REQUIRED", "Review this saved source before using it for Encoding."));
   }
+  if (superseded) reasons.push(reason("REARCHIVE_SOURCE_SUPERSEDED", "An accepted Re-archive replaced this source for new Encoding."));
   if (archive.legacyCutoverPending) reasons.push(reason("ARCHIVE_STAGED", "Complete the archive migration before using this source."));
   return reasons;
 }
@@ -284,6 +290,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   readCatalog: (id: DiscRecordId, reader: Reader) => DiscCatalogState;
   readEvidence: RecordedEvidence;
   legacyEncodingSource: SQL;
+  isRearchiveSourceSuperseded: (reader: Reader, id: OriginalDiscArchiveId) => boolean;
 } & InitialPlaybackEvidence) {
   function latestReview(reader: Reader, archiveId: OriginalDiscArchiveId, sourceRevision: string, mappingId: string) {
     return reader.select({ value: archivePlaybackHistory.value }).from(archivePlaybackHistory)
@@ -293,7 +300,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   }
 
   function readProjection(id: OriginalDiscArchiveId, reader: Reader, options: {
-    preferred?: { mappingId: string; candidate: ArchivePlaybackCandidate };
+    preferred?: ReadonlyMap<string, ArchivePlaybackCandidate>;
     association?: { discRecordId: DiscRecordId | null };
     includeSelectionIds?: boolean;
   }): ArchiveEncodingSource {
@@ -325,7 +332,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       checkpoint: header && { manifestId: header.currentManifestId, revision: header.currentManifestRevision, manifestDigest: header.currentManifestDigest },
     };
     const checkpointRequired = Boolean(checkpointJob || header || evidenceInvalid);
-    const sourceReasons = archiveReadiness(archive, checkpointRequired);
+    const sourceReasons = archiveReadiness(archive, checkpointRequired, dependencies.isRearchiveSourceSuperseded(reader, id));
     const admissionReasons = checkpointRequired ? [DVD_RECOVERY_EVIDENCE_ENCODING] : [];
     if (!catalog || !catalog.completed) {
       const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, [], expected);
@@ -358,9 +365,10 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const retained = previous && canonicalJson(previous.mapping.source) === canonicalJson(mapping.source) &&
         previous.mapping.role === mapping.role && previous.mapping.mediaItemId === mapping.mediaItemId &&
         result.candidates.some(({ playback, proof }) => canonicalJson([playback, proof]) === canonicalJson([previous.playback, previous.proof]));
-      const selected = preferred?.mappingId === mapping.mappingId ? preferred.candidate : undefined;
+      const selected = preferred?.get(mapping.mappingId);
       const path = selected ?? (retained ? previous : result.automatic);
-      const bindingId = catalogDigest(["archive-playback-v1", id, expected.sourceRevision, completed.id, mapping.mappingId, path?.playback, path?.proof]);
+      const bindingId = archivePlaybackBindingId(id, expected.sourceRevision, completed.id, mapping.mappingId,
+        path?.playback && path.proof ? { playback: path.playback, proof: path.proof } : undefined);
       const playback = path?.playback;
       const inspectedTitle = inspectedTitles.get(mapping.source.layoutTitleId);
       const matches = playback && inspectedTitle ? legacySelections.filter((selection) =>
@@ -395,7 +403,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   }
 
   function read(id: OriginalDiscArchiveId, reader: Reader,
-    preferred?: { mappingId: string; candidate: ArchivePlaybackCandidate },
+    preferred?: ReadonlyMap<string, ArchivePlaybackCandidate>,
     association?: { discRecordId: DiscRecordId | null },
   ): ArchivePlaybackSnapshot {
     return readProjection(id, reader, { preferred, association }).playback;
@@ -537,7 +545,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
           throw new ArchivePlaybackError(result.blockingReasons.length ? "PLAYBACK_BINDING_UNRESOLVED" : "STALE_ARCHIVE_REVIEW",
             reasons[0]!.message, { current: result.expected, affectedIds: result.affectedIds, reasons });
         }
-        const reviewed = read(id, transaction, { mappingId: request.mappingId, candidate });
+        const reviewed = read(id, transaction, new Map([[request.mappingId, candidate]]));
         const decision = record(transaction, id, reviewed, reviewed.items.find((item) => item.mapping.mappingId === request.mappingId)!, timestamp, mutationKey);
         return { schemaVersion: 1 as const, originalDiscArchiveId: id, decision };
       });
@@ -545,6 +553,14 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   };
   return {
     access, snapshot, read,
+    readEncoding: (id: OriginalDiscArchiveId, reader: Reader) => readProjection(id, reader, { includeSelectionIds: true }),
+    recordAdoptedBindings(transaction: Transaction, id: OriginalDiscArchiveId,
+      bindings: readonly (ArchivePlaybackCandidate & { mappingId: string })[], timestamp: Date) {
+      const reviewed = read(id, transaction, new Map(bindings.map((binding) => [binding.mappingId, binding])));
+      for (const item of reviewed.items) {
+        record(transaction, id, reviewed, item, timestamp, "rearchive-acceptance");
+      }
+    },
     retain(transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, previous?: ArchivePlaybackSnapshot) {
       let current: ArchivePlaybackSnapshot;
       try {

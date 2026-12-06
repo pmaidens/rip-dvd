@@ -41,6 +41,7 @@ export async function archiveReviewDecisionRoute(
   operation: "preview" | "commit",
   getAccess = getDataAccess,
   getTrustedOrigin = () => loadConfig().webTrustedOrigin,
+  getMediaLibraryPath = () => loadConfig().mediaLibraryPath,
 ) {
   return runTrustedMutationRoute(request, {
     method: "POST", getTrustedOrigin, notFoundError: "Archive Review not found.", unavailableError: ARCHIVE_REVIEW_UNAVAILABLE,
@@ -52,8 +53,8 @@ export async function archiveReviewDecisionRoute(
       const input: unknown = await request.json().catch(() => null);
       const operations = createApplicationOperations(getAccess());
       return noStoreJsonResponse(operation === "preview"
-        ? operations.previewArchiveReview(id, input)
-        : await operations.commitArchiveReview(id, input));
+        ? operations.previewArchiveReview(id, input, getMediaLibraryPath)
+        : await operations.commitArchiveReview(id, input, getMediaLibraryPath));
     } catch (error) {
       return archiveReviewFailure(error);
     }

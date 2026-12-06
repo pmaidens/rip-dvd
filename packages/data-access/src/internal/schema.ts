@@ -1,3 +1,4 @@
+import type { ArchiveReviewRearchiveDecision, ArchiveReviewRearchivePlan } from "../archive-review-rearchive.js";
 import type { ArchivePlaybackHistoryItem } from "../archive-playback.js";
 import type { DiscCatalogProposal, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
 import type { DiscIdentificationLookup, DiscIdentificationLookupReason, DiscIdentificationMatchEvidence } from "../disc-identification-lookup.js";
@@ -1171,6 +1172,19 @@ export const archivePlaybackHistory = sqliteTable("archive_playback_history", {
   index("archive_playback_history_archive_idx").on(table.archiveId, table.sequence),
   index("archive_playback_history_reviewed_idx").on(table.archiveId, table.sourceRevision, table.mappingId, table.reviewed, table.sequence),
   index("archive_playback_history_binding_idx").on(sql`json_extract(${table.value}, '$.binding.id')`, table.sequence),
+]);
+
+export const archiveReviewRearchivePlans = sqliteTable("archive_review_rearchive_plans", {
+  freshArchiveId: text("fresh_archive_id").$type<OriginalDiscArchiveId>().notNull().primaryKey()
+    .references(() => originalDiscArchives.id, { onDelete: "restrict" }),
+  sourceArchiveId: text("source_archive_id").$type<OriginalDiscArchiveId>().notNull()
+    .references(() => originalDiscArchives.id, { onDelete: "restrict" }),
+  plan: text("plan", { mode: "json" }).$type<ArchiveReviewRearchivePlan>().notNull(),
+  decision: text("decision", { mode: "json" }).$type<ArchiveReviewRearchiveDecision>(),
+}, (table) => [
+  check("archive_review_rearchive_plans_fresh_archive_id_not_null", sql`${table.freshArchiveId} is not null`),
+  uniqueIndex("archive_review_rearchive_accepted_source_idx").on(table.sourceArchiveId)
+    .where(sql`${table.decision} is not null`),
 ]);
 
 export const legacyCatalogLayouts = sqliteTable("legacy_catalog_layouts", {

@@ -11,6 +11,7 @@ import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { ArchiveReviewDamageDecision, DamageDecisionPaths } from "./archive-review-damage-decision";
+import { ArchiveReviewRearchive } from "./archive-review-rearchive";
 import { DecisionRejection, postDecision } from "./archive-review-request";
 import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
 import { DamagePreviewReview } from "./damage-preview-review";
@@ -458,6 +459,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         </div>
       </section>
 
+      {review.rearchive && <ArchiveReviewRearchive api={api} review={review} refresh={read.reload} stale={stale} />}
       <ReviewDecision api={api} review={review} refresh={read.reload} stale={stale} />
 
       <section className={styles.panel} aria-labelledby="archive-review-checkpoint">
