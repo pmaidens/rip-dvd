@@ -133,14 +133,15 @@ test("reuses an extra and saves overlapping chapters after reviewing the coverag
     await form.getByLabel("Last chapter").fill("4");
     await form.getByRole("button", { name: "Save draft" }).click();
     await expect(page.getByRole("region", { name: "Draft dispositions" }).first()).toContainText("Synthetic River Interview · Chapters 2–4");
-    const archive = access.archiveJobs.publish(job, {
+    const { originalDiscArchiveId: archiveId } = access.archiveJobs.publish(job, {
       archivePath: resolve(browserDataRoot, "originals", `synthetic-river-${info.project.name}.iso`), sizeBytes: 4096,
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-river-archive"),
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
     });
+    if (!archiveId) throw new Error("Missing synthetic saved archive");
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
     await page.getByRole("link", { name: "Resume Cataloging" }).click();
-    await expect(page.getByRole("link", { name: "View saved archive" })).toHaveAttribute("href", `/discs/archives/${archive.originalDiscArchiveId}`);
+    await expect(page.getByRole("link", { name: "View saved archive" })).toHaveAttribute("href", `/discs/archives/${archiveId}`);
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
     await edit.click();
     await form.getByLabel("Role").selectOption("trailer");
@@ -163,10 +164,10 @@ test("reuses an extra and saves overlapping chapters after reviewing the coverag
     await expect(page.getByText("Movie Catalog completed.")).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}`));
     access.catalog.createDiscSelection({
-      originalDiscArchiveId: archive.originalDiscArchiveId, mediaItemId: extra.id,
+      originalDiscArchiveId: archiveId, mediaItemId: extra.id,
       sourceIdentity: { kind: "dvd_chapters", titleNumber: 1, chapterStart: 2, chapterEnd: 4 },
     });
-    const reviewedArchive = access.catalog.listOriginalDiscArchives({ ids: [archive.originalDiscArchiveId] })[0]!;
+    const reviewedArchive = access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!;
     access.catalog.completeCatalogReview(reviewedArchive.id, reviewedArchive.updatedAt, "reviewed_with_selections");
     await page.getByRole("button", { name: "Correct Disc Catalog" }).click();
     await page.getByRole("button", { name: "Open correction draft" }).click();
@@ -192,7 +193,7 @@ test("reuses an extra and saves overlapping chapters after reviewing the coverag
     await expect(priorBinding).not.toContainText("Review this exact playback path");
     await expect(newBinding).toContainText("Review this exact playback path and Media Item for this saved source.");
     await expect(preview.getByRole("link", { name: "Review saved archive" }))
-      .toHaveAttribute("href", `/discs/archives/${archive.originalDiscArchiveId}/review`);
+      .toHaveAttribute("href", `/discs/archives/${archiveId}/review`);
     await capture(page, info, "movie-playback-preview");
     await preview.getByRole("button", { name: "Cancel preview" }).click();
   } finally {
