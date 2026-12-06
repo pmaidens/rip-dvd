@@ -298,14 +298,23 @@ export function DiscIntakeCandidate() {
     const readLocation = () => {
       if (editing.current) return;
       const url = new URL(window.location.href);
-      const returnFocus = url.searchParams.get("focus");
+      const fragment = new URLSearchParams(url.hash.slice(1));
+      const returnFragment = fragment.get("focus") ? fragment : null;
+      const parameters = returnFragment ?? url.searchParams;
+      const returnFocus = parameters.get("focus");
+      const drive = parameters.get("drive");
       const focus = returnFocus ?? window.history.state?.[focusKey] ?? null;
-      const cursor = url.searchParams.get("previousCursor") ?? window.history.state?.[previousCursorKey] ?? undefined;
+      const cursor = parameters.get("previousCursor") ?? window.history.state?.[previousCursorKey] ?? undefined;
       const returningToPrevious = focus?.startsWith("previous:");
       setPreviousReturn(returningToPrevious ? { focus, cursor } : null);
-      setSelection({ explicit: url.searchParams.get("drive"), remembered: rememberedDrive() });
+      setSelection({ explicit: drive, remembered: rememberedDrive() });
       focusToRestore.current = returningToPrevious ? null : focus;
       if (returnFocus) {
+        if (returnFragment) {
+          url.hash = "";
+          if (drive === null) url.searchParams.delete("drive");
+          else url.searchParams.set("drive", drive);
+        }
         url.searchParams.delete("focus");
         url.searchParams.delete("previousCursor");
         window.history.replaceState({ ...window.history.state, [focusKey]: returnFocus, [previousCursorKey]: cursor }, "", url);

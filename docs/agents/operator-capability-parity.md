@@ -35,7 +35,10 @@ publication wins the race. The legacy dashboard and CLI forms keep their
 existing unreviewed inputs. The Archive activity page at `/discs/activity`
 retains those dashboard controls and the recent preservation and Recovery
 views. The primary Disc intake route is `/discs`. Old `/discs/candidate`
-bookmarks redirect with their query parameters.
+bookmarks redirect with their query parameters. Detail links back to Disc
+intake carry the drive, focus target and optional history cursor in the URL
+fragment. Intake restores that context and writes the selected drive to the
+query. It also accepts existing query-based return links.
 
 ## Capability inventory
 

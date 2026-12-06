@@ -20,7 +20,8 @@ export function intakeHref(driveId: string | undefined, focus: string, previousC
   const params = new URLSearchParams({ focus });
   if (previousCursor) params.set("previousCursor", previousCursor);
   if (driveId) params.set("drive", driveId);
-  return `/discs?${params}`;
+  // The client router can reuse a cached query during navigation. It preserves the requested fragment.
+  return `/discs#${params}`;
 }
 
 export type ArchiveDetailKind = "archive-requests" | "original-disc-archives";

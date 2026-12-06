@@ -51,7 +51,8 @@ for (const width of [390, 820, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     const access = await openFixture();
     try {
-      const { drive, disc, inspection, label, isoBytes } = await insertDisc(access, String(width));
+      const variant = `${width}-${info.retry}-${info.repeatEachIndex}`;
+      const { drive, disc, inspection, label, isoBytes } = await insertDisc(access, variant);
       await page.goto(`/discs?drive=${drive.id}`);
       const actions = page.getByRole("group", { name: "Disc intake actions" });
       const requestArchive = actions.getByRole("button", { name: "Request archive", exact: true });
@@ -124,7 +125,7 @@ for (const width of [390, 820, 1440]) {
         await expect(page.getByRole("link", { name: "Back to Overview" })).toBeVisible();
       }
       await actions.getByRole("button", { name: "Cancel archive", exact: true }).click();
-      const archivePath = resolve("test-results/catalog-review-browser-data/originals", `synthetic-archiving-${width}.iso`);
+      const archivePath = resolve("test-results/catalog-review-browser-data/originals", `synthetic-archiving-${variant}.iso`);
       writeFileSync(archivePath, isoBytes);
       const { createCleanReadArchiveIntegrityEvidence, createNormalDvdArchiveBoundaryEvidence } = await import("@rip-dvd/data-access");
       const published = access.archiveJobs.publish(saving, {

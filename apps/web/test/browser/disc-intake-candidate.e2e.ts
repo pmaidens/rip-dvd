@@ -300,6 +300,20 @@ test("returns focus to the drive heading when a replacement changes a focused wo
   await expect(selected(page, 2)).toBeFocused();
 });
 
+test("uses the return link drive and focus even when the router keeps an older query", async ({ page }) => {
+  await controlObservations(page);
+  const request = page.getByRole("link", { name: "View Archive Request" });
+  const focus = new URLSearchParams({ focus: "archive:synthetic-request", drive: "synthetic-b" });
+
+  await page.goto(`${intake}?drive=synthetic-a#${focus}`);
+  await expect(request).toBeFocused();
+  await expect(page).toHaveURL(`${intake}?drive=synthetic-b`);
+
+  await page.goto(`${intake}?${focus}`);
+  await expect(request).toBeFocused();
+  await expect(page).toHaveURL(`${intake}?drive=synthetic-b`);
+});
+
 test("honors explicit links over per-tab memory and handles absent, single and zero drives", async ({ page, context }) => {
   const backend = await controlObservations(page);
   await page.goto(intake);
