@@ -2027,6 +2027,7 @@ it("discovers commands and rejects unsupported invocations without opening SQLit
       "legacy-catalog-migration",
       "disc-catalog",
       "disc-identification",
+      "release",
       "artwork",
       "artwork-language",
       "optical-drive-order",
