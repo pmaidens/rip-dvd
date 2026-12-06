@@ -43,11 +43,22 @@ it("keeps the prior source eligible until the saved plan is explicitly accepted"
   const { access, archive, profile, pair } = await seedReviewedMovieEncoding(cli);
   try {
     const freshId = await saveFreshSource(cli, access, archive.id);
-    const { binding, show, decision, preview, savePlan } = await workflow(cli, archive.id, freshId);
+    const { plan, binding, show, decision, preview, savePlan } = await workflow(cli, archive.id, freshId);
     const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
+    const failedOutput = join(cli.mediaLibraryPath, "synthetic-failed.mkv");
+    const priorEncode = await cli.run(["encode-enqueue", "--key", "synthetic-prior-failure", "--encoding-profile-id", profile.id,
+      "--output-path", failedOutput, ...encodePairArgs(pair)]);
+    expect(priorEncode.exitCode).toBe(0);
+    const failed = access.encodeJobs.fail(access.encodeJobs.claimNext("synthetic-failed-worker")!, "Synthetic failure");
+    const firstSave = await preview(plan);
     const acceptance = await savePlan();
+    expect(await decision("commit", firstSave, "synthetic-competing-plan-save"))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "STALE_REARCHIVE_PLAN" } } });
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [pair] } });
     expect(await show()).toMatchObject({ rearchive: { planCurrent: true, decision: null } });
+    expect(await decision("preview", acceptance)).toMatchObject({ exitCode: 0, result: {
+      work: { failedOutputReservationsToRelease: [failed.id] },
+    } });
     const commit = await preview(acceptance);
     expect(await decision("commit", { ...commit, acknowledge: false }, "synthetic-unconfirmed")).toMatchObject({ exitCode: 2 });
     const accepted = await decision("commit", commit, "synthetic-rearchive-accept");
@@ -61,6 +72,8 @@ it("keeps the prior source eligible until the saved plan is explicitly accepted"
     expect(await decision("commit", { ...commit, planRevision: "a".repeat(64) }, "synthetic-rearchive-accept"))
       .toMatchObject({ exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } } });
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [{ bindingId: binding.id }] } });
+    expect(await cli.run(["encode-enqueue", "--key", "synthetic-use-released-path", "--encoding-profile-id", profile.id,
+      "--output-path", failedOutput, ...encodePairArgs({ ...pair, bindingId: binding.id })])).toMatchObject({ exitCode: 0 });
     expect(await cli.run(["encode-enqueue", "--key", "synthetic-block-retired-source", "--encoding-profile-id", profile.id,
       "--output-path", join(cli.mediaLibraryPath, "retired.mkv"), ...encodePairArgs(pair)]))
       .toMatchObject({ exitCode: 2, result: { error: { code: "REARCHIVE_SOURCE_SUPERSEDED" } } });
@@ -115,6 +128,8 @@ it("queues only explicitly reviewed replacements and preserves the original jobs
       replacementEncodeJobs: [{ predecessorEncodeJobId: historical.id, bindingId: binding.id }],
     } } });
     expect(await decision("commit", commit, "synthetic-replace-selected")).toEqual(accepted);
+    expect(await cli.run(["archive-review", "commit", freshId, "--key", "synthetic-replace-selected", "--json", JSON.stringify(commit)],
+      undefined, undefined, { mediaLibraryPath: () => join(cli.mediaLibraryPath, "relocated") })).toEqual(accepted);
     const { id } = (accepted.result as { decision: { replacementEncodeJobs: { id: EncodeJobId }[] } }).decision.replacementEncodeJobs[0]!;
     const job = (jobId: EncodeJobId) => cli.run(["inspect", "encode-jobs", jobId]);
     expect(await job(id)).toMatchObject({ exitCode: 0, result: { item: {

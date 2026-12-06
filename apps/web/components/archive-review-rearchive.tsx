@@ -161,6 +161,9 @@ export function ArchiveReviewRearchive({ api, review, stale, refresh }: {
           {work.affectedEncodeJobs.length > 0 && <p>
             Cancellation will be requested for {work.affectedEncodeJobs.length} queued or running Encode Jobs on the prior source.
           </p>}
+          {work.failedOutputReservationsToRelease.length > 0 && <p>
+            Failed Encode Job reservations to release: {work.failedOutputReservationsToRelease.length}.
+          </p>}
           {work.availableReplacements.length > 0 && <fieldset className={styles.rearchiveReplacements} disabled={working || pendingKey !== null}>
             <legend>Optional replacement Encode Jobs</legend>
             {work.availableReplacements.map((job) => {

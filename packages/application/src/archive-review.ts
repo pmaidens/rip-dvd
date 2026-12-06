@@ -28,7 +28,7 @@ import { inspectArchiveEvidence, InvalidArchiveEvidenceInputError } from "./arch
 import { commitArchiveDamageDecision, describeArchiveDamageActions, previewArchiveDamageDecision } from "./archive-review-damage-decision.js";
 import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
 import { findInitialArchiveJob, readRecoveryHistory, readRecordedArchiveCheckpoint } from "./archive-investigation.js";
-import { mediaOutputPath } from "./media-output-path.js";
+import { mediaOutputPath, parseMediaOutputPath } from "./media-output-path.js";
 import { parseCatalogReviewCursor, readCatalogReviewPage } from "./catalog-review-page.js";
 import { describeArchiveReviewChoiceAvailability } from "./catalog-review-workflow.js";
 import { inspectCatalogTitleDamage, InvalidCatalogTitleDamageInputError, StaleCatalogTitleDamageCursorError } from "./catalog-title-damage.js";
@@ -476,7 +476,7 @@ function parsePlaybackPath(value: unknown) {
     chapterStart: chapterStart as number | null, chapterEnd: chapterEnd as number | null };
 }
 
-function parseRearchive(input: unknown, committing: boolean, getMediaLibraryPath?: () => string): ArchiveReviewRearchiveRequest | null {
+function parseRearchive(input: unknown, committing: boolean): ArchiveReviewRearchiveRequest | null {
   if (!input || typeof input !== "object" || !("action" in input) ||
     (input.action !== "save_rearchive_plan" && input.action !== "accept_rearchive")) return null;
   const action = input.action;
@@ -487,7 +487,7 @@ function parseRearchive(input: unknown, committing: boolean, getMediaLibraryPath
   const revisions = record(body.expected, ["prior", "fresh"]);
   const expected = { prior: parseDamageExpected(revisions.prior), fresh: parseDamageExpected(revisions.fresh) };
   if (action === "save_rearchive_plan") {
-    if (!Array.isArray(body.bindings) || body.bindings.length === 0 || body.bindings.length > 1000) {
+    if (!Array.isArray(body.bindings) || body.bindings.length === 0) {
       invalid("Select proved playback paths for the fresh Disc Catalog.");
     }
     const bindings = body.bindings.map((value: unknown) => {
@@ -502,18 +502,25 @@ function parseRearchive(input: unknown, committing: boolean, getMediaLibraryPath
     !Array.isArray(replacementEncodes) || replacementEncodes.length > 100) {
     invalid("Provide the saved plan revision and up to 100 selected replacements.");
   }
-  const mediaLibraryPath = replacementEncodes.length > 0 ? getMediaLibraryPath?.() ?? "" : "";
   return { action, sourceArchiveId, expected, planRevision, replacementEncodes: replacementEncodes.map((value: unknown) => {
     const { predecessorEncodeJobId, bindingId, encodingProfileId, outputPath, priority } =
       record(value, ["predecessorEncodeJobId", "bindingId", "encodingProfileId", "outputPath", "priority"]);
-    const path = mediaOutputPath(outputPath, mediaLibraryPath);
+    const path = parseMediaOutputPath(outputPath);
     if (!validReference(predecessorEncodeJobId) || !validReference(bindingId) || !validReference(encodingProfileId) ||
       path === null || (priority !== undefined && (typeof priority !== "number" || !Number.isSafeInteger(priority)))) {
-      invalid("Each replacement needs a predecessor, fresh binding, profile and MKV path inside the media library.");
+      invalid("Each replacement needs a predecessor, fresh binding, profile and absolute MKV output path.");
     }
     return { predecessorEncodeJobId: predecessorEncodeJobId as EncodeJobId, bindingId, encodingProfileId: encodingProfileId as EncodingProfileId,
       outputPath: path, priority: priority as number | undefined };
   }) };
+}
+
+function validateRearchiveDestinations(request: ArchiveReviewRearchiveRequest, getMediaLibraryPath?: () => string) {
+  if (request.action !== "accept_rearchive" || request.replacementEncodes.length === 0) return;
+  const library = getMediaLibraryPath?.() ?? "";
+  if (request.replacementEncodes.some(({ outputPath }) => mediaOutputPath(outputPath, library) === null)) {
+    invalid("Replacement output paths must be inside the media library.");
+  }
 }
 
 function stale(id: OriginalDiscArchiveId, current: ReturnType<typeof readSource>["expected"]) {
@@ -528,8 +535,9 @@ function previewToken(id: OriginalDiscArchiveId, choice: ReturnType<typeof parse
 
 export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown, getMediaLibraryPath?: () => string) {
   const id = validateArchiveId(archiveId);
-  const rearchive = parseRearchive(input, false, getMediaLibraryPath);
-  if (rearchive) return access.archiveReviewRearchive.preview(id, rearchive);
+  const rearchive = parseRearchive(input, false);
+  if (rearchive) return access.archiveReviewRearchive.preview(id, rearchive,
+    () => validateRearchiveDestinations(rearchive, getMediaLibraryPath));
   if (input && typeof input === "object" && "action" in input && "expected" in input &&
     (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {
     return previewArchiveDamageDecision(access, id, input.action, parseDamageExpected(input.expected), input);
@@ -554,14 +562,15 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
 
 export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown, ownership?: ArchiveImageOwnership, getMediaLibraryPath?: () => string) {
   const id = validateArchiveId(archiveId);
-  const rearchive = parseRearchive(input, true, getMediaLibraryPath);
+  const rearchive = parseRearchive(input, true);
   if (rearchive) {
     const body = input as Record<string, unknown>;
     const key = parseMutationKey(body.mutationKey);
     if (body.acknowledge !== true || typeof body.previewToken !== "string" || !/^[a-f0-9]{64}$/.test(body.previewToken)) {
       invalid("Confirm the preview for this Re-archive decision.");
     }
-    return access.archiveReviewRearchive.commit(id, rearchive, key, body.previewToken);
+    return access.archiveReviewRearchive.commit(id, rearchive, key, body.previewToken,
+      () => validateRearchiveDestinations(rearchive, getMediaLibraryPath));
   }
   if (input && typeof input === "object" && "action" in input && "expected" in input &&
     (input.action === "accept_title_damage" || input.action === "withdraw_title_damage")) {

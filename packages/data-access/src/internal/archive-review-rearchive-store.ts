@@ -58,7 +58,7 @@ export function createArchiveReviewRearchiveAccess(database: Database, dependenc
   planWork: (reader: Reader, context: RearchiveReviewContext, plan: ArchiveReviewRearchivePlan,
     replacements: RearchiveDecisionRequest["replacementEncodes"]) => RearchiveWorkPreview;
   adopt: (transaction: Transaction, context: RearchiveReviewContext, plan: ArchiveReviewRearchivePlan, work: RearchiveWorkPreview,
-    timestamp: Date) => Pick<ArchiveReviewRearchiveDecision, "affectedEncodeJobs" | "replacementEncodeJobs">;
+    timestamp: Date) => Pick<ArchiveReviewRearchiveDecision, "affectedEncodeJobs" | "replacementEncodeJobs" | "releasedFailedOutputReservations">;
 }) {
   function contextFor(reader: Reader, id: OriginalDiscArchiveId): RearchiveReviewContext | null {
     const fresh = findArchive(reader, id);
@@ -142,7 +142,8 @@ export function createArchiveReviewRearchiveAccess(database: Database, dependenc
         }
       }
     }
-    const previewToken = reasons.length === 0 && plan ? catalogDigest([id, request, plan, work]) : null;
+    const previewToken = reasons.length === 0 && plan
+      ? catalogDigest([id, request, plan, saved?.plan.revision ?? null, work]) : null;
     return { context, result: { schemaVersion: 1 as const, originalDiscArchiveId: id,
       action: request.action, ...current, plan, work, previewToken,
       requiresAcknowledgement: previewToken !== null, blockingReasons: reasons } };
@@ -153,10 +154,15 @@ export function createArchiveReviewRearchiveAccess(database: Database, dependenc
     snapshot,
     access: {
       read: (id: OriginalDiscArchiveId) => database.transaction((transaction) => read(transaction, id)),
-      preview: (id: OriginalDiscArchiveId, request: ArchiveReviewRearchiveRequest) =>
-        database.transaction((transaction) => evaluate(transaction, id, request).result),
-      commit(id: OriginalDiscArchiveId, request: ArchiveReviewRearchiveRequest, mutationKey: string, previewToken: string) {
+      preview: (id: OriginalDiscArchiveId, request: ArchiveReviewRearchiveRequest, validateDestinations: () => void) =>
+        database.transaction((transaction) => {
+          validateDestinations();
+          return evaluate(transaction, id, request).result;
+        }),
+      commit(id: OriginalDiscArchiveId, request: ArchiveReviewRearchiveRequest, mutationKey: string, previewToken: string,
+        validateDestinations: () => void) {
         return runKeyedWrite(database, mutationKey, `archive_review.${request.action}`, { id, request, previewToken }, (transaction, timestamp) => {
+          validateDestinations();
           const { context, result } = evaluate(transaction, id, request);
           const { plan, work, blockingReasons } = result;
           if (!plan || result.previewToken !== previewToken) {

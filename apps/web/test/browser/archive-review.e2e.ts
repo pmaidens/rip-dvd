@@ -389,6 +389,11 @@ test("saves the fresh-source plan before explicitly accepting a selected replace
     await page.keyboard.press("Enter");
     const plan = page.getByRole("dialog", { name: "Save fresh-source plan" });
     await expect(plan.getByText(`${title} · Title 1, angle 1`)).toBeVisible();
+    const capture = process.env.RIP_DVD_REARCHIVE_SCREENSHOTS;
+    if (capture) {
+      mkdirSync(capture, { recursive: true });
+      await plan.screenshot({ path: resolve(capture, `fresh-source-plan-${info.project.name}.png`), animations: "disabled" });
+    }
     await page.keyboard.press("Escape");
     await expect(planButton).toBeFocused();
     await planButton.click();
@@ -406,14 +411,12 @@ test("saves the fresh-source plan before explicitly accepting a selected replace
     await expect(acceptance.getByRole("button", { name: "Accept Re-archive" })).toHaveCount(0);
     await acceptance.getByRole("button", { name: "Preview selected replacements" }).click();
     await expect(acceptance.getByText("1 replacement Encode Jobs selected.", { exact: true })).toBeVisible();
-    const capture = process.env.RIP_DVD_REARCHIVE_SCREENSHOTS;
-    if (capture) {
-      mkdirSync(capture, { recursive: true });
-      await acceptance.screenshot({ path: resolve(capture, `rearchive-acceptance-${info.project.name}.png`), animations: "disabled" });
-    }
     await acceptance.getByRole("button", { name: "Accept Re-archive" }).click();
     await expect(region.getByText("Fresh source accepted. New Encoding from the prior archive is blocked.")).toBeVisible();
     await expect(region.getByText("Replacement Encode Jobs queued: 1", { exact: true })).toBeVisible();
+    if (capture) {
+      await region.screenshot({ path: resolve(capture, `rearchive-accepted-${info.project.name}.png`), animations: "disabled" });
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
   } finally {
     access.close();

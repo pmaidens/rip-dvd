@@ -12617,7 +12617,7 @@ export function createDataAccessInternal(
         selections.set(selectionId, [...(selections.get(selectionId) ?? []), fresh.bindingId]);
       }
     }
-    const rows = reader.all<{ sourceId: DiscSelectionId; jobId: EncodeJobId }>(sql`
+    const rows = reader.all<{ sourceId: DiscSelectionId; jobId: EncodeJobId; hasReplacement: number }>(sql`
       with recursive lineage(source_id, selection_id) as (
         select value, value from json_each(${JSON.stringify([...selections.keys()])})
         union
@@ -12625,20 +12625,20 @@ export function createDataAccessInternal(
         from lineage join disc_selection_supersessions as supersessions
           on supersessions.replacement_disc_selection_id = lineage.selection_id
       )
-      select lineage.source_id as sourceId, predecessor.id as jobId
-      from lineage join encode_jobs as predecessor on predecessor.disc_selection_id = lineage.selection_id
-      where not exists (
+      select lineage.source_id as sourceId, predecessor.id as jobId, exists (
         select 1 from encode_jobs as replacement where replacement.predecessor_encode_job_id = predecessor.id
-      )
+      ) as hasReplacement
+      from lineage join encode_jobs as predecessor on predecessor.disc_selection_id = lineage.selection_id
       order by predecessor.created_at, predecessor.id, lineage.source_id
     `);
-    const byJob = new Map<EncodeJobId, Set<string>>();
-    for (const { sourceId, jobId } of rows) {
-      const bindings = byJob.get(jobId) ?? new Set<string>();
-      for (const bindingId of selections.get(sourceId) ?? []) bindings.add(bindingId);
-      byJob.set(jobId, bindings);
+    const byJob = new Map<EncodeJobId, { bindingIds: Set<string>; hasReplacement: boolean }>();
+    for (const { sourceId, jobId, hasReplacement } of rows) {
+      const record = byJob.get(jobId) ?? { bindingIds: new Set<string>(), hasReplacement: hasReplacement === 1 };
+      for (const bindingId of selections.get(sourceId) ?? []) record.bindingIds.add(bindingId);
+      byJob.set(jobId, record);
     }
-    return [...byJob].map(([id, bindingIds]) => ({ job: requireEncodeJob(reader, id), bindingIds: [...bindingIds] }));
+    return [...byJob].map(([id, { bindingIds, hasReplacement }]) =>
+      ({ job: requireEncodeJob(reader, id), bindingIds: [...bindingIds], hasReplacement }));
   }
 
   function planArchiveReviewRearchiveWork(reader: CatalogReader, { prior, source }: RearchiveReviewContext,
@@ -12649,7 +12649,10 @@ export function createDataAccessInternal(
       .orderBy(asc(encodeJobs.createdAt), asc(encodeJobs.id)).all()
       .flatMap(({ id, status, updatedAt }) => status === "queued" || status === "running"
         ? [{ id, status, revision: updatedAt.toISOString() }] : []);
-    const predecessors = rearchivePredecessors(reader, prior, plan);
+    const lineageJobs = rearchivePredecessors(reader, prior, plan);
+    const predecessors = lineageJobs.filter(({ hasReplacement }) => !hasReplacement);
+    const failedOutputReservationsToRelease = lineageJobs.filter(({ job }) => job.status === "failed" &&
+      isEncodeJobSafelyTerminal(job) && job.reservesOutputPath && !job.replaceExistingOutput).map(({ job }) => job.id);
     const byId = new Map(predecessors.map((item) => [item.job.id, item]));
     const profiles = predecessors.length > 0
       ? reader.select().from(encodingProfiles).where(eq(encodingProfiles.mediaDomain, "dvd_video"))
@@ -12677,7 +12680,7 @@ export function createDataAccessInternal(
       paths.add(validated.outputPath);
       return { ...replacement, replacesExistingOutput: validated.replacesExistingOutput };
     });
-    return { affectedEncodeJobs, replacementEncodes,
+    return { affectedEncodeJobs, replacementEncodes, failedOutputReservationsToRelease,
       replacementProfiles: profiles.filter(({ id }) => activeProfiles.has(id) || priorProfiles.has(id))
         .map(({ id, displayName }) => ({ id, displayName, active: activeProfiles.has(id) })),
       availableReplacements: predecessors.map(({ job, bindingIds }) => ({
@@ -12770,7 +12773,12 @@ export function createDataAccessInternal(
           { bindingId, completedRevisionId });
         return { id: job.id, predecessorEncodeJobId: job.predecessorEncodeJobId, bindingId };
       });
-      return { affectedEncodeJobs, replacementEncodeJobs };
+      const releasedFailedOutputReservations = work.failedOutputReservationsToRelease;
+      if (releasedFailedOutputReservations.length > 0) {
+        transaction.update(encodeJobs).set({ reservesOutputPath: false, updatedAt: timestamp })
+          .where(sql`${encodeJobs.id} in (select value from json_each(${JSON.stringify(releasedFailedOutputReservations)}))`).run();
+      }
+      return { affectedEncodeJobs, replacementEncodeJobs, releasedFailedOutputReservations };
     },
   });
   const seasonWorkspace = createSeasonWorkspaceReads(

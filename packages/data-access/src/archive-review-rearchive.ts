@@ -26,6 +26,7 @@ export interface ArchiveReviewRearchivePlan extends RearchiveReviewScope {
 }
 
 export interface RearchiveWorkPreview {
+  failedOutputReservationsToRelease: readonly EncodeJobId[];
   affectedEncodeJobs: readonly { id: EncodeJobId; status: "queued" | "running"; revision: string }[];
   availableReplacements: readonly {
     predecessorEncodeJobId: EncodeJobId;
@@ -47,6 +48,7 @@ export interface ArchiveReviewRearchiveDecision {
   plan: ArchiveReviewRearchivePlan;
   recordedAt: string;
   affectedEncodeJobs: readonly { id: EncodeJobId; status: string }[];
+  releasedFailedOutputReservations: readonly EncodeJobId[];
   replacementEncodeJobs: readonly { id: EncodeJobId; predecessorEncodeJobId: EncodeJobId | null; bindingId: string }[];
 }
 
