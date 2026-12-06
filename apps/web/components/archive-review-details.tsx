@@ -296,7 +296,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         <h2 id="archive-review-cataloging">Cataloging and playback</h2>
         <dl className={styles.facts}>
           <div><dt>Disc Record association</dt><dd>{review.association.state}</dd></div>
-          <div><dt>Cataloging</dt><dd>{review.cataloging.state}</dd></div>
+          <div><dt>Cataloging</dt><dd>{words(review.cataloging.state)}</dd></div>
           <div><dt>Playback binding</dt><dd>{review.binding.state}</dd></div>
         </dl>
         <Reasons reasons={[...review.association.reasons, ...review.cataloging.reasons, ...review.binding.reasons]} />

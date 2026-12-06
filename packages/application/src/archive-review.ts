@@ -107,10 +107,14 @@ function readCataloging(snapshot: ConsistentReadAccess, id: OriginalDiscArchiveI
   const completedRevisionId = catalog?.completed?.id ?? null;
   const draftRevisionId = catalog?.draft?.id ?? null;
   const cataloging = {
-    state: completedRevisionId ? "completed" : draftRevisionId ? "draft" : "missing",
+    state: catalog?.reviewRequired ? "needs_mapping_review"
+      : draftRevisionId ? "draft" : completedRevisionId ? "completed" : "missing",
     completedRevisionId,
     draftRevisionId,
-    reasons: completedRevisionId ? [] : [{
+    reasons: catalog?.reviewRequired ? [{
+      code: "MAPPING_REVIEW_REQUIRED",
+      message: "Review the Disc Catalog against the current Disc Identification and title layout.",
+    }] : completedRevisionId ? [] : [{
       code: "CATALOGING_INCOMPLETE",
       message: discRecordId
         ? "Complete the Disc Catalog to review playback bindings."
@@ -127,7 +131,9 @@ function readCataloging(snapshot: ConsistentReadAccess, id: OriginalDiscArchiveI
       }] };
   const binding = { state: "unresolved" as const, reasons: [{
     code: "PLAYBACK_BINDING_UNRESOLVED",
-    message: completedRevisionId
+    message: catalog?.reviewRequired
+      ? "Resolve the Disc Catalog mapping review before assessing this source's playback binding."
+      : completedRevisionId
       ? "No compatible playback binding has been proved for this source."
       : "Playback binding requires a completed Disc Catalog.",
   }] };

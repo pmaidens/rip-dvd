@@ -66,11 +66,17 @@ it("binds decision previews to the saved checkpoint and replays a committed choi
     db.prepare("UPDATE archive_recoveries SET status = 'running' WHERE original_disc_archive_id = ?").run(archive.id);
   });
   withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+    const assessmentId = `dvd-structural-assessment:${"f".repeat(64)}`;
+    db.prepare(`INSERT INTO dvd_structural_assessments (
+      id, original_disc_archive_id, manifest_id, manifest_revision, manifest_digest, accepted_end_lba_exclusive, policy_version,
+      validity, findings, created_at
+    ) VALUES (?, ?, ?, 1, ?, ?, 'dvd-structural-assessment-v1', 'unknown', '[{},{},{}]', 1)`)
+      .run(assessmentId, archive.id, manifest.id, manifest.manifestDigest, manifest.acceptedEndLbaExclusive);
     db.prepare(`INSERT INTO dvd_structural_check_attempts (
       original_disc_archive_id, manifest_id, manifest_revision, manifest_digest, accepted_end_lba_exclusive,
       outcome, assessment_id, findings, created_at
-    ) VALUES (?, ?, 1, ?, ?, 'completed', 'synthetic-missing-assessment', '[{},{},{}]', 1)`)
-      .run(archive.id, manifest.id, manifest.manifestDigest, manifest.acceptedEndLbaExclusive);
+    ) VALUES (?, ?, 1, ?, ?, 'completed', ?, '[{},{},{}]', 1)`)
+      .run(archive.id, manifest.id, manifest.manifestDigest, manifest.acceptedEndLbaExclusive, assessmentId);
   });
   const run = (verb: string, ...flags: string[]) => cli.run(["archive-review", verb, archive.id, ...flags]);
   expect(await run("show")).toMatchObject({
@@ -221,6 +227,16 @@ it("keeps the saved source readable while its linked Disc Catalog is drafted and
       cataloging: { state: "completed", completedRevisionId: completed.completed!.id, reasons: [] },
       binding: { state: "unresolved", reasons: [{ code: "PLAYBACK_BINDING_UNRESOLVED" }] },
       evidence: { checkpoint: null },
+    } });
+    access.discIdentification.save({
+      discRecordId: id, mutationKey: "synthetic-review-correct-identification", expectedDecisionRevision: 1,
+      identity: { kind: "movie", title: "Synthetic Corrected Feature", seasonNumber: null },
+    });
+    expect(await read()).toMatchObject({ exitCode: 0, result: {
+      archive: { id: archiveId },
+      cataloging: { state: "needs_mapping_review", completedRevisionId: completed.completed!.id,
+        reasons: [{ code: "MAPPING_REVIEW_REQUIRED" }] },
+      binding: { state: "unresolved" },
     } });
   } finally {
     access.close();
