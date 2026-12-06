@@ -67,7 +67,7 @@ async function timingDashboard(page: Page, initial: DashboardSnapshot, streamAva
 test("starts on the first started-job snapshot and ticks through every phase with accessible mobile labels", async ({ page }) => {
   const job = runningJob();
   const backend = await timingDashboard(page, snapshot(null));
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText(/Elapsed time:|Final duration:/)).toHaveCount(0);
   await backend.observe(snapshot(job));
   const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: job.discLabel }) });
@@ -92,7 +92,7 @@ for (const status of ["completed", "failed", "aborted"] as const) {
 test(`replaces a delayed ${status} update with persisted final time and restores it on reopening`, async ({ page }) => {
   const job = runningJob();
   const backend = await timingDashboard(page, snapshot(job));
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Elapsed time: 2s", { exact: true })).toBeVisible();
   await backend.observe(snapshot(job));
   await backend.disconnect();
@@ -125,7 +125,7 @@ test(`replaces a delayed ${status} update with persisted final time and restores
   await page.reload();
   await expect(page.getByText("Final duration: 5s", { exact: true })).toBeVisible();
   await page.goto("/");
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Final duration: 5s", { exact: true })).toBeVisible();
 });
 
@@ -134,7 +134,7 @@ test(`replaces a delayed ${status} update with persisted final time and restores
 test("keeps provisional time advancing until a fresh running snapshot confirms status", async ({ page }) => {
   const job = runningJob();
   const backend = await timingDashboard(page, snapshot(job));
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Elapsed time: 2s", { exact: true })).toBeVisible();
   await backend.observe(snapshot(job));
   await backend.disconnect();
@@ -159,7 +159,7 @@ test("keeps provisional time advancing until a fresh running snapshot confirms s
 test("restores the final duration on reopening after missing completion entirely", async ({ page }) => {
   const job = runningJob();
   const backend = await timingDashboard(page, snapshot(job));
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Elapsed time: 2s", { exact: true })).toBeVisible();
   await backend.disconnect();
   const completedAt = "2026-01-01T00:00:05.999Z";
@@ -167,7 +167,7 @@ test("restores the final duration on reopening after missing completion entirely
     timing: { ...job.timing, state: "final", completedAt,
       observedAt: "2026-01-01T00:01:00.000Z", elapsedSeconds: 5 } }));
   await page.goto("/");
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Final duration: 5s", { exact: true })).toBeVisible();
   await page.clock.runFor(60_000);
   await expect(page.getByText("Final duration: 5s", { exact: true })).toBeVisible();
@@ -176,7 +176,7 @@ test("restores the final duration on reopening after missing completion entirely
 test("labels an unavailable stream's running timer provisional without inventing historical timing", async ({ page }) => {
   const job = runningJob();
   const backend = await timingDashboard(page, snapshot(job), false);
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Provisional, job status unconfirmed", { exact: true })).toBeVisible();
   await page.clock.runFor(10_000);
   await expect(page.getByText(/Elapsed time: 12s/)).toBeVisible();
@@ -190,7 +190,7 @@ test("labels an unavailable stream's running timer provisional without inventing
 test("restores running timing on refresh and shows unavailable history and unbounded hours", async ({ page }) => {
   const job = runningJob();
   const backend = await timingDashboard(page, snapshot(job));
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Elapsed time: 2s", { exact: true })).toBeVisible();
   backend.persist(snapshot({ ...job, timing: { ...job.timing, observedAt: "2026-01-02T02:02:03.999Z", elapsedSeconds: 93723 } }));
   await page.reload();

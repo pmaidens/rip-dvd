@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 
 test("requests an archive on an ordinary HTTP origin", async ({ page }, testInfo) => {
   const variant = testInfo.project.name === "desktop" ? "desktop" : "mobile";
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   // Assert the actual browser capability, not a mocked version of crypto.
   expect(await page.evaluate(() => window.isSecureContext)).toBe(false);
   expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
@@ -27,7 +27,7 @@ test("requests an archive on an ordinary HTTP origin", async ({ page }, testInfo
 
 test("keeps automatic Archive Request origin through reload and Retry until a manual replacement", async ({ page }, testInfo) => {
   const variant = testInfo.project.name === "desktop" ? "desktop" : "mobile";
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   const disc = page.getByRole("article")
     .filter({ has: page.getByRole("heading", { name: `HTTP archive fixture automatic-${variant}`, exact: true }) })
     .filter({ has: page.getByRole("region", { name: "Archive Request", exact: true }) });
@@ -59,7 +59,7 @@ test("shows the saved archive and active recovery as one truthful artifact", asy
 }, testInfo) => {
   const variant = testInfo.project.name === "desktop" ? "desktop" : "mobile";
   const discLabel = `ARCHIVE_ARTIFACT_BROWSER_${variant.toUpperCase()}`;
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
 
   const artifact = page.getByRole("article", {
     name: `${discLabel} archive artifact`,
@@ -113,7 +113,7 @@ test("dispatches and refreshes every remaining archive recovery action", async (
 }, testInfo) => {
   const variant = testInfo.project.name === "desktop" ? "desktop" : "mobile";
   const discLabel = `ARCHIVE_ARTIFACT_BROWSER_${variant.toUpperCase()}`;
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   const dashboard = await page.evaluate(async () => {
     const response = await fetch("/api/dashboard");
     if (!response.ok) throw new Error("Dashboard request failed");
@@ -360,7 +360,7 @@ test("dispatches and refreshes every remaining archive recovery action", async (
       expectedInputs: null,
     });
     currentArtifact = blockedArtifact;
-    await page.goto("/discs");
+    await page.goto("/discs/activity");
     const artifact = page.getByRole("article", {
       name: `${discLabel} archive artifact`,
     });
@@ -435,7 +435,7 @@ test("dispatches and refreshes every remaining archive recovery action", async (
     }],
   };
   currentArtifact = completedArtifact;
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   const completedCard = page.getByRole("article", {
     name: `${discLabel} archive artifact`,
   });

@@ -63,7 +63,7 @@ test("confirms a Movie proposal in one action and reverses a dismissal in a corr
   test.setTimeout(60_000);
   const { access, id, drive, title } = await seedMovie(info.project.name, "Feature", [5400, 2]);
   try {
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await page.goto(`/discs?drive=${drive.id}`);
     await page.getByRole("link", { name: "Start Cataloging" }).click();
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(page.getByText("Title 2 · Dismiss · Brief silent clip")).toBeVisible();
@@ -129,7 +129,7 @@ test("reuses an extra and saves overlapping chapters after reviewing the coverag
     const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
     const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
     const extra = access.catalog.createMediaItem({ kind: "bonus_feature", title: "Synthetic River Interview", parentId: movie.id });
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await page.goto(`/discs?drive=${drive.id}`);
     await page.getByRole("link", { name: "Start Cataloging" }).click();
     const edit = page.getByRole("button", { name: "Edit Title 1" });
     await edit.click();

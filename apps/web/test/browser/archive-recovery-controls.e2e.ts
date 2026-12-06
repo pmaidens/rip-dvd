@@ -132,7 +132,7 @@ for (const variant of ["desktop", "tablet", "mobile"] as const) {
       const archive = access.catalog.listOriginalDiscArchives({ ids: [recovery.originalDiscArchiveId] })[0]!;
       const disc = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] })[0]!;
       const detailHref = `/discs/archives/${archive.id}`;
-      const carouselHref = `/discs/candidate?drive=${disc.opticalDriveId}`;
+      const carouselHref = `/discs?drive=${disc.opticalDriveId}`;
       const stopHref = `**/api/archive-recoveries/${recovery.id}/stop`;
       const requests: string[] = [];
       const firstResponseReady = Promise.withResolvers<void>();

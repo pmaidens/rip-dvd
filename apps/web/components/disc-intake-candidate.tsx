@@ -558,8 +558,8 @@ export function DiscIntakeCandidate() {
     }}>
       <header className={styles.header}>
         <div>
-          <h1 ref={intakeHeading} tabIndex={-1}>Disc intake candidate</h1>
-          <Link href="/discs">Open Disc intake actions</Link>
+          <h1 ref={intakeHeading} tabIndex={-1}>Disc intake</h1>
+          <Link href="/discs/activity">Archive activity</Link>
         </div>
         <div className={styles.tools}>
           <p id="disc-intake-observation-status" role="status" aria-atomic="true">

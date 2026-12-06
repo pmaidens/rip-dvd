@@ -74,9 +74,9 @@ function tools(images, data, libraries, executable, args, options = {}) {
     "--entrypoint", executable, images["deployment-tools"], ...args], options).stdout.trim();
 }
 
-function cli(images, data, libraries, args) {
+function cli(images, data, libraries, args, expectedStatus = 0) {
   const { stdout } = docker(["run", "--rm", ...containerArgs("operator-cli", data, libraries),
-    images["operator-cli"], ...args]);
+    images["operator-cli"], ...args], { expectedStatus });
   return JSON.parse(stdout);
 }
 
@@ -280,9 +280,17 @@ function libraryDigests(images, data, libraries) {
 }
 
 function legacyRows(images, data, libraries) {
-  return ["original_disc_archives", "disc_selections", "media_items", "archive_jobs", "archive_requests",
+  const tables = ["original_disc_archives", "disc_selections", "media_items", "archive_jobs", "archive_requests",
     "encode_jobs", "encode_claim_snapshots", "encode_output_validations"].map((table) =>
-    readSql(images, data, libraries, database, `SELECT * FROM ${table} ORDER BY id`));
+    [table, readSql(images, data, libraries, database, `SELECT * FROM ${table} ORDER BY id`)]);
+  const rows = Object.fromEntries(tables);
+  rows.encode_jobs = rows.encode_jobs.map(({ catalog_binding: binding = null, requeue_generation: generation = 0, ...row }) => {
+    // Both columns were added after the prior release. Historical jobs keep their original inputs.
+    assert.equal(binding, null);
+    assert.equal(generation, 0);
+    return row;
+  });
+  return rows;
 }
 
 function stage(candidate, stack, libraries, { interrupt = false } = {}) {
@@ -461,6 +469,16 @@ async function rehearse(prior, candidate) {
   assert.equal(history.items[0].migration?.status, "linked");
   assert.deepEqual(webJson(live.running.web,
     `/api/archive-reviews/${ids.archiveId}/history?collection=legacy-selections&historyId=${ids.selectionId}`), history);
+  const forecast = plan.units.flatMap((unit) => unit.eligibility).find(({ archiveId }) => archiveId === ids.archiveId);
+  assert.equal(forecast?.replacement, "cataloging_incomplete");
+  const archiveReview = cli(candidate, live.data, libraries, ["archive-review", "show", ids.archiveId]);
+  assert.deepEqual(archiveReview.encodingReadiness, forecast.readiness);
+  const queue = cli(candidate, live.data, libraries, ["encode-queue", "--encoding-profile-id", job.encodingProfileId]);
+  assert.deepEqual(queue.selections, []);
+  const legacyMutation = cli(candidate, live.data, libraries,
+    ["catalog-review", "archive-only", ids.archiveId, "--key", "synthetic-retired-review"], 2);
+  assert.equal(legacyMutation.error?.code, "LEGACY_COMMAND_RETIRED");
+  assert.deepEqual(cli(candidate, live.data, libraries, ["archive-review", "show", ids.archiveId]), archiveReview);
   const jobHistory = cli(candidate, live.data, libraries, ["archive-review", "history", ids.archiveId,
     "--collection", "encode-jobs", "--history-id", ids.publishedJobId]);
   assert.equal(jobHistory.count, 1);

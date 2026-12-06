@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
-import { archiveDetailHref, archiveDetailOptions, archiveReviewHref, archiveReviewReturnFocus, candidateHref } from "../lib/disc-inspection-navigation";
+import { archiveDetailHref, archiveDetailOptions, archiveReviewHref, archiveReviewReturnFocus, intakeHref } from "../lib/disc-inspection-navigation";
 import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
@@ -481,7 +481,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
     <header className={styles.header}>
       <h1 ref={heading} tabIndex={-1}>Archive Review</h1>
       <div className={styles.controls}>
-        {fromIntake && <Link href={candidateHref(options.driveId, archiveReviewReturnFocus(id))}>Back to Disc intake</Link>}
+        {fromIntake && <Link href={intakeHref(options.driveId, archiveReviewReturnFocus(id))}>Back to Disc intake</Link>}
         <Link href={archiveHref}>Back to Original Disc Archive</Link>
       </div>
     </header>

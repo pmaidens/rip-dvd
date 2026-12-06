@@ -55,7 +55,7 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     access.archiveRequests.create({ detectedDiscId: original.disc.id });
     const claim = access.archiveJobs.startForInspection(original.inspection.id, "synthetic-identification-worker")!;
     access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 } });
-    const driveUrl = `/discs/candidate?drive=${drive.id}`;
+    const driveUrl = `/discs?drive=${drive.id}`;
     await page.goto(driveUrl);
     const action = page.getByRole("button", { name: "Identify disc", exact: true });
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
@@ -229,7 +229,7 @@ test("opens the particular saved archive from intake before Cataloging and resto
     const { disc, inspection } = await inspectDvd(access, drive.id, `Synthetic Beacon ${variant}`, 2520);
     const archiveRequest = access.archiveRequests.create({ detectedDiscId: disc.id });
     const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await page.goto(`/discs?drive=${drive.id}`);
     await expect(page.getByRole("button", { name: "Identify disc", exact: true })).toBeVisible();
     const reviewLink = page.getByRole("link", { name: "Review archive", exact: true });
     await expect(reviewLink).toHaveCount(0);
@@ -299,8 +299,7 @@ test("opens the particular saved archive from intake before Cataloging and resto
       await navigation.getByRole("link", { name, exact: true }).click();
       await expect(page).toHaveURL(url);
     }
-    await page.getByRole("link", { name: "Open Disc intake candidate" }).click();
-    await expect(page.getByRole("heading", { name: "Disc intake candidate" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Disc intake", exact: true })).toBeVisible();
   } finally {
     access.close();
   }
@@ -316,7 +315,7 @@ test("moves restored action focus to the drive heading when a delayed observatio
     });
     await inspectDvd(access, drive.id, "Synthetic focus disc", 1720);
     await page.route("**/api/disc-intake/events", (route) => route.abort());
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await page.goto(`/discs?drive=${drive.id}`);
     const action = page.getByRole("button", { name: "Identify disc", exact: true });
     await action.click();
 
@@ -359,7 +358,7 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
       expectedDecisionRevision: 0, identity: { kind: "movie", title: "The Cloud Compass", seasonNumber: null },
     });
     const { identificationBaseURL } = info.config.metadata;
-    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.goto(new URL(`/discs?drive=${drive.id}`, identificationBaseURL).href);
     await page.getByRole("button", { name: "Edit identification" }).click();
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
     const query = dialog.getByLabel("Title search");
@@ -481,7 +480,7 @@ test("selects a result during poster loading, reaches Credits and ignores supers
     });
     await inspectDvd(access, drive.id, "TERN_SIGNAL", info.project.name === "desktop" ? 3480 : 3490);
     const { identificationBaseURL } = info.config.metadata;
-    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.goto(new URL(`/discs?drive=${drive.id}`, identificationBaseURL).href);
     await page.getByRole("button", { name: "Identify disc", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
     const provider = dialog.getByRole("group", { name: "TMDB" });
@@ -618,7 +617,7 @@ test.describe("automatic Disc Identification", () => {
           phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 },
         });
 
-        const url = new URL(`/discs/candidate?drive=${drive.id}`, info.config.metadata.identificationBaseURL);
+        const url = new URL(`/discs?drive=${drive.id}`, info.config.metadata.identificationBaseURL);
         await page.goto(url.href);
         await expect(page.getByRole("heading", { name: observed })).toBeVisible();
         await expect(page.getByText("Automatic lookup queued.")).toBeVisible();
@@ -723,7 +722,7 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
       await route.fulfill({ response }).catch(() => {});
     });
     const { identificationBaseURL } = info.config.metadata;
-    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.goto(new URL(`/discs?drive=${drive.id}`, identificationBaseURL).href);
     await page.getByRole("button", { name: "Identify disc", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Disc Identification" });
     await dialog.getByLabel("Title search").fill("Tern Signal");
@@ -820,7 +819,7 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
       if (new URL(request.url()).pathname === historicalArtworkPath) historicalDiscoveries += 1;
     });
     const { identificationBaseURL } = info.config.metadata;
-    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.goto(new URL(`/discs?drive=${drive.id}`, identificationBaseURL).href);
     const outcome = page.getByRole("region", { name: "Last outcome" });
     const thumbnail = outcome.locator("img");
     await expect(page.getByText("No disc inserted", { exact: true })).toBeVisible();
@@ -874,7 +873,7 @@ test("changes automatic artwork from Settings while retaining the local title an
     const { inspection } = await inspectDvd(access, drive.id, `SYNTHETIC LANGUAGE DISC ${info.retry}`, variant === "desktop" ? 3870 : 3880);
     identifySyntheticOutcomeDisc(access, inspection.discRecordId!, 207);
     const { identificationBaseURL } = info.config.metadata;
-    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.goto(new URL(`/discs?drive=${drive.id}`, identificationBaseURL).href);
     const poster = page.locator('[class*="swipeArea"] [class*="discPoster"]');
     await expect(poster).toHaveAttribute("src", /^\/api\/artwork\/media\/[a-f0-9]{64}$/);
     const englishPoster = await poster.getAttribute("src");
@@ -959,7 +958,7 @@ test("changes artwork on the original disc through withdrawal, restore and repla
     const original = await inspectDvd(access, drive.id, "SYNTHETIC TERN COLLECTION", variant === "desktop" ? 3850 : 3860);
     const record = original.inspection.discRecordId!;
     const { identificationBaseURL } = info.config.metadata;
-    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.goto(new URL(`/discs?drive=${drive.id}`, identificationBaseURL).href);
 
     async function identify() {
       await page.getByRole("button", { name: "Identify disc", exact: true }).click();

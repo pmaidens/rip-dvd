@@ -203,7 +203,7 @@ test("identifies two discs in one Season and completes Cataloging on either side
     await page.getByRole("button", { name: "Correct Disc Catalog" }).click();
     await page.getByRole("button", { name: "Open correction draft" }).click();
     await expect(page.getByText("Correction draft open. The completed revision is still current.")).toBeVisible();
-    await page.goto(`${baseUrl}/discs/candidate?drive=${later.drive.id}`);
+    await page.goto(`${baseUrl}/discs?drive=${later.drive.id}`);
     const editIdentification = page.getByRole("button", { name: "Edit identification", exact: true });
     await editIdentification.click();
     const correctionIdentification = await selectHarbour(page, info.project.name, "2");

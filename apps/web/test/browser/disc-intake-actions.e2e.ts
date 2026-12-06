@@ -52,7 +52,7 @@ for (const width of [390, 820, 1440]) {
     const access = await openFixture();
     try {
       const { drive, disc, inspection, label, isoBytes } = await insertDisc(access, String(width));
-      await page.goto(`/discs/candidate?drive=${drive.id}`);
+      await page.goto(`/discs?drive=${drive.id}`);
       const actions = page.getByRole("group", { name: "Disc intake actions" });
       const requestArchive = actions.getByRole("button", { name: "Request archive", exact: true });
       await expect(requestArchive).toBeEnabled();
@@ -148,7 +148,7 @@ for (const width of [390, 820, 1440]) {
       if (width === 1440) {
         await savedLink.click();
         await expect(page.getByRole("link", { name: "Back to Overview" })).toBeVisible();
-        await page.goto(`/discs/candidate?drive=${drive.id}`);
+        await page.goto(`/discs?drive=${drive.id}`);
       }
 
       access.discInspections.clearCurrent({ opticalDriveId: drive.id });
@@ -194,7 +194,7 @@ test("checks and replays a lost response on the original Detected Disc after rep
       access.discInspections.beginOrResume({ ...original.input, mediaGeneration: "synthetic-replacement" });
       await route.abort();
     });
-    await page.goto(`/discs/candidate?drive=${original.drive.id}`);
+    await page.goto(`/discs?drive=${original.drive.id}`);
     await page.getByRole("button", { name: "Request archive", exact: true }).click();
     await expect(page.getByText("Outcome not yet confirmed.", { exact: false })).toBeVisible();
     const driveStrip = page.getByRole("group", { name: "Choose an Optical Drive" });
@@ -240,7 +240,7 @@ test("restores Request archive after the same reviewed insertion reconnects", as
       }
       await route.continue();
     });
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await page.goto(`/discs?drive=${drive.id}`);
     const request = page.getByRole("button", { name: "Request archive", exact: true });
     await request.click();
     await expect(page.getByText("The inspected DVD is no longer eligible in its Optical Drive.", { exact: false })).toBeVisible();

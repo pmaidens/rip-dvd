@@ -195,7 +195,7 @@ test("shares a pinned artwork version across upgrade, restart and a database-onl
     expect(await runArtwork(recordId)).toEqual(offline);
     await expectOriginalBytes();
 
-    const intakeUrl = `${origin}/discs/candidate?drive=${drive.id}`;
+    const intakeUrl = `${origin}/discs?drive=${drive.id}`;
     await page.goto(intakeUrl);
     const discFace = page.locator('[class*="swipeArea"] [data-inserted="true"]');
     await expect(discFace.locator("img")).toHaveAttribute("src", media.url);

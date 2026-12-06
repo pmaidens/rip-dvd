@@ -1381,7 +1381,7 @@ export function ActionOverview({ state }: { state: ActionOverviewLoadState }) {
           eyebrow="Preservation"
           title="Archive requests"
           description="Requests whose latest attempt needs a retry or has stopped advancing."
-          href="/discs"
+          href="/discs/activity"
           linkLabel="Open archive requests"
           state={archiveRequests}
           recordKind="archive-requests"
@@ -2316,7 +2316,7 @@ const pageCopy: Record<
   },
   discs: {
     kicker: "Disc intake",
-    title: "Preserve every disc with confidence.",
+    title: "Archive activity",
     summary:
       "Monitor optical drives, inspect detected titles, approve archives, and recover failed preservation jobs.",
   },
@@ -2616,7 +2616,7 @@ export function OperationsDashboard({
           <p className="dashboard-summary">{copy.summary}</p>
         </div>
         <div className="dashboard-controls">
-          {page === "discs" && <Link href="/discs/candidate">Open Disc intake candidate</Link>}
+          {page === "discs" && <Link href="/discs">Back to Disc intake</Link>}
           <DashboardConnectionStatus
             connectionStatus={pageConnectionStatus}
             streamStatus={streamStatus}

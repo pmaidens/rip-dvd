@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
-import { archiveDetailHref, archiveDetailOptions, archiveReviewHref, candidateHref, inspectionHref, type ArchiveDetailKind } from "../lib/disc-inspection-navigation";
+import { archiveDetailHref, archiveDetailOptions, archiveReviewHref, intakeHref, inspectionHref, type ArchiveDetailKind } from "../lib/disc-inspection-navigation";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
@@ -161,12 +161,13 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
   }, [id, attemptId]);
 
   const dashboard = origin === "overview" || origin === "discs";
-  const returnPath = origin === "overview" ? "/" : "/discs";
+  const returnPath = origin === "overview" ? "/" : "/discs/activity";
   const intakeFocus = focus ?? `archive:${id}`;
   const archiveId = item && ("savedArchiveId" in item ? item.savedArchiveId : item.id);
   const returnHref = dashboard ? `${returnPath}${focus ? `?${new URLSearchParams({ focus })}` : ""}`
-    : candidateHref(driveId, intakeFocus, previousCursor);
-  const returnLabel = origin === "overview" ? "Back to Overview" : "Back to Disc intake";
+    : intakeHref(driveId, intakeFocus, previousCursor);
+  const returnLabel = origin === "overview" ? "Back to Overview"
+    : origin === "discs" ? "Back to Archive activity" : "Back to Disc intake";
   return <main className={styles.details}>
     <header className={styles.header}>
       <div>
