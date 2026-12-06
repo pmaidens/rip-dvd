@@ -9,7 +9,10 @@ import { useEffect, useRef, useState } from "react";
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
+import { ArchiveReviewDamageDecision, DamageDecisionPaths, playbackLabel } from "./archive-review-damage-decision";
+import { DecisionRejection, postDecision } from "./archive-review-request";
 import { CatalogReviewTitleDamageAssessmentEvidence } from "./catalog-review-title-damage";
+import { DamagePreviewReview } from "./damage-preview-review";
 import { DetailHistoryPage, EvidenceDisclosure, ReadStatus, words } from "./disc-intake-detail-evidence";
 import styles from "./disc-intake-details.module.css";
 
@@ -22,26 +25,9 @@ function Reasons({ reasons }: { reasons: readonly { code: string; message: strin
   </ul>;
 }
 
-type Decision = Pick<Exclude<ArchiveReviewPreview, { action: "bind_playback" }>, "action" | "expected" | "previewToken">;
+type ChoicePreview = Extract<ArchiveReviewPreview, { action: "archive_only" | "reopen" }>;
+type Decision = Pick<ChoicePreview, "action" | "expected" | "previewToken">;
 type PendingDecision = Decision & { mutationKey: string };
-class DecisionRejection extends Error {
-  constructor(message: string) { super(message); }
-}
-
-async function postDecision<T>(url: string, body: unknown): Promise<T> {
-  const response = await fetch(url, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  if (response.ok) return await response.json() as T;
-  if (response.status >= 400 && response.status < 500) {
-    const { error } = await response.json().catch(() => ({}));
-    const reasons = Array.isArray(error?.reasons) ? error.reasons.map(({ message }: { message: string }) => message).join(" ") : "";
-    throw new DecisionRejection(
-      typeof error === "string" ? error : reasons || error?.message || "The decision was rejected.",
-    );
-  }
-  throw new Error("Archive Review request unavailable");
-}
 
 function ReviewDecision({ api, review, refresh, stale }: {
   api: string; review: ArchiveReview; refresh: () => void; stale: boolean;
@@ -62,7 +48,7 @@ function ReviewDecision({ api, review, refresh, stale }: {
     setWorking(true);
     setFeedback("");
     try {
-      const result = await postDecision<Exclude<ArchiveReviewPreview, { action: "bind_playback" }>>(`${api}/preview`, { action, expected: review.expected });
+      const result = await postDecision<ChoicePreview>(`${api}/preview`, { action, expected: review.expected });
       if (!result.previewToken) {
         setFeedback(result.blockingReasons.map(({ message }) => message).join(" "));
         refresh();
@@ -144,11 +130,6 @@ function ReviewDecision({ api, review, refresh, stale }: {
       </>}
     </dialog>
   </section>;
-}
-
-function playbackLabel(path: ArchivePlaybackPath) {
-  const chapters = path.chapterStart === null ? "" : `, chapters ${path.chapterStart} to ${path.chapterEnd}`;
-  return `Title ${path.titleNumber}${chapters}, angle ${path.effectiveAngle}`;
 }
 
 function inspectedSelection(item: ArchiveReview["binding"]["items"][number]) {
@@ -263,7 +244,8 @@ function PlaybackBindings({ api, review, stale, refresh }: {
 }
 
 type LegacyHistoryPage = Extract<ArchiveReviewHistory, { collection: "legacy-selections" | "encode-jobs" | "committed-outcomes" }>;
-type RecordedHistoryPage = Exclude<ArchiveReviewHistory, RecoveryHistoryPage | LegacyHistoryPage>;
+type PreviewHistoryPage = Extract<ArchiveReviewHistory, { collection: "damage-previews" }>;
+type RecordedHistoryPage = Exclude<ArchiveReviewHistory, RecoveryHistoryPage | LegacyHistoryPage | PreviewHistoryPage>;
 type RangePage = Extract<ArchiveReviewDamage, { collection: "source-ranges" }>;
 type TitleEvidencePage = Extract<ArchiveReviewDamage, { collection: "title-assessments"; scope: "recorded" }>;
 
@@ -290,17 +272,42 @@ function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevisio
         </ol>}
       </DetailHistoryPage>
     </EvidenceDisclosure>}
+    <EvidenceDisclosure label="Damage Preview history">
+      <DetailHistoryPage<PreviewHistoryPage> url={`${api}/history?collection=damage-previews`} label="Damage Preview history" refreshable>
+        {({ items }) => <ol className={styles.items}>
+          {items.map((item) => <li key={item.id} className={styles.attempt}>
+            <strong>{item.titleNumber ? `Title ${item.titleNumber}` : "Damage Preview"} · {words(item.status)}</strong>
+            <p>{item.current ? "Current checkpoint" : "Historical checkpoint"}{item.revision && ` · Revision ${item.revision}`}</p>
+            <Link href={`${href}?${new URLSearchParams({ previewId: item.id })}#archive-damage-preview`}>Open Damage Preview request</Link>
+          </li>)}
+        </ol>}
+      </DetailHistoryPage>
+    </EvidenceDisclosure>
     {collections.map(({ value, label, evidence }) => <EvidenceDisclosure key={value} label={label}>
       <DetailHistoryPage<RecordedHistoryPage> url={`${api}/history?collection=${value}`} label={label} refreshable
         binding={value === "bindings" ? playbackRevision : value === "decisions" ? reviewRevision : undefined}>
         {({ items }) => <ol className={styles.items}>
           {items.map((item) => <li className={styles.attempt} key={item.id}>
             <strong>{"binding" in item ? item.binding.playback ? playbackLabel(item.binding.playback) : "Playback unresolved"
-              : item.decision ? actionLabels[item.decision.choice] : `Checkpoint ${item.revision}`}</strong>
+              : item.decision ? "choice" in item.decision ? actionLabels[item.decision.choice]
+                : { accepted: "Title Damage accepted", withdrawn: "Damage acceptance withdrawn", not_required: "Damage acceptance not required" }[item.decision.decision]
+                : `Checkpoint ${item.revision}`}</strong>
             {"binding" in item && <p>{item.binding.reviewed ? "Reviewed binding" : "Playback evidence"}
               {item.revision !== null && ` · Checkpoint ${item.revision}`}</p>}
             {item.current && <p className={styles.current}>Current</p>}
             {item.decision && <p>Checkpoint {item.revision}</p>}
+            {item.decision && "snapshot" in item.decision && <details>
+              <summary>Recorded decision evidence</summary>
+              <p>Operator · {item.decision.operator}</p>
+              {item.decision.acceptedDecisionId && <p>Original accepted decision · {item.decision.acceptedDecisionId}</p>}
+              <Link href={`${href}?${new URLSearchParams({ evidence: "title-assessments", historyId: item.decision.assessmentIdentity })}#review-evidence`}>Open recorded Title Damage Assessment</Link>
+              <DamageDecisionPaths snapshot={item.decision.snapshot} />
+              {item.decision.snapshot.exclusions.map((excluded) => <p key={excluded.titleIdentityId}>
+                Excluded Title {excluded.displayTitleNumber}, angle {excluded.angleNumber}
+              </p>)}
+              {item.decision.snapshot.affectedWork.map(({ id, status }) => <Link key={id}
+                href={`/api/operations?${new URLSearchParams({ kind: "encode-jobs", id })}`}>Encode Job {id} · {words(status)}</Link>)}
+            </details>}
             <p><time dateTime={item.recordedAt}>{new Date(item.recordedAt).toLocaleString()}</time></p>
             {evidence && <Link href={`${href}?${new URLSearchParams({ evidence, historyId: item.id })}#review-evidence`}>View recorded evidence</Link>}
           </li>)}
@@ -419,6 +426,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
   const params = useSearchParams();
   const collection = params.get("evidence");
   const historyId = params.get("historyId") ?? undefined;
+  const previewId = params.get("previewId") ?? undefined;
   const read = useDiscIntakeRead<ArchiveReview>(api);
   const review = read.value;
   const stale = read.pending || read.error !== undefined;
@@ -484,8 +492,14 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         {review.association.catalogHref && <Link href={review.association.catalogHref}>Open Disc Catalog</Link>}
         {review.binding.items.length > 0 && <PlaybackBindings api={api} review={review} refresh={read.reload} stale={stale} />}
       </section>
+      {review.evidence.format && <>
+        <ArchiveReviewDamageDecision api={api} review={review} refresh={read.reload} stale={stale} />
+        <div className={`${styles.panel} ${styles.damagePreview}`} id="archive-damage-preview">
+          <DamagePreviewReview key={`${id}:${previewId ?? ""}`} archiveId={id} initialRequestId={previewId} restrictToArchive />
+        </div>
+      </>}
       <ReviewHistory api={api} href={href} hasRecovery={review.recovery !== null}
-        reviewRevision={review.expected.archiveReviewRevision}
+        reviewRevision={JSON.stringify([review.expected, review.binding.reviewEvidence.titleDamage])}
         playbackRevision={JSON.stringify([review.expected, review.binding.items])} />
     </>}
   </main>;

@@ -1,6 +1,9 @@
 import {
   RecordNotFoundError,
   dvdTitleDamageDecisionSelectionIds,
+  type ArchivePlaybackExpected,
+  type ArchivePlaybackReviewEvidence,
+  type ConsistentReadAccess,
   type DataAccess,
   type DiscSelectionId,
   type DvdTitleDamageDecisionId,
@@ -87,10 +90,28 @@ function affectedWorkView(job: {
   };
 }
 
+export function damageWithdrawalReasons(
+  supported: boolean,
+  state: NonNullable<ArchivePlaybackReviewEvidence["titleDamage"]>["state"],
+  currentDecisionId: string | null,
+  requestedId = currentDecisionId,
+) {
+  if (!supported) return [{ code: "UNSUPPORTED_EVIDENCE_FORMAT", message: "Title Damage Acceptance withdrawal requires dvd-recovery-evidence-v1." }];
+  if (state === "withdrawn") return [{ code: "ACCEPTANCE_WITHDRAWN", message: "The current Title Damage Acceptance is already withdrawn." }];
+  if (state === "expired" || state === "binding_review_required") return [{ code: "ACCEPTANCE_EXPIRED", message: "The latest Title Damage Acceptance is no longer current." }];
+  if (state === "not_required") return [{ code: "ACCEPTANCE_NOT_REQUIRED", message: "The current exact set did not require damage acceptance." }];
+  if (state !== "accepted" || !currentDecisionId) return [{ code: "ACCEPTANCE_NOT_RECORDED", message: "No current Title Damage Acceptance can be withdrawn." }];
+  if (currentDecisionId !== requestedId) return [{ code: "ACCEPTANCE_CHANGED",
+    message: "The requested Title Damage Acceptance decision is not current.", details: { currentAcceptedDecisionId: currentDecisionId } }];
+  return [];
+}
+
 export function previewDvdTitleDamageAcceptanceWithdrawal(
   access: DataAccess,
   originalDiscArchiveId: OriginalDiscArchiveId,
   value: unknown,
+  archiveReview?: { expected: ArchivePlaybackExpected; operator: string;
+    readDamage: (snapshot: ConsistentReadAccess) => ArchivePlaybackReviewEvidence["titleDamage"] },
 ) {
   const input = previewInput(value);
   const plan = access.readConsistentSnapshot((snapshot) => {
@@ -103,60 +124,31 @@ export function previewDvdTitleDamageAcceptanceWithdrawal(
         originalDiscArchiveId,
       );
     }
+    const damage = archiveReview?.readDamage(snapshot);
     const evidence = snapshot.catalog.findDvdArchiveEvidenceHeader(
       originalDiscArchiveId,
     );
-    const inspection = snapshot.catalog.inspectDvdTitleDamageDecision(
+    const inspection = archiveReview ? null : snapshot.catalog.inspectDvdTitleDamageDecision(
       originalDiscArchiveId,
     );
-    const accepted = inspection.current?.decision === "accepted"
-      ? inspection.current
-      : null;
+    const current = damage?.currentDecisionId ?? null;
+    const inspectedDecision = archiveReview ? current && snapshot.catalog.findArchiveReviewDecision(originalDiscArchiveId, current)
+      : inspection?.current;
+    const accepted = inspectedDecision && "decision" in inspectedDecision && inspectedDecision.decision === "accepted"
+      ? inspectedDecision : null;
     const jobs = accepted === null
       ? []
       : snapshot.encodeJobs.listDvdTitleDamageAcceptanceWithdrawalWork({
         discSelectionIds: dvdTitleDamageDecisionSelectionIds(accepted),
       });
-    return { evidence, inspection, accepted, jobs };
+    return { evidence, state: damage?.state ?? inspection?.state ?? "unavailable" as const, accepted, jobs };
   });
   const acceptedDecision = plan.accepted === null
     ? null
     : serializeDvdTitleDamageDecision(plan.accepted);
   const affectedWork = plan.jobs.map(affectedWorkView)
     .sort((left, right) => left.id.localeCompare(right.id));
-  const reasons = plan.evidence === null
-    ? [{
-      code: "UNSUPPORTED_EVIDENCE_FORMAT" as const,
-      message:
-        "Title Damage Acceptance withdrawal requires dvd-recovery-evidence-v1.",
-    }]
-    : plan.inspection.state === "withdrawn"
-    ? [{
-      code: "ACCEPTANCE_WITHDRAWN" as const,
-      message: "The current Title Damage Acceptance is already withdrawn.",
-    }]
-    : plan.inspection.state === "expired"
-    ? [{
-      code: "ACCEPTANCE_EXPIRED" as const,
-      message: "The latest Title Damage Acceptance is no longer current.",
-    }]
-    : plan.inspection.state === "not_required"
-    ? [{
-      code: "ACCEPTANCE_NOT_REQUIRED" as const,
-      message: "The current exact set did not require damage acceptance.",
-    }]
-    : plan.accepted === null
-    ? [{
-      code: "ACCEPTANCE_NOT_RECORDED" as const,
-      message: "No current Title Damage Acceptance can be withdrawn.",
-    }]
-    : plan.accepted.id !== input.acceptedDecisionId
-    ? [{
-      code: "ACCEPTANCE_CHANGED" as const,
-      message: "The requested Title Damage Acceptance decision is not current.",
-      details: { currentAcceptedDecisionId: plan.accepted.id },
-    }]
-    : [];
+  const reasons = damageWithdrawalReasons(plan.evidence !== null, plan.state, plan.accepted?.id ?? null, input.acceptedDecisionId);
   const available = reasons.length === 0 && plan.accepted !== null;
   const previewToken = available
     ? createDvdTitleDamageAcceptanceWithdrawalPreviewToken()
@@ -167,6 +159,8 @@ export function previewDvdTitleDamageAcceptanceWithdrawal(
       originalDiscArchiveId,
       acceptedDecisionId: plan.accepted.id,
       affectedWork,
+      archiveReviewExpected: archiveReview?.expected,
+      operator: archiveReview?.operator,
     });
   }
   return {

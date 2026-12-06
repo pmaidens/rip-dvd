@@ -84,6 +84,16 @@
 .sourceDialog button:disabled { opacity: .55; cursor: default; }
 .acknowledgement { display: flex; align-items: baseline; gap: .6rem; margin-block-start: .75rem; }
 
+.damageInputs { display: grid; gap: .5rem; min-inline-size: 0; }
+.damageInputs input { max-inline-size: 100%; }
+.damageAssessment > span { display: block; margin-block: .35rem; }
+
+.damagePreview > :global(.catalog-pane) { padding: 0; border: 0; }
+.damagePreview :is(fieldset, input, select, button, video) { min-inline-size: 0; max-inline-size: 100%; }
+.damagePreview fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+.damagePreview label { display: block; }
+.damagePreview :is(input:not([type="checkbox"]), select) { display: block; }
+
 .panel pre {
   padding: .85rem;
   border-radius: .5rem;

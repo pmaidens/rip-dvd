@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, count, desc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-sqlite";
 import { damagePreviews } from "./schema.js";
 import { randomUUID } from "node:crypto";
@@ -91,6 +91,23 @@ export function createDamagePreviewAccess(sqlite: DatabaseSync, now: () => Date)
         ? sqlite.prepare("SELECT record FROM damage_previews ORDER BY rowid").all()
         : sqlite.prepare("SELECT record FROM damage_previews WHERE original_disc_archive_id = ? ORDER BY rowid").all(archiveId);
       return rows.map((row) => JSON.parse(String(row.record)) as DamagePreviewRecord);
+    },
+    history(archiveId, filter, offset, limit) {
+      const reviewed = sql`json_extract(${damagePreviews.record}, '$.reviewJson')`;
+      const revision = sql<number | null>`json_extract(${reviewed}, '$.reviewedRequest.checkpoint.manifestRevision')`;
+      const condition = and(eq(damagePreviews.originalDiscArchiveId, archiveId),
+        filter.historyId === undefined ? undefined : eq(damagePreviews.id, filter.historyId),
+        filter.revision === undefined ? undefined : sql`${revision} = ${filter.revision}`);
+      return {
+        count: database.select({ count: count() }).from(damagePreviews).where(condition).get()!.count,
+        items: database.select({ id: damagePreviews.id, status: damagePreviews.status, revision,
+          recordedAt: sql<string>`json_extract(${damagePreviews.record}, '$.createdAt')`,
+          titleNumber: sql<number | null>`json_extract(${reviewed}, '$.reviewedRequest.title.displayTitleNumber')`,
+          manifestId: sql<string | null>`json_extract(${reviewed}, '$.reviewedRequest.checkpoint.manifestId')`,
+          manifestDigest: sql<string | null>`json_extract(${reviewed}, '$.reviewedRequest.checkpoint.manifestDigest')`,
+        }).from(damagePreviews).where(condition).orderBy(desc(damagePreviews.createdAt), desc(damagePreviews.id))
+          .offset(offset).limit(limit).all(),
+      };
     },
     submit(input, prepare) {
       return mutate(input.mutationKey, operation(input), semantic(input), () => {

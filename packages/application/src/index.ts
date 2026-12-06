@@ -591,7 +591,7 @@ export function createApplicationOperations(
     readArchiveReviewDamage: (archiveId: string, params: URLSearchParams) =>
       readArchiveReviewDamage(access, archiveId, params, dependencies.archiveImageOwnership),
     previewArchiveReview: (archiveId: string, input: unknown) => previewArchiveReview(access, archiveId, input),
-    commitArchiveReview: (archiveId: string, input: unknown) => commitArchiveReview(access, archiveId, input),
+    commitArchiveReview: (archiveId: string, input: unknown) => commitArchiveReview(access, archiveId, input, dependencies.archiveImageOwnership),
     inspectArchiveEvidence: (archiveId: string, options?: { limit?: number; cursor?: string }) =>
       inspectArchiveEvidence(
         access,

@@ -15,6 +15,8 @@ import {
   DVD_RECOVERY_EVIDENCE_FORMAT,
 } from "@rip-dvd/data-access";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
+import { createRawDvdContentIdHasher } from "@rip-dvd/data-access/dvd-content-id";
+import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 
 const databasePath = process.env.RIP_DVD_DATABASE_PATH;
@@ -52,13 +54,13 @@ const previewPublications = [];
 const longToken = "UNBROKEN-CATALOG-LABEL-".repeat(8);
 const longMediaTitle = "A deliberately long Catalog Review title with edition, language, season, and archival context ";
 
-function createArchive({ key, label, fingerprintFill, titles }) {
+function createArchive({ key, label, fingerprintFill, titles, metadataCapacity }) {
   const drive = access.catalog.upsertOpticalDrive({
     devicePath: `/dev/browser-${key}`,
     displayName: `Browser fixture ${key}`,
     isPresent: true,
   });
-  const fingerprint = `sha256:${fingerprintFill.repeat(
+  const fingerprint = metadataCapacity ? createDvdMetadataFingerprint({ sizeBytes: metadataCapacity, volumeLabel: label, titles }) : `sha256:${fingerprintFill.repeat(
     Math.ceil(64 / fingerprintFill.length),
   ).slice(0, 64)}`;
   const disc = access.catalog.registerDetectedDisc({
@@ -165,13 +167,15 @@ function detailedTitle(number, durationSeconds, chapters) {
 function seedTitleDamagePaging(variant, fingerprintFill, fixture = "damage") {
   const key = `${fixture}-${variant}`;
   const acceptedEndLbaExclusive = 4_096;
+  const archiveReview = fixture === "review-damage";
   const archive = createArchive({
     key,
-    label: fixture === "damage"
+    label: archiveReview ? `Synthetic feature review ${variant}` : fixture === "damage"
       ? `CATALOG_BROWSER_DAMAGE_${variant.toUpperCase()}`
       : `ARCHIVE_ARTIFACT_BROWSER_${variant.toUpperCase()}`,
     fingerprintFill,
-    titles: Array.from({ length: 21 }, (_, index) =>
+    metadataCapacity: archiveReview ? acceptedEndLbaExclusive * 2_048 : undefined,
+    titles: Array.from({ length: archiveReview ? 2 : 21 }, (_, index) =>
       detailedTitle(index + 1, 3_600, 4)
     ),
   });
@@ -179,7 +183,7 @@ function seedTitleDamagePaging(variant, fingerprintFill, fixture = "damage") {
   const requestId = `${fixtureId}-request`;
   const jobId = `${fixtureId}-job`;
   const inspectionId = `${fixtureId}-inspection`;
-  const durablePreview = fixture === "damage" && ["desktop", "mobile"].includes(variant);
+  const durablePreview = archiveReview || (fixture === "damage" && ["desktop", "mobile"].includes(variant));
   const manifestId = durablePreview ? `${archive.id}:initial` : `${fixtureId}-manifest`;
   const recoveryId = `${fixtureId}-recovery`;
   const recoveryAttemptId = `${recoveryId}:attempt:1`;
@@ -371,7 +375,7 @@ function seedTitleDamagePaging(variant, fingerprintFill, fixture = "damage") {
   const reviewSet = access.catalog.recordDvdTitleIdentityObservations({
     originalDiscArchiveId: archive.id,
     checkpoint,
-    observations: Array.from({ length: 21 }, (_, index) => ({
+    observations: Array.from({ length: archiveReview ? 2 : 21 }, (_, index) => ({
       displayTitleNumber: index + 1,
       navigation: {
         videoTitleSetNumber: index + 1,
@@ -574,7 +578,22 @@ function seedTitleDamagePaging(variant, fingerprintFill, fixture = "damage") {
   evidenceSqlite.close();
   if (durablePreview) previewPublications.push(async () => {
     const imagePath = updatedArchive.archivePath;
-    writeFileSync(imagePath, Buffer.alloc(acceptedEndLbaExclusive * 2_048));
+    const bytes = Buffer.alloc(acceptedEndLbaExclusive * 2_048);
+    if (archiveReview) bytes.write(`Synthetic saved source ${variant}`);
+    writeFileSync(imagePath, bytes);
+    if (archiveReview) {
+      // The fixture has both the inspected layout fingerprint and a known image identity.
+      // A metadata fingerprint alone would leave legacy identity reconciliation pending for other Archives.
+      const content = createRawDvdContentIdHasher(bytes.length);
+      content.update(bytes);
+      const aliases = new DatabaseSync(databasePath);
+      try {
+        aliases.prepare("INSERT INTO original_disc_archive_content_ids (original_disc_archive_id, content_id) VALUES (?, ?)")
+          .run(archive.id, content.digest());
+      } finally {
+        aliases.close();
+      }
+    }
     const image = lstatSync(imagePath, { bigint: true });
     const unresolved = unrecoveredSourceRanges.reduce((count, range) => count + range.sectorCount, 0);
     const payload = {
@@ -601,7 +620,53 @@ function seedTitleDamagePaging(variant, fingerprintFill, fixture = "damage") {
       },
     });
   });
-  return { archive, recoveryId };
+  return { archive, recoveryId, inspectionId, mediaCapacityBytes: acceptedEndLbaExclusive * 2_048 };
+}
+
+async function seedArchiveReviewDamage(variant) {
+  const { archive, recoveryId, inspectionId, mediaCapacityBytes } = seedTitleDamagePaging(variant, null, "review-damage");
+  const [disc] = access.catalog.listDetectedDiscs(undefined, { ids: [archive.detectedDiscId] });
+  const [drive] = access.catalog.listOpticalDrives({ ids: [disc.opticalDriveId] });
+  access.catalog.upsertOpticalDrive({ devicePath: drive.devicePath, isEnabled: true, isPresent: true });
+  const observation = { opticalDriveId: disc.opticalDriveId, mediaGeneration: `synthetic-review-damage-${variant}`, mediaCapacityBytes };
+  let { claim } = access.discInspections.beginOrResume(observation);
+  for (let index = 0; index < 2; index += 1) {
+    await setTimeout(2_500);
+    claim = access.discInspections.recordSettlingObservation(claim, observation).claim;
+  }
+  access.discInspections.record(claim, { type: "metadata", volumeLabel: disc.volumeLabel, titleCount: 2, chapterCount: 8,
+    audioStreamCount: 16, subtitleStreamCount: 24, totalBytes: mediaCapacityBytes });
+  const inspection = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id });
+  access.discInspections.clearCurrent({ opticalDriveId: disc.opticalDriveId });
+  access.catalog.upsertOpticalDrive({ devicePath: drive.devicePath, isEnabled: false, isPresent: true });
+  const { discRecordId } = inspection;
+  if (!discRecordId) throw new Error("Expected a Disc Record for Archive Review");
+  const movie = access.catalog.createMediaItem({ kind: "movie", title: disc.volumeLabel });
+  access.discIdentification.save({ discRecordId, mutationKey: `synthetic-review-damage-identify-${variant}`, expectedDecisionRevision: 0,
+    identity: { kind: "movie", title: movie.title, seasonNumber: null } });
+  const { expected, layout } = access.discCatalog.read(discRecordId);
+  access.discCatalog.save({ discRecordId, expected, kind: "movie", intent: "complete", mutationKey: `synthetic-review-damage-complete-${variant}`,
+    subject: { mediaItemId: movie.id }, edits: [
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: layout.titles[0].layoutTitleId }, target: { identifiedMovie: true } },
+      { action: "dismiss", layoutTitleId: layout.titles[1].layoutTitleId, reason: "Synthetic additional content" },
+    ] });
+  const recovery = access.catalog.findArchiveRecoveryById(recoveryId);
+  access.archiveRecoveryWork.release(recovery.work);
+  const sqlite = new DatabaseSync(databasePath);
+  try {
+    sqlite.prepare(`UPDATE disc_inspections SET (
+      disc_record_id, media_capacity_bytes, volume_label, completed_at, stable_observation_count,
+      settling_quiet_window_started_at, settling_started_at, settling_reset_count
+    ) = (SELECT disc_record_id, media_capacity_bytes, volume_label, completed_at, stable_observation_count,
+      settling_quiet_window_started_at, settling_started_at, settling_reset_count FROM disc_inspections WHERE id = ?)
+      WHERE id = ?`).run(inspection.id, inspectionId);
+    sqlite.prepare(`INSERT INTO disc_inspection_scans (disc_inspection_id, scan_data)
+      SELECT ?, scan_data FROM disc_inspection_scans WHERE disc_inspection_id = ?`).run(inspectionId, inspection.id);
+    sqlite.prepare("UPDATE archive_recoveries SET status = 'stopped', stop_operation_id = ?, stop_requested_at = 2, stopped_at = 2 WHERE id = ?")
+      .run(`synthetic-review-damage-stop-${variant}`, recoveryId);
+  } finally {
+    sqlite.close();
+  }
 }
 
 function seedKeyboardJourney(variant, fingerprintFill) {
@@ -947,6 +1012,7 @@ try {
     overflowSelection: "c",
     batchSelections: "e",
   });
+  await Promise.all([seedArchiveReviewDamage("desktop"), seedArchiveReviewDamage("mobile")]);
   for (const publish of previewPublications) await publish();
 } finally {
   access.close();

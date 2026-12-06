@@ -84,10 +84,16 @@ it("binds decision previews to the saved checkpoint and replays a committed choi
       evidence: { checkpoint: { revision: 1 }, structuralAssessment: {
         state: "unavailable", unavailableReasons: [{ code: "SAVED_EVIDENCE_INVALID" }],
       } },
+      actions: expect.arrayContaining([expect.objectContaining({ action: "accept_title_damage", available: false,
+        reasons: [expect.objectContaining({ code: "SAVED_EVIDENCE_INVALID" })] })]),
       recovery: { status: "running" },
     },
   });
   const source = async () => (await run("show")).result as { expected: unknown };
+  expect(await run("preview", "--json", JSON.stringify({ action: "accept_title_damage", operator: "Synthetic reviewer",
+    expected: (await source()).expected }))).toMatchObject({ exitCode: 0, result: {
+    previewToken: null, blockingReasons: [{ code: "SAVED_EVIDENCE_INVALID" }],
+  } });
   const preview = async (action: string, expected: unknown) =>
     run("preview", "--json", JSON.stringify({ action, expected }));
   expect(await preview("archive_only", (await source()).expected)).toMatchObject({

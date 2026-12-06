@@ -203,6 +203,66 @@ test("opens the linked Disc Catalog from a saved archive", async ({ page }, info
   }
 });
 
+test("reviews exclusions, acknowledges damage and withdraws the recorded decision", async ({ page, request }, info) => {
+  const variant = info.project.name === "desktop" ? "desktop" : "mobile";
+  const response = await request.get(`http://127.0.0.1:3100/api/operations?kind=archive-recoveries&id=browser-review-damage-${variant}-recovery`);
+  expect(response.ok()).toBeTruthy();
+  const { item } = await response.json();
+  await page.goto(`/discs/archives/${item.originalDiscArchiveId}/review`);
+  const decision = page.getByRole("region", { name: "Title Damage Decision" });
+  await decision.getByRole("textbox", { name: "Operator" }).fill("Synthetic reviewer");
+  await decision.getByRole("button", { name: "Review damage acceptance" }).click();
+  await expect(decision.getByRole("heading", { name: "Reviewed damage acceptance" })).toBeFocused();
+  await decision.getByRole("checkbox", { name: "Title 2, angle 1", exact: true }).check();
+  await expect(decision.getByRole("button", { name: "Record Title Damage decision" })).toHaveCount(0);
+  await decision.getByRole("button", { name: "Review damage acceptance" }).click();
+  const record = decision.getByRole("button", { name: "Record Title Damage decision" });
+  await expect(record).toBeDisabled();
+  await expect(decision.getByRole("region", { name: "Title 1, angle 1" })).toContainText("unrecovered source sector");
+  await expect(decision.getByRole("region", { name: "Title 2, angle 1" })).toContainText("Excluded from this decision.");
+  await expect(decision.getByText("Unattributed source-continuity risk", { exact: false })).toBeVisible();
+  await decision.getByRole("checkbox", { name: /I accept the reported damage/ }).check();
+
+  const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+  if (capture) {
+    mkdirSync(capture, { recursive: true });
+    await decision.screenshot({
+      path: resolve(capture, `archive-review-damage-${variant}.png`),
+      animations: "disabled",
+      style: ".app-header { position: static; }",
+    });
+  }
+
+  await record.click();
+  await expect(decision.getByText("Title Damage decision recorded.")).toBeVisible();
+  await decision.getByRole("button", { name: "Review withdrawal" }).click();
+  await expect(decision.getByRole("heading", { name: "Reviewed withdrawal" })).toBeFocused();
+  await expect(decision.getByText("Original acceptance", { exact: false })).toBeVisible();
+  await decision.getByRole("button", { name: "Withdraw damage acceptance" }).click();
+  await expect(decision.getByRole("status")).toHaveText("Damage acceptance withdrawn.");
+
+  await page.getByText("Decision history", { exact: true }).click();
+  const history = page.getByRole("group", { name: "Decision history", exact: true });
+  await expect(history.getByText("Title Damage accepted", { exact: true })).toBeVisible();
+  await expect(history.getByText("Damage acceptance withdrawn", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Review preview availability" }).click();
+  await expect(page.getByRole("combobox", { name: "Identified title" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+
+  const foreignRequest = "synthetic-preview-for-another-source";
+  await page.route(`**/api/damage-previews/${foreignRequest}`, (route) => route.fulfill({ json: {
+    id: foreignRequest, originalDiscArchiveId: "synthetic-other-saved-archive",
+  } }));
+  await page.goto(`/discs/archives/${item.originalDiscArchiveId}/review?previewId=${foreignRequest}`);
+  const cancel = page.getByRole("button", { name: "Cancel preview request" });
+  await expect(cancel).toBeDisabled();
+  await page.getByRole("button", { name: "Refresh preview status" }).click();
+  await expect(page.getByRole("region", { name: "Damage Preview" }).getByRole("alert"))
+    .toHaveText("This Damage Preview belongs to another saved archive.");
+  await expect(cancel).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Review recreation" })).toBeDisabled();
+});
+
 test("reviews a proved path and can reopen its recorded binding evidence", async ({ page }, info) => {
   const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
   const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");

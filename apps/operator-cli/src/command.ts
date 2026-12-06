@@ -219,16 +219,17 @@ const commandDefinitions = [
   },
   {
     name: "archive-review",
-    description: "Inspect a saved archive and its evidence, or record archive-only and reopen decisions.",
+    description: "Inspect a saved archive and its evidence, review playback bindings, or record source decisions.",
     usage: "rip-dvd archive-review list [--view <needs_review|reviewed>] [--query <text>] [--outcome <outcome>] [--limit <n>] [--cursor <cursor>] | show <archive-id> | history|damage <archive-id> [--collection <name>] [--history-id <id>] [--limit <n>] [--cursor <cursor>] | preview|commit <archive-id> (--json <input>|--stdin|--file <path>) [--key <key>]",
     inputs: {
       arguments: ["list|show|history|damage|preview|commit", "archive-id (except list)"],
-      options: ["--view", "--query", "--outcome", "--collection", "--revision (history)", "--history-id", "--limit", "--cursor", "--key (commit)", "--json", "--stdin", "--file"],
-      history: ["checkpoints", "structural-assessments", "title-damage-assessments", "decisions", "recovery-passes",
-        "bindings", "legacy-selections", "encode-jobs", "committed-outcomes"],
+      options: ["--view", "--query", "--outcome", "--collection", "--revision (history)", "--history-id", "--disc-selection-id (decision history)", "--limit", "--cursor", "--key (commit)", "--json", "--stdin", "--file"],
+      history: ["checkpoints", "structural-assessments", "title-damage-assessments", "damage-previews", "decisions", "bindings", "recovery-passes",
+        "legacy-selections", "encode-jobs", "committed-outcomes"],
       damage: ["title-assessments", "source-ranges"],
-      preview: ["action (archive_only or reopen)", "expected (from show)"],
-      commit: ["action", "expected", "previewToken", "acknowledge: true", "--key"],
+      preview: ["action (archive_only, reopen, bind_playback, accept_title_damage or withdraw_title_damage)", "expected (from show)",
+        "operator (damage decisions)", "excludedTitleIdentityIds and mainFeatureResolutions (optional acceptance inputs)", "acceptedDecisionId (withdrawal)"],
+      commit: ["reviewed preview inputs", "previewToken", "acknowledge: true", "evidence and damageAcknowledgement (acceptance)", "--key"],
     },
     example: "rip-dvd archive-review show synthetic-archive",
   },
@@ -1928,7 +1929,7 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
       if (!payload || Object.hasOwn(payload, "mutationKey")) {
         throw new CommandFailure("INVALID_ARGUMENTS", "Pass one decision object and supply the mutation key as --key on commit.", 2);
       }
-      return withAccess(io.openAccess, (access) => {
+      return await withAccessAsync(io.openAccess, async (access) => {
         const operations = createApplicationOperations(access);
         return verb === "preview"
           ? operations.previewArchiveReview(id, payload)
@@ -1941,7 +1942,7 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
     const names = {
       list: { ...page, "--view": "view", "--query": "query", "--outcome": "outcome" },
       show: {},
-      history: { ...evidence, "--revision": "revision" },
+      history: { ...evidence, "--revision": "revision", "--disc-selection-id": "discSelectionId" },
       damage: evidence,
     };
     if (verb !== "show" && verb !== "list" && verb !== "history" && verb !== "damage") {

@@ -1750,6 +1750,9 @@ export interface DvdTitleDamageAcceptancePreviewDecisionInput {
   }[];
   expectedPreviewEvidence: string;
   decisionSnapshot: DvdTitleDamageDecisionSnapshot;
+  archiveReviewExpected?: import("./archive-playback.js").ArchivePlaybackExpected;
+  operator?: string;
+  archiveReviewMainFeatureResolutions?: import("./archive-playback.js").ArchiveDamageReviewScope["mainFeatureResolutions"];
 }
 
 export interface DvdTitleDamageAcceptanceWithdrawalPreviewDecisionInput {
@@ -1757,6 +1760,8 @@ export interface DvdTitleDamageAcceptanceWithdrawalPreviewDecisionInput {
   originalDiscArchiveId: OriginalDiscArchiveId;
   acceptedDecisionId: DvdTitleDamageDecisionId;
   affectedWork: readonly DvdTitleDamageDecisionAffectedWork[];
+  archiveReviewExpected?: import("./archive-playback.js").ArchivePlaybackExpected;
+  operator?: string;
 }
 
 export interface DvdTitleDamageDecisionSnapshot {
@@ -1783,6 +1788,8 @@ export interface DvdTitleDamageDecisionSnapshot {
   exclusions: readonly DvdTitleDamageDecisionExclusion[];
   assessmentSnapshot: DvdTitleDamageDecisionAssessmentSnapshot;
   acknowledgementRequired: boolean;
+  damageAcknowledgement?: boolean;
+  archiveReview?: import("./archive-playback.js").ArchiveDamageReviewScope;
   affectedWork: readonly DvdTitleDamageDecisionAffectedWork[];
 }
 
@@ -1933,6 +1940,8 @@ export interface RecordDvdTitleDamageDecisionInput
   originalDiscArchiveId: OriginalDiscArchiveId;
   operator: string;
   damageAcknowledgement: boolean;
+  archiveReviewExpected?: import("./archive-playback.js").ArchivePlaybackExpected;
+  archiveReviewMainFeatureResolutions?: import("./archive-playback.js").ArchiveDamageReviewScope["mainFeatureResolutions"];
 }
 
 export interface RecordDvdTitleDamageAcceptanceWithdrawalInput {
@@ -1941,6 +1950,7 @@ export interface RecordDvdTitleDamageAcceptanceWithdrawalInput {
   originalDiscArchiveId: OriginalDiscArchiveId;
   acceptedDecisionId: DvdTitleDamageDecisionId;
   operator: string;
+  archiveReviewExpected?: import("./archive-playback.js").ArchivePlaybackExpected;
 }
 
 export type RunningArchiveJob = ArchiveJob & {
@@ -2199,6 +2209,12 @@ export interface ArchiveReviewHistoryEntry {
   recordedAt: Date;
 }
 
+export interface ArchiveReviewHistoryFilter {
+  revision?: number;
+  historyId?: string;
+  discSelectionId?: string;
+}
+
 export interface CatalogAccess {
   reconcileOpticalDrives(
     discovered: readonly OpticalDriveReconciliationInput[],
@@ -2306,19 +2322,14 @@ export interface CatalogAccess {
   findDvdSourceSampleManifest(
     id: OriginalDiscArchiveId,
   ): DvdSourceSampleManifest | null;
-  readArchiveReviewHistory(id: OriginalDiscArchiveId, collection: ArchiveReviewHistoryCollection, options: {
-    historyId?: string;
-    revision?: number;
+  readArchiveReviewHistory(id: OriginalDiscArchiveId, collection: ArchiveReviewHistoryCollection, options: ArchiveReviewHistoryFilter & {
     offset: number;
     limit: number;
   }): ArchiveReviewHistoryEntry[];
-  countArchiveReviewHistory(id: OriginalDiscArchiveId, collection: ArchiveReviewHistoryCollection, filter: {
-    historyId?: string;
-    revision?: number;
-  }): number;
+  countArchiveReviewHistory(id: OriginalDiscArchiveId, collection: ArchiveReviewHistoryCollection, filter: ArchiveReviewHistoryFilter): number;
   findArchiveReviewStructuralAssessment(id: OriginalDiscArchiveId, assessmentId: string): DvdStructuralAssessmentRecord | null;
   findArchiveReviewTitleDamageAssessment(id: OriginalDiscArchiveId, assessmentId: string): DvdTitleDamageAssessmentInspection["assessment"];
-  findArchiveReviewDecision(id: OriginalDiscArchiveId, decisionId: string): CatalogReviewEvidenceChoiceRecord | null;
+  findArchiveReviewDecision(id: OriginalDiscArchiveId, decisionId: string): CatalogReviewEvidenceChoiceRecord | DvdTitleDamageDecision | null;
   readArchiveReviewQueueRevision(options: { view: CatalogReviewArchiveView; query?: string; outcome?: CompletedCatalogReviewOutcome }): {
     count: number;
     revision: string;
@@ -2369,6 +2380,8 @@ export interface CatalogAccess {
   recordDvdTitleDamageDecision(
     input: RecordDvdTitleDamageDecisionInput,
   ): DvdTitleDamageDecision;
+  replayDvdTitleDamageDecision(input: RecordDvdTitleDamageDecisionInput): DvdTitleDamageDecision | undefined;
+  replayDvdTitleDamageWithdrawal(input: RecordDvdTitleDamageAcceptanceWithdrawalInput): DvdTitleDamageDecision | undefined;
   withdrawDvdTitleDamageAcceptance(
     input: RecordDvdTitleDamageAcceptanceWithdrawalInput,
   ): DvdTitleDamageDecision;
@@ -3351,7 +3364,7 @@ export interface ConsistentReadAccess {
   readonly discCatalog: DiscCatalogReadAccess;
   readonly discIdentification: Pick<DiscIdentificationAccess, "find" | "findLookup" | "findCatalogSeason" | "findObservation" | "findArchiveAttempt">;
   readonly browserRenditions: Pick<import("./browser-rendition.js").BrowserRenditionAccess, "active">;
-  readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list">;
+  readonly damagePreviews: Pick<import("./damage-preview.js").DamagePreviewAccess, "find" | "list" | "history">;
   readonly dvdTitleDamageAssessments: Pick<
     DvdTitleDamageAssessmentAccess,
     "inspect"
@@ -3458,6 +3471,7 @@ export interface DataAccess {
     ownership: DvdCheckpointReadOwnership,
     task: (checkpoint: import("./dvd-archive-checkpoint.js").CommittedDvdCheckpointEvidence, handle: DvdCheckpointReadHandle) => Promise<Result>,
     commit?: (checkpoint: import("./dvd-archive-checkpoint.js").CommittedDvdCheckpointEvidence, prepared: Result) => Result,
+    options?: DvdCheckpointReadOptions,
   ): Promise<Result | null>;
   readonly damagePreviews: import("./damage-preview.js").DamagePreviewAccess;
   withDvdCurrentCheckpoint<Result>(

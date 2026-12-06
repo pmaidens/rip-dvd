@@ -53,7 +53,7 @@ export async function archiveReviewDecisionRoute(
       const operations = createApplicationOperations(getAccess());
       return noStoreJsonResponse(operation === "preview"
         ? operations.previewArchiveReview(id, input)
-        : operations.commitArchiveReview(id, input));
+        : await operations.commitArchiveReview(id, input));
     } catch (error) {
       return archiveReviewFailure(error);
     }

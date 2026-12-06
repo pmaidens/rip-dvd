@@ -1,6 +1,7 @@
 import { createArchivePlaybackAccess } from "./archive-playback-store.js";
+import { archiveDamageBindings, type ArchivePlaybackExpected } from "../archive-playback.js";
 import type { CatalogAccess } from "../types.js";
-import type { ArchiveReviewHistoryCollection } from "../types.js";
+import type { ArchiveReviewHistoryCollection, ArchiveReviewHistoryFilter } from "../types.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { findArchiveDiscRecordIds, readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { StaleArchivingReviewError } from "../errors.js";
@@ -1835,6 +1836,8 @@ export function createDataAccessInternal(
       select latest_decision.id
       from dvd_title_damage_decisions as latest_decision
       where latest_decision.original_disc_archive_id = ${originalDiscArchiveId}
+        and (json_type(latest_decision.snapshot, '$.archiveReview') is null) =
+          (json_type(withdrawn_decision.snapshot, '$.archiveReview') is null)
       order by latest_decision.recorded_at desc, latest_decision.id desc
       limit 1
     )
@@ -6342,7 +6345,7 @@ export function createDataAccessInternal(
   type MutationTransaction = Parameters<Parameters<typeof database.transaction>[0]>[0];
 
   function readMutationInvocation<T>(
-    transaction: MutationTransaction,
+    transaction: Pick<MutationTransaction, "select">,
     mutationKey: string,
     operation: string,
     semanticInput: string,
@@ -6542,6 +6545,9 @@ export function createDataAccessInternal(
       discSelectionId: DiscSelectionId;
       titleIdentityId: DvdTitleIdentityId;
     }[];
+    archiveReviewExpected?: ArchivePlaybackExpected;
+    operator?: string;
+    archiveReviewMainFeatureResolutions?: RecordDvdTitleDamageDecisionInput["archiveReviewMainFeatureResolutions"];
   }): string {
     return JSON.stringify([
       input.originalDiscArchiveId,
@@ -6549,6 +6555,7 @@ export function createDataAccessInternal(
       [...input.mainFeatureResolutions].sort((left, right) =>
         left.discSelectionId.localeCompare(right.discSelectionId)
       ),
+      ...(input.archiveReviewExpected === undefined ? [] : [canonicalPublicationJson(input.archiveReviewExpected), input.operator, input.archiveReviewMainFeatureResolutions]),
     ]);
   }
 
@@ -6570,16 +6577,22 @@ export function createDataAccessInternal(
         (left, right) =>
           left.discSelectionId.localeCompare(right.discSelectionId),
       ),
+      archiveReviewExpected: input.archiveReviewExpected,
+      archiveReviewMainFeatureResolutions: input.archiveReviewMainFeatureResolutions,
     });
   }
 
   function dvdTitleDamageWithdrawalPreviewSemanticInput(input: {
     originalDiscArchiveId: OriginalDiscArchiveId;
     acceptedDecisionId: DvdTitleDamageDecisionId;
+    archiveReviewExpected?: ArchivePlaybackExpected;
+    operator?: string;
   }): string {
     return JSON.stringify({
       originalDiscArchiveId: input.originalDiscArchiveId,
       acceptedDecisionId: input.acceptedDecisionId,
+      archiveReviewExpected: input.archiveReviewExpected,
+      operator: input.archiveReviewExpected === undefined ? undefined : input.operator,
     });
   }
 
@@ -6591,6 +6604,7 @@ export function createDataAccessInternal(
       acceptedDecisionId: input.acceptedDecisionId,
       previewToken: input.previewToken,
       operator: input.operator.trim(),
+      archiveReviewExpected: input.archiveReviewExpected,
     });
   }
 
@@ -6598,7 +6612,14 @@ export function createDataAccessInternal(
     reader: MutationTransaction | typeof database,
     decision: DvdTitleDamageDecision,
   ) {
-    const selectionIds = dvdTitleDamageDecisionSelectionIds(decision);
+    return dvdTitleDamageDecisionWork(reader, dvdTitleDamageDecisionSelectionIds(decision), ["queued", "running"]);
+  }
+
+  function dvdTitleDamageDecisionWork(
+    reader: MutationTransaction | typeof database,
+    selectionIds: readonly DiscSelectionId[],
+    statuses: readonly EncodeJobStatus[],
+  ) {
     if (selectionIds.length === 0) return [];
     const jobs = reader.select({
       id: encodeJobs.id,
@@ -6606,9 +6627,16 @@ export function createDataAccessInternal(
       status: encodeJobs.status,
     }).from(encodeJobs).where(and(
       inArray(encodeJobs.discSelectionId, selectionIds),
-      inArray(encodeJobs.status, ["queued", "running"]),
+      inArray(encodeJobs.status, statuses),
     )).orderBy(asc(encodeJobs.id)).all();
     return jobs;
+  }
+
+  function archiveDamageRecoveryBlocked(reader: MutationTransaction, id: OriginalDiscArchiveId): boolean {
+    const recovery = findArchiveRecoveryRecord(reader, { originalDiscArchiveId: id });
+    if (!recovery || recovery.work !== null) return true;
+    const reconciliation = access.dvdRecoveryReconciliations.findLatestForRecovery(recovery.id);
+    return reconciliation !== null && reconciliation.status !== "completed";
   }
 
   function currentDvdTitleDamageDecisionIdentities(
@@ -6665,14 +6693,16 @@ export function createDataAccessInternal(
     originalDiscArchiveId: OriginalDiscArchiveId,
     reader: MutationTransaction | typeof database = database,
     projectedDamage?: DvdCatalogReviewWorkflowEvidence["titleDamage"],
+    archiveReview = false,
   ): DvdTitleDamageDecisionInspection {
-    const latestRow = reader.select().from(dvdTitleDamageDecisions).where(eq(
-      dvdTitleDamageDecisions.originalDiscArchiveId,
-      originalDiscArchiveId,
+    const legacy = sql`json_type(${dvdTitleDamageDecisions.snapshot}, '$.archiveReview') is null`;
+    const latestFor = (scoped: boolean) => reader.select().from(dvdTitleDamageDecisions).where(and(
+      eq(dvdTitleDamageDecisions.originalDiscArchiveId, originalDiscArchiveId), scoped ? sql`not (${legacy})` : legacy,
     )).orderBy(
       desc(dvdTitleDamageDecisions.recordedAt),
       desc(dvdTitleDamageDecisions.id),
-    ).limit(1).get() ?? null;
+    ).limit(1).get();
+    const latestRow = (archiveReview ? latestFor(true) : undefined) ?? latestFor(false) ?? null;
     const latest = latestRow === null
       ? null
       : toDvdTitleDamageDecision(latestRow);
@@ -8490,7 +8520,7 @@ export function createDataAccessInternal(
   function archiveReviewHistoryQuery(
     id: OriginalDiscArchiveId,
     collection: ArchiveReviewHistoryCollection,
-    filter: { revision?: number; historyId?: string },
+    filter: ArchiveReviewHistoryFilter,
   ) {
     const [table, revision, manifestDigest, recordedAt] = ({
       checkpoints: [dvdArchiveEvidenceManifests, dvdArchiveEvidenceManifests.revision,
@@ -8508,8 +8538,20 @@ export function createDataAccessInternal(
         eq(table.originalDiscArchiveId, id),
         filter.revision === undefined ? undefined : eq(revision, filter.revision),
         filter.historyId === undefined ? undefined : sql`${table.id} = ${filter.historyId}`,
+        filter.discSelectionId === undefined ? undefined : sql`0`,
       ),
     };
+  }
+
+  function archiveDamageHistoryCondition(id: OriginalDiscArchiveId, filter: ArchiveReviewHistoryFilter) {
+    return and(eq(dvdTitleDamageDecisions.originalDiscArchiveId, id),
+      filter.revision === undefined ? undefined : eq(dvdTitleDamageDecisions.checkpointRevision, filter.revision),
+      filter.historyId === undefined ? undefined : eq(dvdTitleDamageDecisions.id, filter.historyId as DvdTitleDamageDecisionId),
+      filter.discSelectionId === undefined ? undefined : sql`exists (
+        select 1 from json_each(${dvdTitleDamageDecisions.snapshot}, '$.reviewedContent') as content
+        join json_each(content.value, '$.catalogMappings') as mapping
+        where json_extract(mapping.value, '$.discSelectionId') = ${filter.discSelectionId}
+      )`);
   }
 
   function catalogReviewEvidenceChoiceSemanticInput(input: {
@@ -12489,7 +12531,7 @@ export function createDataAccessInternal(
           // without replaying the Title Identity history in a writer.
           const workflow = readDvdCatalogReviewWorkflowEvidence([{ originalDiscArchiveId: id, evidenceHeader: header }], true).get(id);
           if (workflow) {
-            damageDecision = inspectDvdTitleDamageDecision(id, database, workflow.titleDamage);
+            damageDecision = inspectDvdTitleDamageDecision(id, database, workflow.titleDamage, true);
             assessment = workflow.currentDamageRecord ?? null;
             const recovery = workflow.recovery;
             recoveryQuiescent = recovery !== null && (recovery.status === "completed" || recovery.status === "stopped") &&
@@ -12528,8 +12570,8 @@ export function createDataAccessInternal(
     damagePreviews: createDamagePreviewAccess(sqlite, now),
     encodeOutputInspectionReceipts: createEncodeOutputInspectionReceiptAccess(sqlite, now),
     encodeOutputKeeps: createEncodeOutputKeepAccess(sqlite, now),
-    async withDvdCheckpoint(id, ownership, task, commit) {
-      const read = await withDvdCheckpointRead(id, ownership, readCommittedDvdCheckpoint, task, (checkpoint, prepared) => commit ? commit(checkpoint, prepared) : prepared);
+    async withDvdCheckpoint(id, ownership, task, commit, options) {
+      const read = await withDvdCheckpointRead(id, ownership, readCommittedDvdCheckpoint, task, (checkpoint, prepared) => commit ? commit(checkpoint, prepared) : prepared, options);
       return read?.result ?? null;
     },
     async readDvdCheckpoint(id, ownership, options) {
@@ -16201,7 +16243,8 @@ export function createDataAccessInternal(
           findArchiveAttempt: access.discIdentification.findArchiveAttempt,
         },
         browserRenditions: { active: () => access.browserRenditions.active() },
-        damagePreviews: { find: (id) => access.damagePreviews.find(id), list: (id) => access.damagePreviews.list(id) },
+        damagePreviews: { find: (id) => access.damagePreviews.find(id), list: (id) => access.damagePreviews.list(id),
+          history: access.damagePreviews.history },
         dvdTitleDamageAssessments: {
           inspect: inspectDvdTitleDamageAssessment,
         },
@@ -19155,13 +19198,25 @@ export function createDataAccessInternal(
 
       readArchiveReviewHistory(id, collection, options) {
         const { table, revision, manifestDigest, recordedAt, condition } = archiveReviewHistoryQuery(id, collection, options);
+        if (collection === "decisions") {
+          const choices = database.select({ id: sql<string>`${catalogReviewEvidenceChoices.id}`.as("id"),
+            revision: catalogReviewEvidenceChoices.checkpointRevision, manifestDigest: catalogReviewEvidenceChoices.checkpointDigest,
+            recordedAt: catalogReviewEvidenceChoices.recordedAt }).from(catalogReviewEvidenceChoices).where(condition);
+          const decisions = database.select({ id: sql<string>`${dvdTitleDamageDecisions.id}`, revision: dvdTitleDamageDecisions.checkpointRevision,
+            manifestDigest: dvdTitleDamageDecisions.checkpointDigest, recordedAt: dvdTitleDamageDecisions.recordedAt })
+            .from(dvdTitleDamageDecisions).where(archiveDamageHistoryCondition(id, options));
+          return choices.unionAll(decisions).orderBy((row) => [desc(row.revision), desc(row.recordedAt), desc(sql`id`)])
+            .limit(options.limit).offset(options.offset).all();
+        }
         return database.select({ id: table.id, revision, manifestDigest, recordedAt }).from(table)
           .where(condition).orderBy(desc(revision), desc(recordedAt), desc(table.id))
           .limit(options.limit).offset(options.offset).all();
       },
       countArchiveReviewHistory(id, collection, filter) {
         const { table, condition } = archiveReviewHistoryQuery(id, collection, filter);
-        return database.select({ count: count() }).from(table).where(condition).get()!.count;
+        const choiceCount = database.select({ count: count() }).from(table).where(condition).get()!.count;
+        return collection !== "decisions" ? choiceCount : choiceCount + database.select({ count: count() })
+          .from(dvdTitleDamageDecisions).where(archiveDamageHistoryCondition(id, filter)).get()!.count;
       },
       findArchiveReviewStructuralAssessment(id, assessmentId) {
         const row = database.select().from(dvdStructuralAssessments).where(and(
@@ -19176,9 +19231,12 @@ export function createDataAccessInternal(
         return row ? toDvdTitleDamageAssessment(row) : null;
       },
       findArchiveReviewDecision(id, decisionId) {
-        return database.select().from(catalogReviewEvidenceChoices).where(and(
+        const choice = database.select().from(catalogReviewEvidenceChoices).where(and(
           eq(catalogReviewEvidenceChoices.id, decisionId as CatalogReviewChoiceId), eq(catalogReviewEvidenceChoices.originalDiscArchiveId, id),
-        )).get() ?? null;
+        )).get();
+        if (choice) return choice;
+        const damage = database.select().from(dvdTitleDamageDecisions).where(archiveDamageHistoryCondition(id, { historyId: decisionId })).get();
+        return damage ? toDvdTitleDamageDecision(damage) : null;
       },
       readArchiveReviewQueueRevision(options) {
         const rows = database.select({
@@ -19796,6 +19854,16 @@ export function createDataAccessInternal(
         }).run();
       },
 
+      replayDvdTitleDamageDecision(input) {
+        return readMutationInvocation(database, input.mutationKey, "dvd_title_damage_acceptance.accept",
+          dvdTitleDamageDecisionSemanticInput(input), decodeDvdTitleDamageDecision);
+      },
+
+      replayDvdTitleDamageWithdrawal(input) {
+        return readMutationInvocation(database, input.mutationKey, "dvd_title_damage_acceptance.withdraw",
+          dvdTitleDamageWithdrawalSemanticInput(input), decodeDvdTitleDamageDecision);
+      },
+
       recordDvdTitleDamageDecision(input) {
         const operation = "dvd_title_damage_acceptance.accept";
         const semanticInput = dvdTitleDamageDecisionSemanticInput(input);
@@ -19878,7 +19946,10 @@ export function createDataAccessInternal(
             input.originalDiscArchiveId,
           );
           const recovery = snapshot.current.recovery;
-          const currentAffectedWork = transaction.select({
+          const scope = snapshot.archiveReview;
+          const currentAffectedWork = scope ? dvdTitleDamageDecisionWork(
+            transaction, dvdTitleDamageDecisionSelectionIds({ snapshot }), ACTIVE_ENCODE_WORK_STATUSES,
+          ) : transaction.select({
             id: encodeJobs.id,
             discSelectionId: encodeJobs.discSelectionId,
             status: encodeJobs.status,
@@ -19913,9 +19984,22 @@ export function createDataAccessInternal(
             throw new StaleDvdTitleDamageDecisionError(current);
           }
 
+          if (scope) {
+            const playback = archivePlayback.read(input.originalDiscArchiveId, transaction);
+            const review = playback.reviewEvidence;
+            if (canonicalPublicationJson(playback.expected) !== canonicalPublicationJson(scope.expected) ||
+              canonicalPublicationJson(archiveDamageBindings(playback.items)) !== canonicalPublicationJson(scope.bindings) ||
+              (review.titleDamage?.latestDecisionId ?? null) !== scope.priorDecisionId ||
+              archiveDamageRecoveryBlocked(transaction, input.originalDiscArchiveId) || review.outcome === "archive_only") {
+              throw new StaleDvdTitleDamageDecisionError(current);
+            }
+          }
+
           const existing = inspectDvdTitleDamageDecision(
             input.originalDiscArchiveId,
             transaction,
+            undefined,
+            scope !== undefined,
           ).current;
           const assessmentAttempt = requireRow(
             transaction.select({
@@ -19945,6 +20029,7 @@ export function createDataAccessInternal(
             ? new Date(latestRecordedAt.getTime() + 1)
             : requestedTimestamp;
           const decision = existing !== null &&
+              (existing.snapshot.archiveReview !== undefined) === (scope !== undefined) &&
               existing.reviewedContentIdentity ===
                 input.reviewedContentIdentity &&
               existing.operator === operator &&
@@ -19974,7 +20059,7 @@ export function createDataAccessInternal(
                 excludedTitleIdentityIds:
                   snapshot.excludedTitleIdentityIds,
                 mainFeatureResolutions: snapshot.mainFeatureResolutions,
-                snapshot,
+                snapshot: scope ? { ...snapshot, damageAcknowledgement: input.damageAcknowledgement } : snapshot,
                 recordedAt: timestamp,
               }).returning().get(),
               "Title Damage decision",
@@ -20031,6 +20116,8 @@ export function createDataAccessInternal(
           const inspection = inspectDvdTitleDamageDecision(
             input.originalDiscArchiveId,
             transaction,
+            undefined,
+            input.archiveReviewExpected !== undefined,
           );
           const accepted = inspection.current;
           if (
@@ -20046,6 +20133,16 @@ export function createDataAccessInternal(
             transaction,
             accepted,
           );
+          if (input.archiveReviewExpected) {
+            const playback = archivePlayback.read(input.originalDiscArchiveId, transaction);
+            const preview = JSON.parse(previewDecision.outcome) as { affectedWork: unknown };
+            if (canonicalPublicationJson(playback.expected) !== canonicalPublicationJson(input.archiveReviewExpected) ||
+              playback.reviewEvidence.titleDamage?.currentDecisionId !== accepted.id ||
+              archiveDamageRecoveryBlocked(transaction, input.originalDiscArchiveId) ||
+              canonicalPublicationJson(preview.affectedWork) !== canonicalPublicationJson(affectedWork)) {
+              throw new StaleDvdTitleDamageAcceptanceWithdrawalError({ state: inspection.state, decisionId: accepted.id });
+            }
+          }
           const requestedTimestamp = now();
           const latestRecordedAt = transaction.select({
             recordedAt: dvdTitleDamageDecisions.recordedAt,

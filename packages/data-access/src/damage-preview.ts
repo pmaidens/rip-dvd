@@ -76,6 +76,13 @@ export interface DamagePreviewAccess {
   find(id: string): DamagePreviewRecord | null;
   pendingForRecovery(archiveId: string): DamagePreviewRecord | null;
   list(archiveId?: string): DamagePreviewRecord[];
+  history(archiveId: string, filter: { historyId?: string; revision?: number }, offset: number, limit: number): {
+    count: number;
+    items: {
+      id: string; status: DamagePreviewStatus; recordedAt: string; titleNumber: number | null;
+      manifestId: string | null; manifestDigest: string | null; revision: number | null;
+    }[];
+  };
   replay(input: DamagePreviewAdmission): DamagePreviewRecord | null;
   submit(input: DamagePreviewAdmission, prepare: () => { reviewJson: string; recreation?: DamagePreviewRecreation }): DamagePreviewRecord;
   cancel(id: string, mutationKey: string): DamagePreviewRecord;

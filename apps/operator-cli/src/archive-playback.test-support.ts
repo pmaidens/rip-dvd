@@ -33,8 +33,8 @@ export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflo
 }
 
 export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>, {
-  withExtra = false, corrected = false,
-}: { withExtra?: boolean; corrected?: boolean } = {}) {
+  withExtra = false, corrected = false, twoMainFeatures = false,
+}: { withExtra?: boolean; corrected?: boolean; twoMainFeatures?: boolean } = {}) {
   const { access, movie, saveArchive } = seedArchivePlayback(cli);
   try {
     const archive = await saveArchive(corrected);
@@ -48,8 +48,9 @@ export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperat
       mutationKey: "synthetic-checkpoint-catalog", subject: { mediaItemId: movie.movie.id }, edits: [
         { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: first!.layoutTitleId },
           target: { identifiedMovie: true } },
-        { action: "map", role: "bonus_feature", source: { kind: "whole_title", layoutTitleId: second!.layoutTitleId },
-          target: { mediaItemId: extra.id } },
+        twoMainFeatures ? { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: second!.layoutTitleId },
+          target: { identifiedMovie: true } } : { action: "map", role: "bonus_feature",
+          source: { kind: "whole_title", layoutTitleId: second!.layoutTitleId }, target: { mediaItemId: extra.id } },
       ],
     }) : movie.complete("complete", "synthetic-checkpoint-catalog")).completed!;
     const ownership = createArchiveImageOwnership({ authorityRootPath: cli.originalsLibraryPath });
@@ -92,16 +93,43 @@ export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperat
     const recordDamage = (...observations: DvdTitleIdentityObservation[]) =>
       access.assessDvdTitleDamage(archive.id, ownership, async () => observations.map((observed) => ({
           titleIdentityObservationId: observed.id,
-          sourceReferences: [
-            { kind: "navigation", startLba: 0, sectorCount: 1 },
-            ...(withExtra ? [{ kind: "multiplexed_content" as const, startLba: 1, sectorCount: 1 }] : []),
-          ],
+          sourceReferences: observed.sourceExtents.map((range) => ({
+            kind: range.startLba === 0 ? "navigation" : "multiplexed_content", ...range,
+          })),
           mappingCoverage: { state: "complete", policyVersion: "synthetic-title-map-v1", unknownReasons: [] },
           timingEvidence: { policyVersion: "dvd-title-damage-timing-v1", occurrences: [{
             playbackOccurrence: 1, spans: [], unknownReasons: [{ code: "TIMING_UNAVAILABLE", message: "No synthetic playback timing." }],
           }] },
       })));
     return { access, archive, completed, manifest, movie, extra, recordDamage, recordStructure, recordObservations, observation };
+  } catch (error) {
+    access.close();
+    throw error;
+  }
+}
+
+export async function seedArchiveDamageReview(cli: ReturnType<typeof createOperatorWorkflowFixture>, {
+  legacyMainFeature = false, legacyExtra = false, distinctTitleExtents = false, twoMainFeatures = false,
+} = {}) {
+  const fixture = await seedCheckpointPlayback(cli, { withExtra: true, twoMainFeatures });
+  const { access, archive, movie, observation, recordObservations, recordStructure, recordDamage } = fixture;
+  try {
+    const selection = legacyMainFeature ? access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id,
+      sourceIdentity: { kind: "main_feature" }, mediaItemId: movie.movie.id }) : null;
+    const extraSelection = legacyExtra ? access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 2 }, mediaItemId: fixture.extra!.id }) : null;
+    const observations = [observation(1), observation(2, 2)];
+    const { items } = recordObservations(distinctTitleExtents ? observations.map((path) => ({
+      ...path, sourceExtents: [{ startLba: path.displayTitleNumber - 1, sectorCount: 1 }],
+    })) : observations);
+    await recordStructure();
+    withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+      db.prepare(`UPDATE archive_recoveries SET status = 'stopped', stop_operation_id = 'synthetic-stop',
+        stop_requested_at = updated_at, stopped_at = updated_at WHERE original_disc_archive_id = ?`).run(archive.id);
+    });
+    const assessment = await recordDamage(...items.map((item) => item.observation));
+    if (!assessment) throw new Error("Expected a synthetic Title Damage Assessment");
+    return { ...fixture, items, selection, extraSelection, assessment };
   } catch (error) {
     access.close();
     throw error;

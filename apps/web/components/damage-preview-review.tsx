@@ -13,7 +13,9 @@ function streamIds(value: string): number[] {
   return value.trim() === "" ? [] : value.split(",").map((item) => item.trim() === "" ? NaN : Number(item.trim()));
 }
 
-export function DamagePreviewReview({ archiveId }: { archiveId: string }) {
+export function DamagePreviewReview({ archiveId, initialRequestId, restrictToArchive = false }: {
+  archiveId: string; initialRequestId?: string; restrictToArchive?: boolean;
+}) {
   const [availability, setAvailability] = useState<DamagePreviewAvailability | null>(null);
   const [review, setReview] = useState<DamagePreviewAvailability | null>(null);
   const [preview, setPreview] = useState<DamagePreviewInspection | null>(null);
@@ -22,7 +24,7 @@ export function DamagePreviewReview({ archiveId }: { archiveId: string }) {
   const removalKey = useRef<{ token: string; key: string } | null>(null);
   const requestKey = useRef<{ token: string; key: string } | null>(null);
   const cancelKey = useRef<{ id: string; key: string } | null>(null);
-  const [requestId, setRequestId] = useState("");
+  const [requestId, setRequestId] = useState(initialRequestId ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [titleId, setTitleId] = useState("");
@@ -30,6 +32,7 @@ export function DamagePreviewReview({ archiveId }: { archiveId: string }) {
   const [selected, setSelected] = useState<number[]>([]);
   const endpoint = `/api/damage-previews/${encodeURIComponent(archiveId)}/availability`;
   const title = availability?.titles.find((item) => item.observationId === titleId);
+  const requestVerified = !restrictToArchive || (preview?.id === requestId && preview.originalDiscArchiveId === archiveId);
 
   async function load(): Promise<void> {
     if (recreation) { await reviewRecreation(); return; }
@@ -109,7 +112,7 @@ export function DamagePreviewReview({ archiveId }: { archiveId: string }) {
     finally { setBusy(false); }
   }
   async function inspectPreview(action: "inspect" | "wait" | "cancel") {
-    if (!requestId) return;
+    if (!requestId || (action === "cancel" && !requestVerified)) return;
     setBusy(true); setError(null);
     try {
       if (cancelKey.current?.id !== requestId) cancelKey.current = { id: requestId, key: createMutationKey() };
@@ -117,12 +120,13 @@ export function DamagePreviewReview({ archiveId }: { archiveId: string }) {
       const response = await fetch(url, action === "cancel" ? { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mutationKey: cancelKey.current.key }) } : { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error?.message ?? "Damage Preview could not be inspected.");
+      if (restrictToArchive && result.originalDiscArchiveId !== archiveId) throw new Error("This Damage Preview belongs to another saved archive.");
       setPreview(result);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Damage Preview could not be inspected."); }
     finally { setBusy(false); }
   }
   async function reviewRecreation() {
-    if (!requestId) return;
+    if (!requestId || !requestVerified) return;
     setBusy(true); setError(null); setReview(null);
     try {
       const response = await fetch(`/api/damage-previews/${encodeURIComponent(requestId)}/recreate`, { cache: "no-store" });
@@ -231,11 +235,14 @@ export function DamagePreviewReview({ archiveId }: { archiveId: string }) {
         <ul>{review.blockingReasons.map((reason, index) => <li key={`${reason.code}-${index}`}>{reason.code}: {reason.message}</li>)}</ul>
       </div> : null}
       <button type="button" disabled={busy || !review?.available} onClick={() => void requestPreview()}>{recreation ? "Request linked current-revision sample" : "Generate Damage Preview"}</button>
-      <label>Damage Preview request identity<input disabled={busy} value={requestId} onChange={(event) => { setRequestId(event.target.value); setRecreation(null); setReview(null); }} /></label>
+      <label>Damage Preview request identity<input disabled={busy} value={requestId} onChange={(event) => {
+        setRequestId(event.target.value); setRecreation(null); setReview(null);
+        if (restrictToArchive) setPreview(null);
+      }} /></label>
       <button type="button" disabled={busy || !requestId} onClick={() => void inspectPreview("inspect")}>Refresh preview status</button>
       <button type="button" disabled={busy || !requestId} onClick={() => void inspectPreview("wait")}>Wait for preview</button>
-      <button type="button" disabled={busy || !requestId || (preview !== null && !["queued", "waiting_for_checkpoint_or_ownership", "generating"].includes(preview.generationStatus))} onClick={() => void inspectPreview("cancel")}>Cancel preview request</button>
-      <button type="button" disabled={busy || !requestId} onClick={() => void reviewRecreation()}>Review recreation</button>
+      <button type="button" disabled={busy || !requestId || !requestVerified || (preview !== null && !["queued", "waiting_for_checkpoint_or_ownership", "generating"].includes(preview.generationStatus))} onClick={() => void inspectPreview("cancel")}>Cancel preview request</button>
+      <button type="button" disabled={busy || !requestId || !requestVerified} onClick={() => void reviewRecreation()}>Review recreation</button>
       {recreation ? <div aria-label="Damage Preview recreation">
         <p>Original request {recreation.sourceRequestId}. Exact recreation: {recreation.exact.available ? "available" : "unavailable"}.</p>
         {recreation.exact.reasons.map((reason, index) => <p key={`${reason.code}-${index}`}>{reason.code}: {reason.message}</p>)}
