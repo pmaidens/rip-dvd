@@ -10,7 +10,7 @@ const tmdbId = 120;
 const seasonPath = "/3/tv/120/season/1";
 const groupListPath = "/3/tv/120/episode_groups";
 
-function provider(episodes: readonly [name: string, runtime: number][], responses: Record<string, unknown> = {}) {
+function provider(episodes: readonly (readonly [name: string, runtime: number])[], responses: Record<string, unknown> = {}) {
   return createTmdbCatalogLookup({ kind: "api_key", apiKey: "synthetic-key" }, async (url) => {
     const { pathname } = new URL(url);
     const data = {
@@ -438,6 +438,42 @@ it("saves verified local dispositions through the CLI when the metadata provider
       schemaVersion: 1, archiveIds: [], completed: { dispositions: [{ action: "map" }, { action: "dismiss" }] },
     });
     expect(season.episodes).toMatchObject([{ title: "Episode 1", missingName: true }]);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("rejects explicit adoption of a conflicting provider Season identity", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  try {
+    const id = seedDisc(access, "SYNTHETIC_RAILWAY_S1D1_E1-E1", [1440]);
+    const first = (await suggest(fixture, id, provider([["One", 24]]))).result as Suggestion;
+    const saved = access.discCatalog.save({ ...first.acceptance!, mutationKey: "accept-first-season" });
+    const second = seedDisc(access, "SYNTHETIC_RAILWAY_S1D2_E2-E2", [1800]);
+    const changedSeason = provider([], { [seasonPath]: {
+      id: 122, season_number: 1, episodes: [
+        { id: 200, name: "One", runtime: 24, episode_number: 1, season_number: 1 },
+        { id: 201, name: "New Season Episode", runtime: 30, episode_number: 2, season_number: 1 },
+      ],
+    } });
+    const suggestion = await suggest(fixture, second, changedSeason);
+    expect(suggestion.result).toMatchObject({
+      acceptance: null, rosterAdoption: null, questions: [expect.objectContaining({ code: "PROVIDER_SEASON_IDENTITY_CHANGED" })],
+    });
+    const { providerSnapshotRef } = suggestion.result as { providerSnapshotRef: string };
+    const roster = access.discCatalog.readRoster(saved.seasonId!);
+    const input = {
+      kind: "tv_show", intent: "save_draft", expected: access.discCatalog.read(second).expected,
+      season: { seasonId: saved.seasonId, expectedRosterRevision: roster.rosterRevision },
+      rosterChanges: { snapshot: { snapshotRef: providerSnapshotRef, acceptedEntryIds: ["tmdb-episode-201"] } },
+      edits: [],
+    };
+    expect(await fixture.run([
+      "disc-catalog", "save-tv", second, "--key", "try-conflicting-season", "--json", JSON.stringify(input),
+    ])).toMatchObject({ exitCode: 2, result: { error: { code: "CATALOG_IDENTITY_CONFLICT", seasonId: saved.seasonId } } });
+    expect(access.discCatalog.readRoster(saved.seasonId!).episodes).toHaveLength(1);
   } finally {
     access.close();
     fixture.dispose();
