@@ -664,6 +664,35 @@ it("marks a proposal for a displaced local Show as needing review", async () => 
       proposal: { proposalRef: ref, status: "needs_review", subjectState: "changed" },
       page: { items: [{ name: "Arrival", coverage: { status: "conflicting" } }] },
     } });
+
+    const first = inspectSyntheticDvd(access, { driveName: "provider-unlinked-proposal", durationSeconds: 1700 }).inspection.discRecordId!;
+    const other = inspectSyntheticDvd(access, { driveName: "different-provider-choice", durationSeconds: 1750 }).inspection.discRecordId!;
+    const local = access.catalog.createMediaItem({ kind: "tv_show", title: "Synthetic Harbour" });
+    identifyShow(access, first, local.title, 256);
+    identifyShow(access, other, local.title, 257);
+    const pending = access.discCatalog.read(first);
+    const saveProposal = {
+      discRecordId: first, expected: pending.expected, kind: "tv_show", intent: "save_draft",
+      season: { seasonNumber: 1, create: true }, subject: { mediaItemId: local.id },
+      rosterChanges: { manual: [{ clientRef: "synthetic-station", episodeNumber: 1, title: "Station" }] },
+      edits: [{
+        action: "map", role: "episode", target: { clientRef: "synthetic-station" },
+        source: { kind: "whole_title", layoutTitleId: pending.layout!.titles[0]!.layoutTitleId },
+      }],
+    } as const;
+    const pendingRef = access.discCatalog.recordProposal(saveProposal);
+    access.discCatalog.save({
+      discRecordId: other, expected: access.discCatalog.read(other).expected, kind: "tv_show", intent: "save_draft",
+      season: { seasonNumber: 2, create: true }, subject: { mediaItemId: local.id },
+      mutationKey: "synthetic-other-provider-binding", edits: [],
+    });
+    expect(await fixture.run(["disc-catalog", "show", first], null)).toMatchObject({ exitCode: 0, result: {
+      proposal: { proposalRef: pendingRef, status: "needs_review", subjectState: "changed" },
+      page: { items: [{ name: "Station", coverage: { status: "conflicting" } }] },
+    } });
+    expect(() => access.discCatalog.save({
+      ...saveProposal, proposalRef: pendingRef, mutationKey: "synthetic-attempt-provider-conflict", edits: [],
+    })).toThrow(/different TMDB identity/);
   } finally {
     access.close();
     fixture.dispose();
@@ -702,6 +731,18 @@ it("checks an earlier Season pass when a recorded proposal would complete the Di
       ...firstPass, mutationKey: "synthetic-first-season", intent: "save_draft",
       edits: [{ action: "map", role: "episode", source: firstSource, target: { episodeId: firstEpisode!.id } }],
     });
+    const titlePages = await Promise.all(["titles", "dispositions"].map(async (collection) => {
+      const flags = ["disc-catalog", "show", first, "--limit", "1", "--collection", collection];
+      const front = await fixture.run(flags, null);
+      const { page: { nextCursor } } = front.result as { page: { nextCursor: string } };
+      return { flags, nextCursor };
+    }));
+    access.catalog.updateMediaItem(firstEpisode!.id, { title: "The Arrival" });
+    for (const { flags, nextCursor } of titlePages) {
+      expect(await fixture.run([...flags, "--cursor", nextCursor], null)).toMatchObject({
+        exitCode: 2, result: { error: { code: "STALE_CURSOR" } },
+      });
+    }
     const { source: alternateSource, ...alternatePass } = readPass(alternate, 0, 0);
     access.discCatalog.save({
       ...alternatePass, mutationKey: "synthetic-alternate-source", intent: "complete",

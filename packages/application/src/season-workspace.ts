@@ -378,16 +378,18 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
   const seasonNumber = season?.state !== "conflicting" ? season?.number ?? null : null;
   const proposal = season?.state === "conflicting" ? null
     : readWorkspaceProposal(access, state, seasonNumber, roster, subject.resolved ?? proposedSubjectId);
-  const titles = titleRows(state, proposal);
+  const titles = query.collection === "roster" ? [] : nameDispositions(access, titleRows(state, proposal));
   const migrationIssues = state.migrationIssues.map((issue) => ({ kind: "legacy_issue" as const, ...issue }));
   const coverage = seasonId ? access.seasonWorkspace.readCoverageSummary(state.discRecordId, seasonId) : null;
   const savedArchives = state.archiveIds.map((id) => ({ id }));
   const revisionValues = [
     state.expected, state.completed?.id, state.reviewRequiredDispositions, state.migrationIssues, subject, proposedSubjectId, season,
-    proposal?.header, [...(proposal?.needsOverlapReview ?? [])],
+    proposal?.header, proposal?.entries, proposal?.edits, [...(proposal?.needsOverlapReview ?? [])],
   ];
   const approvedCount = roster?.episodes.length ?? 0;
   const proposedCount = proposal?.entries.length ?? 0;
+  const titleRevision = query.collection !== "roster" && (state.layout || titles.length ||
+    (query.collection === "dispositions" && migrationIssues.length)) ? evidenceBinding([...revisionValues, titles]) : null;
   const page = query.collection === "roster"
     ? pageCollection(query, cursor, seasonId, roster || proposedCount ? evidenceBinding([
       ...revisionValues, roster?.rosterRevision, coverage?.revision,
@@ -397,14 +399,14 @@ export function readSeasonWorkspace(access: ConsistentReadAccess, query: SeasonW
         ? proposedEpisodeRows(proposal, seasonNumber, Math.max(0, offset - approvedCount), end - approvedCount) : []),
     ], "SEASON_ROSTER_UNAVAILABLE")
     : query.collection === "dispositions"
-      ? pageCollection(query, cursor, seasonId, state.layout || titles.length || migrationIssues.length ? evidenceBinding(revisionValues) : null,
+      ? pageCollection(query, cursor, seasonId, titleRevision,
         titles.length + migrationIssues.length, (offset, end) => [
-          ...nameDispositions(access, titles.slice(offset, end))
+          ...titles.slice(offset, end)
             .map(({ durationSeconds, chapterCount, audioStreams, subtitles, ...disposition }) => disposition),
           ...migrationIssues.slice(Math.max(0, offset - titles.length), Math.max(0, end - titles.length)),
         ], "INSPECTION_LAYOUT_UNAVAILABLE")
-      : pageCollection(query, cursor, seasonId, state.layout || titles.length ? evidenceBinding(revisionValues) : null,
-        titles.length, (offset, end) => nameDispositions(access, titles.slice(offset, end)), "INSPECTION_LAYOUT_UNAVAILABLE");
+      : pageCollection(query, cursor, seasonId, titleRevision,
+        titles.length, (offset, end) => titles.slice(offset, end), "INSPECTION_LAYOUT_UNAVAILABLE");
   const observation = access.discIdentification.findObservation(state.discRecordId);
   return {
     schemaVersion: 1 as const,

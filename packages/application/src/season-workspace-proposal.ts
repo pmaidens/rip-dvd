@@ -44,7 +44,12 @@ export function readWorkspaceProposal(
   const changes = recorded.input;
   const requestedId = changes.subject && "mediaItemId" in changes.subject ? changes.subject.mediaItemId : null;
   const requestedItem = requestedId ? access.catalog.listMediaItems({ ids: [requestedId] })[0] : undefined;
-  const subjectState = knownSubjectId && changes.subject && requestedId !== knownSubjectId ? "changed" as const
+  const selectedSubjectId = knownSubjectId ?? requestedId;
+  const localProvider = selectedSubjectId ? access.catalog.findTmdbIdentityByMediaItemId(selectedSubjectId) : null;
+  const identifiedProvider = identification.subject?.source === "tmdb" ? identification.subject : null;
+  const conflictingProvider = identifiedProvider && localProvider &&
+    (identifiedProvider.id !== localProvider.tmdbId || identifiedProvider.kind !== localProvider.mediaType);
+  const subjectState = conflictingProvider || (knownSubjectId && changes.subject && requestedId !== knownSubjectId) ? "changed" as const
     : requestedId && (requestedItem?.kind !== identification.kind || requestedItem.parentId !== null) ? "unavailable" as const
     : !knownSubjectId && !changes.subject ? "unavailable" as const : "available" as const;
   const subjectNeedsReview = subjectState !== "available";
@@ -52,9 +57,7 @@ export function readWorkspaceProposal(
   const snapshotInput = rosterChanges?.snapshot;
   const snapshot = snapshotInput
     ? access.seasonWorkspace.readProposedRoster(snapshotInput.snapshotRef, snapshotInput.acceptedEntryIds) : null;
-  const selectedSubjectId = knownSubjectId ?? requestedId;
-  const tmdbId = identification.subject?.source === "tmdb" ? identification.subject.id
-    : snapshot && selectedSubjectId ? access.catalog.findTmdbIdentityByMediaItemId(selectedSubjectId)?.tmdbId : null;
+  const tmdbId = identifiedProvider?.id ?? localProvider?.tmdbId;
   const snapshotState = !snapshotInput ? "not_used" as const
     : !snapshot || snapshotInput.acceptedEntryIds.length !== snapshot.entries.length ||
       snapshot.tvShowTmdbId !== tmdbId || snapshot.seasonNumber !== seasonNumber ? "unavailable" as const
