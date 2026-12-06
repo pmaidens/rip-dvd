@@ -1,5 +1,5 @@
 import {
-  MutationKeyConflictError, RecordNotFoundError, ReleaseError, type DataAccess, type DiscRecordId,
+  MutationKeyConflictError, RecordNotFoundError, ReleaseError, type DataAccess, type DiscRecordId, type ReleaseId,
 } from "@rip-dvd/data-access";
 
 import { validId } from "./disc-intake-pagination.js";
@@ -73,7 +73,7 @@ export function createReleaseOperations(access: DataAccess) {
       return access.releases.search({ ...options, query, exact: exact === "true" });
     },
     showRelease(id: string | undefined, parameters: URLSearchParams) {
-      return access.releases.show(requiredId(id, "Release"), parametersFor(parameters, []));
+      return access.releases.show(requiredId(id, "Release") as ReleaseId, parametersFor(parameters, []));
     },
     createRelease(input: unknown) {
       const fields = writeFields(input, ["discRecordId", "label", "details", "expectedDuplicateToken"]);
@@ -94,7 +94,7 @@ export function createReleaseOperations(access: DataAccess) {
       if (fields.expectedMembershipRevision !== null) {
         throw new InvalidReleaseInputError("Review a missing membership and provide a null expected membership revision.");
       }
-      return access.releases.putMembership(requiredId(id, "Release"), {
+      return access.releases.putMembership(requiredId(id, "Release") as ReleaseId, {
         ...membership, discRecordId: requiredId(fields.discRecordId, "Disc Record") as DiscRecordId,
         expectedMembershipRevision: null,
       });

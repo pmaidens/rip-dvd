@@ -113,6 +113,7 @@ import type {
   ArchiveRecoveryWorkStatus,
   CatalogReviewChoiceId,
   DiscRecordId,
+  ReleaseId,
   DvdRecoveryReconciliationClaimToken,
   DvdRecoveryReconciliationEvidence,
   DvdRecoveryReconciliationId,
@@ -245,7 +246,7 @@ export const releaseLabelReviews = sqliteTable("release_label_reviews", {
 }, (table) => [check("release_label_reviews_label_not_null", sql`${table.normalizedLabel} is not null`)]);
 
 export const releases = sqliteTable("releases", {
-  id: text("id").notNull().primaryKey(),
+  id: text("id").$type<ReleaseId>().notNull().primaryKey(),
   label: text("label").notNull(),
   normalizedLabel: text("normalized_label").notNull()
     .references(() => releaseLabelReviews.normalizedLabel, { onDelete: "restrict" }),
@@ -259,7 +260,7 @@ export const releases = sqliteTable("releases", {
 ]);
 
 export const releaseMemberships = sqliteTable("release_memberships", {
-  releaseId: text("release_id").notNull().references(() => releases.id, { onDelete: "restrict" }),
+  releaseId: text("release_id").$type<ReleaseId>().notNull().references(() => releases.id, { onDelete: "restrict" }),
   discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull()
     .references(() => discRecords.id, { onDelete: "restrict" }),
   discNumber: text("disc_number"),

@@ -4,7 +4,7 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { canonicalJson } from "../canonical-json.js";
 import { ReleaseError, type ReleaseAccess, type ReleaseMembership, type ReleaseSummary } from "../release.js";
-import type { DiscRecordId } from "../types.js";
+import type { DiscRecordId, ReleaseId } from "../types.js";
 import { runKeyedWrite } from "./keyed-write.js";
 import { newId, requireRow } from "./persistence.js";
 import { discInspections, discRecords, releaseLabelReviews, releaseMemberships, releases } from "./schema.js";
@@ -56,12 +56,12 @@ const releaseFields = {
 const membershipCount = sql<number>`(select count(*) from ${releaseMemberships}
   where ${releaseMemberships.releaseId} = ${releases.id})`;
 
-function findMembership(reader: Reader, id: string, discRecordId: DiscRecordId): ReleaseMembership | null {
+function findMembership(reader: Reader, id: ReleaseId, discRecordId: DiscRecordId): ReleaseMembership | null {
   return reader.select(membershipFields).from(releaseMemberships)
     .where(and(eq(releaseMemberships.releaseId, id), eq(releaseMemberships.discRecordId, discRecordId))).get() ?? null;
 }
 
-function readRelease(reader: Reader, id: string): ReleaseSummary & { membershipRevision: number; normalizedLabel: string } {
+function readRelease(reader: Reader, id: ReleaseId): ReleaseSummary & { membershipRevision: number; normalizedLabel: string } {
   return requireRow(reader.select({ ...releaseFields, membershipCount,
     membershipRevision: releases.membershipRevision, normalizedLabel: releases.normalizedLabel })
     .from(releases).where(eq(releases.id, id)).get(), "Release", id);
@@ -90,7 +90,7 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
         const scope = digest(["release-search-v1", label, discRecordId ?? null, duplicateReview]);
         const afterId = cursorBoundary(scope, cursor);
         const after = afterId ? reader.select({ id: releases.id, label: releases.normalizedLabel }).from(releases)
-          .where(eq(releases.id, afterId)).get() ?? stalePage() : undefined;
+          .where(eq(releases.id, afterId as ReleaseId)).get() ?? stalePage() : undefined;
         const linked = discRecordId ? inArray(releases.id, reader.select({ id: releaseMemberships.releaseId })
           .from(releaseMemberships).where(eq(releaseMemberships.discRecordId, discRecordId))) : undefined;
         const matches = exact ? eq(releases.normalizedLabel, label) : label
@@ -141,7 +141,7 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
         if (samePackage) {
           throw new ReleaseError("RELEASE_DETAILS_REQUIRED", "Enter packaging details that distinguish this Release from the matching packages.");
         }
-        const id = newId();
+        const id = newId<ReleaseId>();
         const membership = { discRecordId, discNumber, role, revision: 1 };
         advanceLabelReview(transaction, normalizedLabel);
         transaction.insert(releases).values({ id, label, normalizedLabel, details, normalizedDetails, membershipRevision: 1 }).run();

@@ -1,7 +1,7 @@
-import type { DiscRecordId } from "./types.js";
+import type { DiscRecordId, ReleaseId } from "./types.js";
 
 export type ReleaseSummary = {
-  id: string;
+  id: ReleaseId;
   label: string;
   details: string | null;
   membershipCount: number;
@@ -45,9 +45,9 @@ type MembershipInput = Pick<ReleaseMembership, "discRecordId" | "discNumber" | "
 
 export interface ReleaseAccess {
   search(input: Page & { query: string; exact: boolean; discRecordId?: DiscRecordId }): ReleaseSearch;
-  show(id: string, input: Page & { discRecordId?: DiscRecordId }): ReleaseDetails;
+  show(id: ReleaseId, input: Page & { discRecordId?: DiscRecordId }): ReleaseDetails;
   create(input: MembershipInput & { label: string; details: string | null; expectedDuplicateToken: string }): ReleaseSave;
-  putMembership(id: string, input: MembershipInput & { expectedMembershipRevision: null }): ReleaseSave;
+  putMembership(id: ReleaseId, input: MembershipInput & { expectedMembershipRevision: null }): ReleaseSave;
 }
 
 export class ReleaseError extends Error {

@@ -219,6 +219,7 @@ export type DiscInspectionId = DomainId<"DiscInspection">;
 export type DiscInspectionAttemptId = DomainId<"DiscInspectionAttempt">;
 export type DetectedDiscId = DomainId<"DetectedDisc">;
 export type DiscRecordId = DomainId<"DiscRecord">;
+export type ReleaseId = DomainId<"Release">;
 export type ArchiveRequestId = DomainId<"ArchiveRequest">;
 export type OriginalDiscArchiveId = DomainId<"OriginalDiscArchive">;
 export type CatalogReviewChoiceId = DomainId<"CatalogReviewChoice">;
