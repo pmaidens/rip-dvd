@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
 import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
@@ -596,5 +597,113 @@ test.describe("automatic Disc Identification", () => {
         rmSync(gates, { recursive: true, force: true });
       }
     });
+  }
+});
+
+test("renders scoped Season artwork, readable fallback and Credits in installed Disc intake", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const access = await openAccess();
+  const maintenance = new DatabaseSync(resolve(browserDataRoot, "rip-dvd.sqlite"));
+  const syntheticLogo = "/synthetic-tern-logo.png";
+  try {
+    const variant = info.project.name;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-intake-artwork-${variant}`, displayName: "Synthetic artwork drive",
+      isEnabled: true, isPresent: true,
+    });
+    const original = await inspectDvd(access, drive.id, "TERN_SIGNAL_S02", variant === "desktop" ? 3800 : 3810);
+    const recordId = original.inspection.discRecordId!;
+    access.archiveRequests.create({ detectedDiscId: original.disc.id });
+    const claim = access.archiveJobs.startForInspection(original.inspection.id, "synthetic-artwork-worker")!;
+    access.archiveJobs.updateProgress(claim, { phase: "copying", progressPercent: 37, copyExtent: { processedBytes: 1536, requestedBytes: 4096 } });
+
+    const originalArtwork = (url: URL) =>
+      url.pathname === `/api/artwork/${recordId}` && url.searchParams.get("subjectRevision") === "1";
+    let held = Promise.withResolvers<void>();
+    let requested = Promise.withResolvers<void>();
+    await page.route(originalArtwork, async (route) => {
+      // Chromium maps rip-dvd.test to loopback. The server-side fetch needs the loopback address.
+      const upstream = new URL(route.request().url());
+      upstream.hostname = "127.0.0.1";
+      const response = await route.fetch({ url: upstream.href });
+      requested.resolve();
+      await held.promise;
+      // Replacement aborts the request. A delayed result cannot attach to the replacement.
+      await route.fulfill({ response }).catch(() => {});
+    });
+    const { identificationBaseURL } = info.config.metadata;
+    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    await page.getByRole("button", { name: "Identify disc", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Disc Identification" });
+    await dialog.getByLabel("Title search").fill("Tern Signal");
+    await dialog.getByRole("button", { name: "Search", exact: true }).click();
+    await dialog.getByRole("group", { name: "TMDB" }).getByRole("radio", { name: /The Tern Signal.*TV Show/ }).check();
+    await dialog.getByRole("spinbutton", { name: "Season (optional)" }).fill("2");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await requested.promise;
+
+    const discFace = page.locator('[class*="swipeArea"] [data-inserted="true"]');
+    const poster = discFace.locator("img").first();
+    const logo = discFace.locator("img").nth(1);
+    const progress = page.getByRole("progressbar", { name: "Archiving" });
+    await expect(page.getByRole("heading", { name: "The Tern Signal", exact: true })).toBeVisible();
+    await expect(progress).toHaveAttribute("aria-valuenow", "37");
+    await expect(page.getByRole("button", { name: "Edit identification" })).toBeEnabled();
+    await expect(discFace).toContainText("The Tern Signal");
+    await expect(discFace.locator("img")).toHaveCount(0);
+
+    held.resolve();
+    await expect(poster).toHaveAttribute("src", /^\/api\/artwork\/media\/[a-f0-9]{64}$/);
+    await expect(poster).toHaveAttribute("alt", "");
+    await expect(poster).toHaveCSS("object-fit", "cover");
+    await expect(poster).toHaveCSS("border-radius", "50%");
+    await expect(poster).toHaveCSS("mask-image", /radial-gradient/);
+    await expect(logo).toBeVisible();
+    await expect(logo).toHaveAttribute("alt", "");
+    await expect(logo).toHaveCSS("object-fit", "contain");
+    await expect(discFace).not.toContainText("The Tern Signal");
+    await capture(page, `disc-intake-artwork-${variant}-season-logo`);
+    if (variant === "desktop") {
+      await page.setViewportSize({ width: 820, height: 900 });
+      await capture(page, "disc-intake-artwork-tablet-season-logo");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+    }
+
+    maintenance.prepare("INSERT INTO artwork_withdrawals (provider_asset_id) VALUES (?)").run(syntheticLogo);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(poster).toBeVisible();
+    await expect(logo).toBeHidden();
+    await expect(discFace).toContainText("The Tern Signal");
+    await expect(progress).toHaveAttribute("aria-valuenow", "37");
+    await capture(page, `disc-intake-artwork-${variant}-title-fallback`);
+
+    const credits = page.getByRole("link", { name: "TMDB Credits" });
+    await credits.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Credits", exact: true })).toBeFocused();
+    await expect(page.getByRole("img", { name: "The Movie Database (TMDB)" })).toBeVisible();
+    await expect(page.getByText(/This product uses the TMDB API/)).toBeVisible();
+    await capture(page, `disc-intake-artwork-${variant}-credits`);
+
+    held = Promise.withResolvers<void>();
+    requested = Promise.withResolvers<void>();
+    try {
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await requested.promise;
+      access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+      await inspectDvd(access, drive.id, "Synthetic replacement disc", variant === "desktop" ? 3820 : 3830);
+      await expect(page.getByRole("heading", { name: "Synthetic replacement disc", exact: true })).toBeVisible();
+    } finally {
+      held.resolve();
+    }
+    await expect(page.getByRole("button", { name: "Identify disc", exact: true })).toBeEnabled();
+    await expect(discFace).toContainText("Synthetic replacement disc");
+    await expect(discFace.locator("img")).toHaveCount(0);
+    await capture(page, `disc-intake-artwork-${variant}-replacement-fallback`);
+  } finally {
+    maintenance.prepare("DELETE FROM artwork_withdrawals WHERE provider_asset_id = ?").run(syntheticLogo);
+    maintenance.close();
+    access.close();
   }
 });

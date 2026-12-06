@@ -8,6 +8,8 @@ import {
   CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
   configuredTmdbCatalogLookup,
+  ArtworkSubjectChangedError,
+  InvalidArtworkInputError,
   DiscIntakeEvidenceError,
   PreviousDiscsListChangedError,
   InvalidDiscIdentificationInputError,
@@ -214,10 +216,18 @@ const commandDefinitions = [
       options: ["--inspection (show)", "--query (search)", "--source (search, defaults to both)",
         "--query-id (from search)", "--handle (the result row's previewHandle)", "--key", "--json", "--stdin", "--file"],
       saveBody: { expectedDecisionRevision: "non-negative integer", kind: "movie|tv_show", title: "required", seasonNumber: "optional non-negative integer for TV" },
-      candidateSaveBody: { expectedDecisionRevision: "non-negative integer", candidate: "selection object from a search result" },
+      candidateSaveBody: { expectedDecisionRevision: "non-negative integer", candidate: "selection object from a search result",
+        seasonNumber: "optional non-negative integer for TV" },
       markUnidentifiedBody: ["expectedDecisionRevision"],
     },
     example: `rip-dvd disc-identification save synthetic-record --key synthetic-decision --json '{"expectedDecisionRevision":0,"kind":"movie","title":"The Tern Signal"}'`,
+  },
+  {
+    name: "artwork",
+    description: "Resolve the permitted default poster and title logo for a Disc Record.",
+    usage: "rip-dvd artwork show <disc-record-id> [--subject-revision <revision>] [--width <device-pixels>]",
+    inputs: { arguments: ["show", "disc-record-id"], options: ["--subject-revision", "--width"] },
+    example: "rip-dvd artwork show synthetic-record --subject-revision 1",
   },
   {
     name: "optical-drive-order",
@@ -1817,6 +1827,23 @@ function runArchivingSettings(args: readonly string[], io: CommandIO) {
   }
 }
 
+async function runArtwork(args: readonly string[], io: CommandIO) {
+  const [action, id, ...flags] = args;
+  if (action !== "show") throw new CommandFailure("INVALID_ARGUMENTS", "Expected artwork show.", 2);
+  const options = parseNamedOptions(flags, ["--subject-revision", "--width"], "Invalid artwork options.");
+  try {
+    return await withAccessAsync(io.openAccess, (access) =>
+      createApplicationOperations(access).readDefaultArtwork(id, {
+        revision: options.get("--subject-revision"), width: options.get("--width"),
+      }));
+  } catch (error) {
+    if (error instanceof InvalidArtworkInputError) throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    if (error instanceof RecordNotFoundError) throw new CommandFailure("NOT_FOUND", error.message, 2);
+    if (error instanceof ArtworkSubjectChangedError) throw new CommandFailure("ARTWORK_SUBJECT_CHANGED", error.message, 2);
+    throw new CommandFailure("ARTWORK_UNAVAILABLE", "Artwork is unavailable.", 1);
+  }
+}
+
 async function runDiscIdentification(args: readonly string[], io: CommandIO) {
   const [action, id, ...flags] = args;
   const invalidOptions = "Invalid Disc Identification options.";
@@ -2507,6 +2534,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "disc-identification") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : await runDiscIdentification(rest, io));
+      return 0;
+    }
+    if (name === "artwork") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : await runArtwork(rest, io));
       return 0;
     }
     if (name === "optical-drive-order") {

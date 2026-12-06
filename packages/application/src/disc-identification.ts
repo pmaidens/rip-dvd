@@ -250,6 +250,15 @@ function validTitle(title: string) {
   return title !== "" && title.length <= 500 && !controlCharacters.test(title);
 }
 
+function reviewedSeason(kind: DiscIdentificationIdentity["kind"], seasonNumber: unknown) {
+  const season = seasonNumber ?? null;
+  if (season !== null && (kind !== "tv_show" || typeof season !== "number" ||
+      !Number.isSafeInteger(season) || season < 0)) {
+    throw new InvalidDiscIdentificationInputError("Enter a non-negative whole Season number for a TV Show, or leave it blank.");
+  }
+  return season;
+}
+
 function manualIdentity({ kind, title, seasonNumber }: Record<string, unknown>): DiscIdentificationIdentity {
   if ((kind !== "movie" && kind !== "tv_show") || typeof title !== "string" ||
       title.trim() === "" || controlCharacters.test(title.trim())) {
@@ -259,15 +268,11 @@ function manualIdentity({ kind, title, seasonNumber }: Record<string, unknown>):
   if (normalizedTitle.length > 500) {
     throw new InvalidDiscIdentificationInputError("Enter a title of at most 500 characters.");
   }
-  const season = seasonNumber ?? null;
-  if (season !== null && (kind !== "tv_show" || typeof season !== "number" ||
-      !Number.isSafeInteger(season) || season < 0)) {
-    throw new InvalidDiscIdentificationInputError("Enter a non-negative whole Season number for a TV Show, or leave it blank.");
-  }
+  const season = reviewedSeason(kind, seasonNumber);
   return kind === "movie" ? { kind, title: normalizedTitle, seasonNumber: null } : { kind, title: normalizedTitle, seasonNumber: season };
 }
 
-function candidateIdentity(value: unknown) {
+function candidateIdentity(value: unknown, seasonNumber: unknown) {
   const invalid = () => new InvalidDiscIdentificationInputError("Provide a candidate selection from Disc Identification search.");
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalid();
   const { queryId, token, title, subject, ...extra } = value as Record<string, unknown>;
@@ -284,7 +289,10 @@ function candidateIdentity(value: unknown) {
   } else {
     throw invalid();
   }
-  const identity: DiscIdentificationIdentity = { kind, title, seasonNumber: null, subject: typedSubject };
+  const season = reviewedSeason(kind, seasonNumber);
+  const identity: DiscIdentificationIdentity = kind === "movie"
+    ? { kind, title, seasonNumber: null, subject: typedSubject }
+    : { kind, title, seasonNumber: season, subject: typedSubject };
   return { identity, candidateReview: { queryId, token } };
 }
 
@@ -295,7 +303,7 @@ export function saveDiscIdentification(access: DataAccess, id: string | undefine
   }
   const fields = input as Record<string, unknown>;
   const allowed = action === "save"
-    ? ["mutationKey", "expectedDecisionRevision", ...("candidate" in fields ? ["candidate"] : ["kind", "title", "seasonNumber"])]
+    ? ["mutationKey", "expectedDecisionRevision", "seasonNumber", ...("candidate" in fields ? ["candidate"] : ["kind", "title"])]
     : ["mutationKey", "expectedDecisionRevision"];
   if (Object.keys(fields).some((key) => !allowed.includes(key))) {
     throw new InvalidDiscIdentificationInputError("The identification decision contains unsupported fields.");
@@ -305,7 +313,7 @@ export function saveDiscIdentification(access: DataAccess, id: string | undefine
   if (typeof expectedDecisionRevision !== "number" || !Number.isSafeInteger(expectedDecisionRevision) || expectedDecisionRevision < 0) {
     throw new InvalidDiscIdentificationInputError("Provide the expected operator-decision revision from Disc Identification.");
   }
-  const decision = "candidate" in fields ? candidateIdentity(fields.candidate) :
+  const decision = "candidate" in fields ? candidateIdentity(fields.candidate, fields.seasonNumber) :
     { identity: action === "save" ? manualIdentity(fields) : null };
   return { schemaVersion: 1 as const, ...access.discIdentification.save({
     discRecordId, mutationKey, expectedDecisionRevision, ...decision,

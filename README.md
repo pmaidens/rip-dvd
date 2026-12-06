@@ -350,6 +350,45 @@ database on the persistent application volume. The database indexes immutable
 versions. Refreshing discovery leaves earlier versions available, and the cache
 has no automatic expiration or eviction. Removal after withdrawal is manual.
 
+Disc intake can use a Movie or TV poster on the disc face and a transparent
+title logo above the hub. Enable `TMDB_ARTWORK_COMPOSITION_PERMISSION=true` as
+well when your terms or agreement permit the circular crop, centre hole and
+logo composition. An identified TV disc can use its selected Season poster.
+The Show supplies the fallback poster and logo. The browser keeps the local
+title, drive state and progress readable and links to TMDB Credits.
+[TMDB attribution requirements](https://developer.themoviedb.org/docs/faq)
+
+Use `rip-dvd artwork show <disc-record-id>` to inspect the English-default
+artwork, provenance, and availability. Pass `--subject-revision` to guard the
+read and `--width` to select a rendition for a different display width. The
+CLI defaults to 704 device pixels. The browser measures the displayed disc
+and requests the smallest configured rendition that fits its pixel density.
+The web and CLI share the same cached versions and check for provider updates on
+first need and on revisit at least 30 days after successful discovery.
+Provider outages and omitted results leave permitted cached images usable,
+including when the display size changes.
+Discovery ranks the configured language first, followed by untagged images,
+the original language and English, skipping repeats.
+[TMDB image language documentation](https://developer.themoviedb.org/docs/image-languages)
+
+To withdraw all provider artwork, disable `TMDB_ARTWORK_PERMISSION` in the web
+and CLI environments. To withdraw an individual asset, an administrator can
+mark its provider identity during cache maintenance. Bind the affected opaque
+version ID to `:version_id` in the following SQLite statement.
+
+```sql
+INSERT OR IGNORE INTO artwork_withdrawals (provider_asset_id)
+SELECT provider_asset_id FROM artwork_versions WHERE version_id = :version_id;
+```
+
+This stops media delivery and rediscovery of that asset across renditions.
+Stop the web service and let any running CLI artwork operations finish before
+purging files or version rows. When deleting version rows, enable foreign keys
+with `PRAGMA foreign_keys = ON` on the maintenance connection. Set
+`artwork_default_discoveries.result` to `withdrawn` for pointers to those
+versions before deleting them. Retain the withdrawal marker so later discovery
+still skips the withdrawn asset.
+
 ## Installing as a command
 
 The installed wrapper runs the production `operator-cli` image from this

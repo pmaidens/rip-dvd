@@ -3,11 +3,11 @@ import { constants } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
-import { and, eq, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
-import type { ArtworkCacheAccess, TmdbIdentity } from "../types.js";
-import { artworkPreviewDiscoveries, artworkVersions } from "./schema.js";
+import type { ArtworkCacheAccess, ArtworkDefaultSlot, TmdbIdentity } from "../types.js";
+import { artworkDefaultDiscoveries, artworkPreviewDiscoveries, artworkVersions, artworkWithdrawals } from "./schema.js";
 
 function digest(value: string | Uint8Array) {
   return createHash("sha256").update(value).digest("hex");
@@ -46,8 +46,25 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
     return database.select().from(artworkVersions).where(eq(artworkVersions.versionId, versionId)).get() ?? null;
   }
 
+  function isWithdrawn(providerAssetId: string) {
+    return database.select().from(artworkWithdrawals)
+      .where(eq(artworkWithdrawals.providerAssetId, providerAssetId)).get() !== undefined;
+  }
+
+  async function readFile(versionId: string) {
+    const version = findVersion(versionId);
+    if (!version || isWithdrawn(version.providerAssetId)) return null;
+    const bytes = await readExactBytes(versionId, version.digest);
+    return bytes && !isWithdrawn(version.providerAssetId) ? { bytes, contentType: version.contentType } : null;
+  }
+
   function subjectMatch({ mediaType, tmdbId }: TmdbIdentity) {
     return and(eq(artworkPreviewDiscoveries.mediaType, mediaType), eq(artworkPreviewDiscoveries.tmdbId, tmdbId));
+  }
+
+  function defaultSlotMatch({ mediaType, tmdbId, seasonNumber, kind }: ArtworkDefaultSlot) {
+    return and(eq(artworkDefaultDiscoveries.mediaType, mediaType), eq(artworkDefaultDiscoveries.tmdbId, tmdbId),
+      eq(artworkDefaultDiscoveries.seasonNumber, seasonNumber ?? -1), eq(artworkDefaultDiscoveries.kind, kind));
   }
 
   return {
@@ -58,16 +75,35 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
         .where(subjectMatch(subject)).get();
       return discovery ?? null;
     },
+    findDefault(slot, width) {
+      return database.select({
+        checkedAt: artworkDefaultDiscoveries.checkedAt, result: artworkDefaultDiscoveries.result,
+        minimumWidth: artworkDefaultDiscoveries.minimumWidth, maximumWidth: artworkDefaultDiscoveries.maximumWidth,
+        version: artworkVersions,
+      })
+        .from(artworkDefaultDiscoveries)
+        .leftJoin(artworkVersions, eq(artworkDefaultDiscoveries.versionId, artworkVersions.versionId))
+        .where(and(defaultSlotMatch(slot),
+          lte(artworkDefaultDiscoveries.minimumWidth, width), gte(artworkDefaultDiscoveries.maximumWidth, width)))
+        .orderBy(desc(isNotNull(artworkDefaultDiscoveries.versionId)), desc(artworkDefaultDiscoveries.checkedAt),
+          desc(artworkDefaultDiscoveries.minimumWidth))
+        .get() ?? null;
+    },
+    findDefaultFallbacks(slot, width) {
+      const { minimumWidth, maximumWidth, versionId, checkedAt } = artworkDefaultDiscoveries;
+      return database.select({ version: artworkVersions }).from(artworkDefaultDiscoveries)
+        .innerJoin(artworkVersions, eq(versionId, artworkVersions.versionId))
+        .where(defaultSlotMatch(slot))
+        // Prefer a matching range, the smallest larger rendition, then the largest smaller one.
+        .orderBy(desc(sql`${width} BETWEEN ${minimumWidth} AND ${maximumWidth}`), desc(gte(maximumWidth, width)),
+          asc(sql`CASE WHEN ${maximumWidth} >= ${width} THEN ${maximumWidth} ELSE -${maximumWidth} END`), desc(checkedAt))
+        .all().map(({ version }) => version);
+    },
+    isWithdrawn,
     async hasFile(versionId) {
-      const version = findVersion(versionId);
-      return version !== null && await readExactBytes(versionId, version.digest) !== null;
+      return await readFile(versionId) !== null;
     },
-    async readFile(versionId) {
-      const version = findVersion(versionId);
-      if (!version) return null;
-      const bytes = await readExactBytes(versionId, version.digest);
-      return bytes && { bytes, contentType: version.contentType };
-    },
+    readFile,
     recordPreviewDiscovery(subject, checkedAt, versionId) {
       database.insert(artworkPreviewDiscoveries).values({ ...subject, checkedAt, versionId })
         .onConflictDoUpdate({
@@ -76,10 +112,25 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
           setWhere: lte(artworkPreviewDiscoveries.checkedAt, checkedAt),
         }).run();
     },
+    recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind }, {
+      checkedAt, result, versionId, minimumWidth, maximumWidth,
+    }) {
+      database.insert(artworkDefaultDiscoveries)
+        .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, checkedAt, result, versionId, minimumWidth, maximumWidth })
+        .onConflictDoUpdate({
+          target: [artworkDefaultDiscoveries.mediaType, artworkDefaultDiscoveries.tmdbId,
+            artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind,
+            artworkDefaultDiscoveries.minimumWidth, artworkDefaultDiscoveries.maximumWidth],
+          set: { checkedAt, result, versionId: versionId ?? sql`${artworkDefaultDiscoveries.versionId}` },
+          setWhere: lt(artworkDefaultDiscoveries.checkedAt, checkedAt),
+        }).run();
+    },
     async publishVersion(input, bytes) {
       const byteDigest = digest(bytes);
-      const { provider, mediaType, tmdbId, kind, providerAssetId, rendition } = input;
-      const versionId = digest(JSON.stringify([provider, mediaType, tmdbId, kind, providerAssetId, rendition, byteDigest]));
+      const { provider, mediaType, tmdbId, kind, providerAssetId, rendition, seasonNumber } = input;
+      const identity = seasonNumber == null ? [mediaType, tmdbId] : [mediaType, tmdbId, seasonNumber];
+      const versionId = digest(JSON.stringify([provider, ...identity, kind, providerAssetId, rendition, byteDigest]));
+      if (isWithdrawn(providerAssetId)) throw new Error("Artwork was withdrawn.");
       const path = versionPath(versionId);
       if (!path) throw new Error("Artwork requires a persistent application data volume.");
 

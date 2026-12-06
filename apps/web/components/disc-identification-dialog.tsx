@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 
 import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationSearchFields } from "./disc-identification-search";
+import { TmdbCredits } from "./tmdb-credits";
 import styles from "./disc-identification-dialog.module.css";
 
 export const discIdentificationHistoryKey = "discIdentificationRecord";
@@ -47,7 +48,6 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const saveButton = useRef<HTMLButtonElement>(null);
   const unidentifiedButton = useRef<HTMLButtonElement>(null);
   const keepEditing = useRef<HTMLButtonElement>(null);
-  const creditsHeading = useRef<HTMLHeadingElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
   const finishing = useRef(false);
   const receipt = useRef<DiscIdentificationDecision | null>(null);
@@ -57,6 +57,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [queryDraft, setQueryDraft] = useState<string | null>(null);
   const [candidate, setCandidate] = useState<DiscIdentificationCandidate | null>(null);
+  const [candidateSeason, setCandidateSeason] = useState("");
   const [manual, setManual] = useState(false);
   const [observation, setObservation] = useState<DiscIdentificationReview | null>(null);
   const [lastKnown, setLastKnown] = useState(false);
@@ -64,7 +65,6 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   const [confirming, setConfirming] = useState(false);
   const [saveState, setSaveState] = useState<"ready" | "saving" | "retry" | "conflict">("ready");
   const [saveError, setSaveError] = useState("");
-  const [showCredits, setShowCredits] = useState(false);
   const url = `/api/disc-identification/${encodeURIComponent(target.discRecordId)}`;
   const initial = draftFor(review?.identity ?? null);
   const fields = draft ?? initial;
@@ -86,10 +86,6 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   useLayoutEffect(() => {
     if (confirming) keepEditing.current?.focus();
   }, [confirming]);
-
-  useLayoutEffect(() => {
-    if (showCredits) creditsHeading.current?.focus();
-  }, [showCredits]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -179,15 +175,18 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
   async function save(action: "save" | "mark-unidentified") {
     if (!review || !(action === "save" ? canSaveIdentity : canSave) || inFlight.current || finishing.current) return;
     const title = fields.title.trim();
-    const seasonNumber = fields.kind === "tv_show" && fields.season !== "" ? Number(fields.season) : null;
-    if (action === "save" && manual && seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)) {
+    const season = manual ? (fields.kind === "tv_show" ? fields.season : "")
+      : (candidate?.subject.kind === "tv_show" ? candidateSeason : "");
+    const seasonNumber = season === "" ? null : Number(season);
+    if (action === "save" && seasonNumber !== null && (!Number.isSafeInteger(seasonNumber) || seasonNumber < 0)) {
       setSaveError("Enter a non-negative whole Season number, or leave it blank.");
       return;
     }
     const input = {
       action,
       expectedDecisionRevision: review.decisionRevision,
-      ...(action === "save" ? manual ? { kind: fields.kind, title, seasonNumber } : { candidate: candidate?.selection } : {}),
+      ...(action === "save" ? manual ? { kind: fields.kind, title, seasonNumber }
+        : { candidate: candidate?.selection, seasonNumber } : {}),
     };
     const serialized = JSON.stringify(input);
     const key = pending.current?.input === serialized ? pending.current.key : createMutationKey();
@@ -218,6 +217,16 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
     } finally {
       inFlight.current = false;
     }
+  }
+
+  function chooseCandidate(choice: DiscIdentificationCandidate) {
+    const sameSubject = (subject: typeof choice.subject | undefined) =>
+      subject?.source === choice.subject.source && subject.kind === choice.subject.kind && subject.id === choice.subject.id;
+    if (!sameSubject(candidate?.subject)) {
+      setCandidateSeason(sameSubject(review?.identity?.subject) ? initial.season : "");
+    }
+    setCandidate(choice);
+    setManual(false);
   }
 
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby="disc-identification-heading"
@@ -256,7 +265,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
       {!review && <p role="status">{readFailed ? "Disc Identification is unavailable. Retrying…" : "Loading identification…"}</p>}
       {review && <>
         <DiscIdentificationSearchFields url={url} discRecordId={target.discRecordId} query={query} onQueryChange={setQueryDraft} selected={manual ? null : candidate}
-          choose={(choice) => { setCandidate(choice); setManual(false); }} disabled={saving} />
+          choose={chooseCandidate} disabled={saving} />
         {!manual && candidate && <p className={styles.selection} role="status">Selected candidate · {candidate.title} · {candidate.subject.kind === "movie" ? "Movie" : "TV Show"}
           {candidate.year !== null && ` · ${candidate.year}`}</p>}
         <button type="button" aria-expanded={manual} aria-controls="manual-disc-identification"
@@ -281,6 +290,11 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
               onChange={(event) => setDraft({ ...fields, season: event.target.value })} />
           </label>}
         </fieldset>
+        {!manual && candidate?.subject.kind === "tv_show" && <label className={styles.candidateSeason}>
+          <span className={styles.fieldLabel}>Season <small>(optional)</small></span>
+          <input type="number" min="0" step="1" disabled={saving} value={candidateSeason}
+            onChange={(event) => setCandidateSeason(event.target.value)} />
+        </label>}
         {saveError && <p role="alert" className={styles.error}>{saveError}</p>}
         <p className={styles.saveStatus} role="status">{saving ? "Saving identification…" : ""}</p>
         <div className={styles.actions}>
@@ -289,17 +303,7 @@ export function DiscIdentificationDialog({ target, driveMessage, onDismiss }: {
           <button ref={saveButton} type="submit" className={styles.save} aria-disabled={!canSaveIdentity}>Save</button>
         </div>
         </form>
-        <footer className={styles.credits}>
-          <a href="#disc-identification-credits" aria-controls="disc-identification-credits" aria-expanded={showCredits}
-            onClick={(event) => { event.preventDefault(); setShowCredits(!showCredits); }}>TMDB Credits</a>
-          <section id="disc-identification-credits" aria-labelledby="disc-identification-credits-heading" hidden={!showCredits}>
-            <h3 id="disc-identification-credits-heading" ref={creditsHeading} tabIndex={-1}>Credits</h3>
-            {showCredits && <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer">
-              <img src="/credits/tmdb.svg" alt="The Movie Database (TMDB)" width="100" height="13" />
-            </a>}
-            <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
-          </section>
-        </footer>
+        <TmdbCredits id="disc-identification-credits" className={styles.credits} />
       </>}
     </div>
   </dialog>;

@@ -3,14 +3,14 @@ import type { ArtworkCacheAccess, ArtworkVersion, TmdbIdentity } from "@rip-dvd/
 import { downloadTmdbPreview, tmdbArtworkPermitted } from "./tmdb-artwork.js";
 import { tmdbCredentialFromEnvironment } from "./tmdb-catalog-adapter.js";
 
-const discoveryInterval = 30 * 24 * 60 * 60 * 1_000;
+export const artworkDiscoveryInterval = 30 * 24 * 60 * 60 * 1_000;
 
-function available(version: ArtworkVersion) {
-  const { versionId, contentType, width, height, provider, mediaType, tmdbId, kind, rendition, language } = version;
+export function availableArtwork(version: ArtworkVersion) {
+  const { versionId, contentType, width, height, provider, mediaType, tmdbId, kind, rendition, language, seasonNumber } = version;
   return {
     state: "available" as const,
     media: { versionId, url: `/api/artwork/media/${versionId}`, contentType, width, height },
-    provenance: { provider, subject: { mediaType, tmdbId }, kind, rendition, language },
+    provenance: { provider, subject: { mediaType, tmdbId, ...(seasonNumber == null ? {} : { seasonNumber }) }, kind, rendition, language },
   };
 }
 
@@ -20,29 +20,34 @@ export async function resolveArtworkPreview(cache: ArtworkCacheAccess, subject: 
   const checkedAt = Date.now();
   const prior = cache.findPreview(subject);
   const version = prior?.version;
-  const cached = version && await cache.hasFile(version.versionId) ? available(version) : null;
-  const missing = Boolean(version && !cached);
-  if (prior && !missing && checkedAt - prior.checkedAt < discoveryInterval) {
-    return cached ?? { state: "no_asset" as const };
+  const withdrawn = version && cache.isWithdrawn(version.providerAssetId);
+  const cached = version && !withdrawn && await cache.hasFile(version.versionId) ? availableArtwork(version) : null;
+  const missing = Boolean(version && !withdrawn && !cached);
+  if (prior && !missing && checkedAt - prior.checkedAt < artworkDiscoveryInterval) {
+    return cached ?? { state: withdrawn ? "withdrawn" as const : "no_asset" as const };
   }
 
   const credential = tmdbCredentialFromEnvironment();
   if (!credential) {
-    return cached ?? { state: missing ? "missing_file" as const : "unconfigured" as const };
+    return cached ?? { state: withdrawn ? "withdrawn" as const : missing ? "missing_file" as const : "unconfigured" as const };
   }
 
-  const result = await downloadTmdbPreview(subject, credential);
+  const result = await downloadTmdbPreview(subject, credential, cache.isWithdrawn);
   try {
     if (result.state === "downloaded") {
+      if (cache.isWithdrawn(result.input.providerAssetId)) return { state: "withdrawn" as const };
       const published = await cache.publishVersion(result.input, result.bytes);
       cache.recordPreviewDiscovery(subject, checkedAt, published.versionId);
-      return available(published);
+      return availableArtwork(published);
     }
-    if (result.state === "no_asset") cache.recordPreviewDiscovery(subject, checkedAt, null);
+    if (result.state === "no_asset" || (withdrawn && result.state === "withdrawn")) {
+      cache.recordPreviewDiscovery(subject, checkedAt, null);
+    }
   } catch {
     return cached ?? { state: "cache_unavailable" as const };
   }
-  return cached ?? { state: result.state === "no_asset" && missing ? "missing_file" as const : result.state };
+  return cached ?? { state: withdrawn ? "withdrawn" as const :
+    result.state === "no_asset" && missing ? "missing_file" as const : result.state };
 }
 
 export function readArtworkMedia(cache: ArtworkCacheAccess, versionId: string) {

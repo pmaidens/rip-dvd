@@ -38,6 +38,8 @@ export {
 } from "./disc-identification.js";
 import { readDiscIdentification, resolveDiscIdentificationPreview, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
 import { readArtworkMedia } from "./artwork-previews.js";
+import { readDefaultArtwork } from "./default-artwork.js";
+export { ArtworkSubjectChangedError, InvalidArtworkInputError, type DefaultArtwork } from "./default-artwork.js";
 import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
 import { readOpticalDriveOrder, setOpticalDriveOrder } from "./optical-drive-order.js";
 import { inspectDamagePreviewRenditionAvailability, requestDamagePreviewRendition } from "./damage-preview-rendition.js";
@@ -409,6 +411,8 @@ export function createApplicationOperations(
     resolveDiscIdentificationPreview: (id: string | undefined, input: { queryId?: string; handle?: string }) =>
       resolveDiscIdentificationPreview(access, id, input),
     readArtworkMedia: (versionId: string) => readArtworkMedia(access.artworkCache, versionId),
+    readDefaultArtwork: (id: string | undefined, input?: { revision?: string; width?: string }) =>
+      readDefaultArtwork(access, id, input),
     saveDiscIdentification: (id: string | undefined, action: "save" | "mark-unidentified", input: unknown) =>
       saveDiscIdentification(access, id, action, input),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),

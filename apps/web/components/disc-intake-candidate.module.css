@@ -129,6 +129,31 @@
     conic-gradient(from 40deg, #2b473d, #59796b, #253c35, #102019, #2b473d);
 }
 
+.discArtwork { position: absolute; inset: 0; border-radius: inherit; }
+
+.discPoster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  object-position: center;
+  mask-image: radial-gradient(circle closest-side, transparent 0 18%, black 18.5%);
+}
+
+.discLogo {
+  position: absolute;
+  inset: 13% 16% auto;
+  width: 68%;
+  height: 25%;
+  object-fit: contain;
+  visibility: hidden;
+}
+
+.discLogo[data-visible="true"] { visibility: visible; }
+.discTitle[data-on-poster="true"] { background-color: #101b17e6; border-radius: .3rem; }
+
 .disc[data-ring="indeterminate"]::before {
   position: absolute;
   inset: 0;
@@ -173,6 +198,10 @@
 
 .carousel[data-last-known="true"] .disc { opacity: .62; }
 .carousel[data-last-known="true"] .disc::before { animation-play-state: paused; }
+
+.credits { margin-block-start: 1.25rem; color: #b6c9bf; font-size: .875rem; }
+.credits h3 { margin-block: .6rem; }
+.credits p { margin-block: .4rem; }
 .observation { display: grid; justify-items: center; gap: .8rem; padding-inline: .45rem; }
 .observation h3 { font-size: clamp(1rem, 3vw, 1.35rem); margin: 0; overflow-wrap: anywhere; max-width: 100%; }
 .primaryStatus { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .45rem; margin: 0; color: var(--tone); font-weight: 700; }

@@ -1,0 +1,253 @@
+import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { inspectSyntheticDvd } from "./disc-record.test-support.js";
+import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
+
+const poster = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mMwqiwEAAH9AR1GV+5fAAAAAElFTkSuQmCC", "base64",
+);
+
+function image(file_path: string, iso_639_1: string | null, vote_average = 7, vote_count = 10, width = 1000) {
+  return { file_path, iso_639_1, vote_average, vote_count, width, height: width * 1.5 };
+}
+
+async function selectSubject(
+  fixture: ReturnType<typeof createOperatorWorkflowFixture>,
+  id: string,
+  title: string,
+  seasonNumber?: number,
+) {
+  const search = await fixture.run(["disc-identification", "search", id, "--query", title, "--source", "local"]);
+  const { local: { candidates: [candidate] } } = search.result as { local: { candidates: { selection: unknown }[] } };
+  const saved = await fixture.run(["disc-identification", "save", id, "--key", `synthetic-artwork-identity-${id}`, "--json",
+    JSON.stringify({ expectedDecisionRevision: 0, candidate: candidate!.selection, seasonNumber })]);
+  expect(saved).toMatchObject({ exitCode: 0, result: { identity: { title, seasonNumber: seasonNumber ?? null } } });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+it("chooses the ranked Movie poster and reuses the permitted version across records and revisits", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const day = 24 * 60 * 60 * 1000;
+  const start = new Date("2026-01-01T00:00:00Z").valueOf();
+  vi.setSystemTime(start);
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-token");
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "");
+  let providerStatus = 200;
+  let omit = false;
+  let imageBytes = poster;
+  let waitForImage: (() => Promise<void>) | undefined;
+  const fetcher = vi.fn(async (input: URL | string) => {
+    const url = new URL(input);
+    if (url.pathname === "/3/movie/17") {
+      if (providerStatus !== 200) return new Response(null, { status: providerStatus });
+      return Response.json({ original_language: "fr", images: { posters: omit ? [] : [
+        image("/other-language.png", "es", 10), image("/original.png", "fr", 10), image("/untagged.png", null, 10),
+        image("/rank-rating.png", "en", 6, 99, 2000), image("/rank-votes.png", "en", 7, 9, 2000),
+        image("/rank-resolution.png", "en", 7, 10, 900), image("/zeta.png", "en"), image("/alpha.png", "en"),
+      ], logos: [] } });
+    }
+    if (url.pathname === "/3/configuration") return Response.json({ images: {
+      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original", "w500"],
+    } });
+    if (["/t/p/w780/alpha.png", "/t/p/w500/alpha.png"].includes(url.pathname)) {
+      const bytes = imageBytes;
+      await waitForImage?.();
+      return new Response(new Uint8Array(bytes), { headers: { "Content-Type": "image/png" } });
+    }
+    throw new Error("Unexpected synthetic provider URL");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const first = inspectSyntheticDvd(access, { driveName: "artwork-first", volumeLabel: "THE TERN SIGNAL" });
+    const second = inspectSyntheticDvd(access, { driveName: "artwork-second", volumeLabel: "TERN SIGNAL BONUS" });
+    const firstId = first.inspection.discRecordId!;
+    const secondId = second.inspection.discRecordId!;
+    const show = (id = firstId, flags: string[] = []) => fixture.run(["artwork", "show", id, ...flags]);
+    expect(await show()).toMatchObject({ exitCode: 0, result: {
+      discRecordId: firstId, subjectRevision: 0, poster: { state: "unidentified" },
+    } });
+    access.catalog.createMediaItem({ kind: "movie", title: "The Tern Signal", tmdbIdentity: { mediaType: "movie", tmdbId: 17 } });
+    await selectSubject(fixture, firstId, "The Tern Signal");
+    await selectSubject(fixture, secondId, "The Tern Signal");
+    expect(await show()).toMatchObject({ exitCode: 0, result: { poster: { state: "permission_unavailable" } } });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
+    expect(await show(firstId, ["--subject-revision", "0"])).toMatchObject({
+      exitCode: 2, result: { error: { code: "ARTWORK_SUBJECT_CHANGED" } },
+    });
+    const loaded = await show(firstId, ["--subject-revision", "1"]);
+    expect(loaded).toMatchObject({ exitCode: 0, result: {
+      schemaVersion: 1, discRecordId: firstId, subjectRevision: 1, choice: { kind: "default", language: "en" },
+      poster: { state: "available", provenance: { subject: { mediaType: "movie", tmdbId: 17 }, kind: "poster",
+        rendition: "w780", language: "en" } }, logo: { state: "no_asset" },
+    } });
+    const { poster: { media } } = loaded.result as { poster: { media: { versionId: string; url: string } } };
+    expect(media.url).toBe(`/api/artwork/media/${media.versionId}`);
+    expect(loaded.stdout).not.toMatch(/synthetic-artwork-token|alpha\.png|image\.tmdb\.org|catalog\.sqlite/u);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(await show(secondId)).toMatchObject({ exitCode: 0, result: { discRecordId: secondId, poster: { media } } });
+    providerStatus = 503;
+    expect(await show(firstId, ["--width", "175"])).toEqual(loaded);
+    expect(await show(firstId, ["--width", "800"])).toEqual(loaded);
+    providerStatus = 200;
+    const narrow = await show(firstId, ["--width", "175"]);
+    expect(narrow).toMatchObject({ exitCode: 0, result: { poster: {
+      state: "available", provenance: { rendition: "w500" },
+    } } });
+    expect(await show(firstId, ["--width", "242"])).toEqual(narrow);
+    expect(fetcher).toHaveBeenCalledTimes(8);
+
+    vi.setSystemTime(start + 30 * day - 1);
+    expect(await show()).toEqual(loaded);
+    expect(fetcher).toHaveBeenCalledTimes(8);
+    vi.setSystemTime(start + 30 * day);
+    providerStatus = 503;
+    expect(await show()).toMatchObject({ exitCode: 0, result: { poster: { media }, logo: { state: "provider_unavailable" } } });
+    expect(fetcher).toHaveBeenCalledTimes(9);
+    providerStatus = 200;
+    omit = true;
+    expect(await show()).toEqual(loaded);
+    expect(fetcher).toHaveBeenCalledTimes(10);
+    expect(await show()).toEqual(loaded);
+    expect(fetcher).toHaveBeenCalledTimes(10);
+
+    rmSync(join(dirname(fixture.databasePath), "artwork", "v1", media.versionId.slice(0, 2), media.versionId));
+    expect(await show()).toEqual(narrow);
+    const narrowId = (narrow.result as { poster: { media: { versionId: string } } }).poster.media.versionId;
+    rmSync(join(dirname(fixture.databasePath), "artwork", "v1", narrowId.slice(0, 2), narrowId));
+    expect(await show()).toMatchObject({ exitCode: 0, result: { poster: { state: "missing_file" } } });
+
+    // An older refresh can finish after a later refresh has already selected a new version.
+    omit = false;
+    vi.setSystemTime(start + 60 * day);
+    let started!: () => void;
+    let release!: () => void;
+    const olderStarted = new Promise<void>((resolve) => { started = resolve; });
+    const olderHeld = new Promise<void>((resolve) => { release = resolve; });
+    waitForImage = () => { started(); return olderHeld; };
+    const older = show();
+    try {
+      await olderStarted;
+      waitForImage = undefined;
+      vi.setSystemTime(start + 60 * day + 1);
+      imageBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADklEQVR42mO4MzODAYgBD9gDu/N6RXEAAAAASUVORK5CYII=", "base64",
+      );
+      const newer = await show();
+      expect(newer).toMatchObject({ exitCode: 0, result: { poster: { media: {
+        versionId: expect.not.stringMatching(media.versionId), height: 2,
+      } } } });
+      release();
+      expect(await older).toEqual(newer);
+    } finally {
+      release();
+    }
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("uses a selected TV Season poster with a transparent Show logo and falls back to Show artwork", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-token");
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
+  vi.stubEnv("TMDB_API_KEY", "");
+  const transparentLogo = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEUlEQVR4nGNgAIL/J1L+g2gAFNADKzRPyPgAAAAASUVORK5CYII=", "base64",
+  );
+  let showStatus = 429;
+  const opaqueLogos = ["opaque-one", "opaque-two", "opaque-three"];
+  const fetcher = vi.fn(async (input: URL | string) => {
+    const url = new URL(input);
+    if (url.pathname === "/3/tv/62") {
+      if (showStatus !== 200) return new Response(null, { status: showStatus });
+      expect(url.searchParams.has("language")).toBe(false);
+      return Response.json({ original_language: "fr", images: {
+        posters: [image("/show.png", null, 6), image("/original-show.png", "fr", 10)],
+        logos: [image("/opaque.jpg", "en", 10),
+          ...opaqueLogos.map((name) => image(`/${name}.png`, "en")),
+          image("/logo.png", "fr"), image("/other-logo.png", "de", 10)],
+      } });
+    }
+    if (url.pathname === "/3/tv/62/season/0") {
+      return Response.json({ images: { posters: [image("/season.png", "fr"), image("/other-season.png", "de", 10)] } });
+    }
+    if (url.pathname === "/3/tv/62/season/2") return new Response(null, { status: 404 });
+    if (url.pathname === "/3/configuration") return Response.json({ images: {
+      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"],
+      logo_sizes: ["w185", "w500", "original"],
+    } });
+    if (["/t/p/w780/show.png", "/t/p/w780/season.png", "/t/p/w500/logo.png",
+      ...opaqueLogos.map((name) => `/t/p/w500/${name}.png`)].includes(url.pathname)) {
+      return new Response(new Uint8Array(url.pathname.endsWith("/logo.png") ? transparentLogo : poster),
+        { headers: { "Content-Type": "image/png" } });
+    }
+    throw new Error("Unexpected synthetic provider URL");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    access.catalog.createMediaItem({ kind: "tv_show", title: "Lantern Harbour", tmdbIdentity: { mediaType: "tv_show", tmdbId: 62 } });
+    async function identifySeason(season?: number) {
+      const { inspection } = inspectSyntheticDvd(access, {
+        driveName: `artwork-tv-${season}`, volumeLabel: `LANTERN HARBOUR ${season ?? "SHOW"}`,
+      });
+      const id = inspection.discRecordId!;
+      await selectSubject(fixture, id, "Lantern Harbour", season);
+      return id;
+    }
+    const specialsId = await identifySeason(0);
+    const missingSeasonId = await identifySeason(2);
+    const showId = await identifySeason();
+    const show = (id: string) => fixture.run(["artwork", "show", id]);
+
+    expect(await show(specialsId)).toMatchObject({ exitCode: 0, result: {
+      poster: { state: "rate_limited" }, logo: { state: "rate_limited" },
+    } });
+    showStatus = 200;
+    const specials = await show(specialsId);
+    expect(specials).toMatchObject({ exitCode: 0, result: {
+      poster: { state: "available", provenance: { subject: { mediaType: "tv_show", tmdbId: 62, seasonNumber: 0 }, language: "fr" } },
+      logo: { state: "available", provenance: { subject: { mediaType: "tv_show", tmdbId: 62 }, language: "fr", rendition: "w500" } },
+    } });
+    const { logo, poster: seasonPoster } = specials.result as { logo: unknown; poster: { media: { versionId: string } } };
+    const seasonFallback = await show(missingSeasonId);
+    expect(seasonFallback).toMatchObject({ exitCode: 0, result: {
+      poster: { state: "available", provenance: { subject: { mediaType: "tv_show", tmdbId: 62 }, language: null } }, logo,
+    } });
+    const calls = fetcher.mock.calls.length;
+    expect(await show(showId)).toMatchObject({ result: {
+      ...(seasonFallback.result as object), discRecordId: showId,
+    } });
+    expect(fetcher).toHaveBeenCalledTimes(calls);
+
+    const db = new DatabaseSync(fixture.databasePath);
+    try {
+      db.prepare(`INSERT INTO artwork_withdrawals (provider_asset_id)
+        SELECT provider_asset_id FROM artwork_versions WHERE version_id = ?`).run(seasonPoster.media.versionId);
+    } finally {
+      db.close();
+    }
+    expect(await show(specialsId)).toMatchObject({ result: {
+      ...(seasonFallback.result as object), discRecordId: specialsId,
+    } });
+    expect(fetcher).toHaveBeenCalledTimes(calls);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
