@@ -1,6 +1,6 @@
 import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -66,9 +66,13 @@ it("pages completed revisions and filtered catalogs with cursors bound to their 
   try {
     const first = seedMovie(access, "Synthetic List Orchard");
     const other = seedMovie(access, "Synthetic List Harbour");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const firstCompletion = new Date();
     const original = first.complete("complete", "synthetic-list-first");
-    const originalRevision = original.completed!;
+    vi.setSystemTime(new Date(firstCompletion.getTime() + 1));
     const otherCompleted = other.complete("complete", "synthetic-list-other");
+    vi.useRealTimers();
+    const originalRevision = original.completed!;
     const list = (...options: string[]) => fixture.run(["disc-catalog", "list", "--state", "completed", ...options]);
     const listOptions = ["--query", "  SYNTHETIC LIST  ", "--limit", "1"];
     const firstPage = await list(...listOptions);
@@ -126,6 +130,7 @@ it("pages completed revisions and filtered catalogs with cursors bound to their 
       exitCode: 0, result: { count: 1, items: [{ discRecordId: other.id }] },
     });
   } finally {
+    vi.useRealTimers();
     access.close();
     fixture.dispose();
   }

@@ -74,6 +74,11 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     await page.getByLabel("Reason (optional)").fill("Confirm the menu title");
     let sent: string | null = null;
     const reopenUrl = `**/api/disc-catalogs/${id}/reopen`;
+    const submit = page.getByRole("button", { name: "Open correction draft" });
+    await page.route(reopenUrl, (route) => route.fulfill({ status: 403, json: { error: "Cross-origin mutation rejected" } }), { times: 1 });
+    await submit.click();
+    await expect(page.getByText("Cross-origin mutation rejected")).toBeVisible();
+    await expect(submit).toBeEnabled();
     await page.route(reopenUrl, async (route) => {
       sent = route.request().postData();
       const upstream = new URL(route.request().url());
@@ -83,12 +88,13 @@ test("opens one durable Cataloging destination and keeps the completed revision 
       expect(result.ok()).toBe(true);
       await route.abort();
     }, { times: 1 });
-    await page.getByRole("button", { name: "Open correction draft" }).click();
+    await submit.click();
     await expect(page.getByRole("button", { name: "Retry opening correction draft" })).toBeVisible();
     await page.reload();
     const replayed = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith(`/api/disc-catalogs/${id}/reopen`));
     await page.getByRole("button", { name: "Retry opening correction draft" }).click();
     expect((await replayed).postData()).toBe(sent);
+    await expect(page.getByText("Correction draft opened.")).toBeVisible();
     await expect(page.getByText("Correction draft open. The completed revision is still current.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Draft dispositions" }).last()).toContainText("Disc menu");
     await expect(page.getByRole("region", { name: "Completed dispositions" }).last()).toContainText("Disc menu");
@@ -96,6 +102,9 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     if (screenshots && info.project.name === "desktop") {
       await page.screenshot({ path: resolve(screenshots, "correction-draft.png"), animations: "disabled" });
     }
+    await page.getByRole("link", { name: "Dispositions", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Title Dispositions" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Draft dispositions" }).last()).toContainText("Disc menu");
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
     await expect(page.getByRole("heading", { name: "Synthetic Cataloging drive" })).toBeFocused();
   } finally {

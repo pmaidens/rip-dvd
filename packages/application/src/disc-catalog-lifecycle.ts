@@ -3,13 +3,14 @@ import type { ConsistentReadAccess, DiscCatalogState, DiscRecordId } from "@rip-
 export function describeCataloging({ discRecordId, identification, layout, draft, completed, reviewRequired }: DiscCatalogState) {
   const state = reviewRequired ? "needs_mapping_review" as const
     : draft ? "draft" as const : completed ? "completed" as const : "not_started" as const;
-  const canMap = Boolean(identification.identity && layout);
+  // These actions open the workspace. Its selected Season and subject checks govern mapping edits.
+  const hasIdentifiedLayout = Boolean(identification.identity && layout);
   return {
     discRecordId,
     state,
     actions: {
-      start: state === "not_started" && canMap,
-      resume: draft !== null && canMap,
+      start: state === "not_started" && hasIdentifiedLayout,
+      resume: draft !== null && hasIdentifiedLayout,
       view: completed !== null,
       reviewMappings: reviewRequired,
       reopen: completed !== null && draft === null,

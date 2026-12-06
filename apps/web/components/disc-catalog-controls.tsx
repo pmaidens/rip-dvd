@@ -7,7 +7,7 @@ import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationDialog, discIdentificationHistoryKey } from "./disc-identification-dialog";
 import styles from "./disc-intake-details.module.css";
 
-export function IdentifyCatalogDisc({ id, label }: { id: string; label: string | null }) {
+export function IdentifyCatalogDisc({ id, label, editing }: { id: string; label: string | null; editing: boolean }) {
   const router = useRouter();
   const button = useRef<HTMLButtonElement>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
@@ -16,7 +16,7 @@ export function IdentifyCatalogDisc({ id, label }: { id: string; label: string |
       const key = createMutationKey();
       window.history.pushState({ ...window.history.state, [discIdentificationHistoryKey]: key }, "");
       setHistoryId(key);
-    }}>Identify disc</button>
+    }}>{editing ? "Edit identification" : "Identify disc"}</button>
     {historyId && <DiscIdentificationDialog target={{ discRecordId: id, historyId, label }} driveMessage=""
       onDismiss={(saved) => {
         setHistoryId(null);
@@ -42,6 +42,7 @@ export function ReopenDiscCatalog({ id, review }: {
   const [confirmed, setConfirmed] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [editingReason, setEditingReason] = useState(false);
+  const [reason, setReason] = useState("");
   useEffect(() => {
     try { setPending(sessionStorage.getItem(storageKey)); } catch { /* The current page also keeps the request. */ }
     setReady(true);
@@ -59,11 +60,12 @@ export function ReopenDiscCatalog({ id, review }: {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(12_000),
       });
       const result = await response.json();
+      const rejection = typeof result?.error === "string" ? result.error : result?.error?.message;
       if (response.ok && result.schemaVersion === 1 && result.discRecordId === id && typeof result.draft?.id === "string") {
         setConfirmed(true);
         setMessage("Correction draft opened.");
-      } else if ([400, 403, 404, 409, 415].includes(response.status) && typeof result.error?.message === "string") {
-        setMessage(result.error.message);
+      } else if ([400, 403, 404, 409, 415].includes(response.status) && typeof rejection === "string") {
+        setMessage(rejection);
         setNeedsRefresh(response.status === 409);
       } else {
         throw new Error("Disc Catalog response unavailable");
@@ -83,15 +85,16 @@ export function ReopenDiscCatalog({ id, review }: {
   function open(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!review || !ready || pending || confirmed || needsRefresh) return;
-    const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
-    void send(JSON.stringify({ ...review, mutationKey: createMutationKey(), ...(reason && { reason }) }));
+    const reviewedReason = reason.trim();
+    void send(JSON.stringify({ ...review, mutationKey: createMutationKey(), ...(reviewedReason && { reason: reviewedReason }) }));
   }
 
   if (!review && !pending && !message) return null;
   return <section className={styles.panel} aria-label="Cataloging correction">
     {review && !pending && !confirmed && !needsRefresh && (editingReason
       ? <form onSubmit={open}>
-        <label>Reason (optional) <input name="reason" maxLength={2_000} /></label>
+        <label>Reason (optional) <input name="reason" maxLength={2_000} value={reason}
+          onChange={(event) => setReason(event.currentTarget.value)} /></label>
         <div className={styles.controls}>
           <button type="submit" disabled={!ready}>Open correction draft</button>
           <button type="button" onClick={() => setEditingReason(false)}>Cancel</button>

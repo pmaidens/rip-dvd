@@ -420,6 +420,13 @@ export function createApplicationOperations(
       const query = parseSeasonWorkspaceQuery(id, parameters);
       return access.readConsistentSnapshot((snapshot) => readSeasonWorkspace(snapshot, query));
     },
+    readDiscCatalogPage: (id: string, workspace: URLSearchParams, history?: URLSearchParams) => {
+      const query = parseSeasonWorkspaceQuery(id, workspace);
+      return access.readConsistentSnapshot((snapshot) => ({
+        catalog: readSeasonWorkspace(snapshot, query),
+        history: history ? readDiscCatalogHistory(snapshot, id, history) : null,
+      }));
+    },
     listDiscCatalogs: (parameters: URLSearchParams) =>
       access.readConsistentSnapshot((snapshot) => listDiscCatalogs(snapshot, parameters)),
     readDiscCatalogHistory: (id: string | undefined, parameters: URLSearchParams) =>

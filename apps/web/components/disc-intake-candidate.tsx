@@ -646,7 +646,8 @@ export function DiscIntakeCandidate() {
           />
           {inspection && (
             <div className={styles.inspectionLinks}>
-              {cataloging && catalogAction && <Link href={discCatalogHref(cataloging.discRecordId, selected.id)}
+              {cataloging && catalogAction && <Link href={discCatalogHref(cataloging.discRecordId, selected.id,
+                cataloging.actions.reviewMappings ? "dispositions" : undefined)}
                 onNavigate={() => rememberFocus(catalogReturnFocus(cataloging.discRecordId))}
                 data-intake-focus={catalogReturnFocus(cataloging.discRecordId)}>{catalogAction}</Link>}
               <Link href={inspectionHref(inspection.id, { driveId: selected.id })}

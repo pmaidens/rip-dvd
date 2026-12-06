@@ -46,15 +46,24 @@ function PageLinks({ page, href }: {
 
 function CatalogTitles({ catalog, href }: { catalog: Show; href: (cursor: string) => string }) {
   return <section className={styles.panel} aria-labelledby="catalog-titles">
-    <h2 id="catalog-titles">Inspected titles</h2>
+    <h2 id="catalog-titles">{catalog.page.collection === "dispositions" ? "Title Dispositions" : "Inspected titles"}</h2>
     <p>{catalog.candidateCount} candidates · {catalog.unresolvedCandidateCount} unresolved</p>
     {catalog.page.availability === "unavailable" && <p>Inspection title evidence is unavailable.</p>}
     {catalog.unresolvedLegacySelectionCount > 0 && <p>{catalog.unresolvedLegacySelectionCount} legacy selections need review.</p>}
-    <ul className={styles.items}>{catalog.page.items.map((item) => item.kind === "title" && "durationSeconds" in item && "chapterCount" in item &&
-      <li key={item.layoutTitleId} className={styles.attempt}>
+    <ul className={styles.items}>{catalog.page.items.map((item) => {
+      if (item.kind === "legacy_issue") return <li key={item.selectionId} className={styles.attempt}>
+        <h3>Legacy Disc Selection</h3>
+        {"reason" in item && <p>{item.reason.replaceAll("_", " ")}</p>}
+        <p>Selection <code>{item.selectionId}</code></p>
+        <Link href={`/discs/archives/${encodeURIComponent(item.archiveId)}`}>Inspect archive evidence</Link>
+      </li>;
+      if (item.kind !== "title") return null;
+      return <li key={item.layoutTitleId} className={styles.attempt}>
         <h3>{item.name}</h3>
-        <p>{[typeof item.durationSeconds === "number" ? formatDuration(item.durationSeconds) : null,
-          typeof item.chapterCount === "number" ? `${item.chapterCount} chapters` : null].filter(Boolean).join(" · ")}</p>
+        {"durationSeconds" in item && "chapterCount" in item && <p>{[
+          typeof item.durationSeconds === "number" ? formatDuration(item.durationSeconds) : null,
+          typeof item.chapterCount === "number" ? `${item.chapterCount} chapters` : null,
+        ].filter(Boolean).join(" · ")}</p>}
         {item.draftDispositions && <section aria-label="Draft dispositions"><h4>Draft</h4>
           <Dispositions values={item.draftDispositions} />
         </section>}
@@ -64,7 +73,8 @@ function CatalogTitles({ catalog, href }: { catalog: Show; href: (cursor: string
         {item.reviewRequiredDispositions.length > 0 && <section aria-label="Dispositions to review"><h4>Needs review</h4>
           <Dispositions values={item.reviewRequiredDispositions} />
         </section>}
-      </li>)}</ul>
+      </li>;
+    })}</ul>
     <PageLinks page={catalog.page} href={href} />
   </section>;
 }
@@ -85,7 +95,7 @@ function CatalogHistory({ page, revisionId, completedRevisionId, titleNames, hre
         <ol className={styles.items}>{revision.dispositions.map((value) => {
           const titleId = value.action === "dismiss" ? value.layoutTitleId : value.source.layoutTitleId;
           return <li key={value.action === "map" ? value.mappingId : titleId} className={styles.attempt}>
-            <p>{titleNames.get(titleId) ?? <>Previously cataloged title <code>{titleId}</code></>}</p>
+            <p>{titleNames.get(titleId) ?? <>Inspected title reference <code>{titleId}</code></>}</p>
             <Dispositions values={[value]} />
             {value.action === "map" && <p>Media Item <code>{value.mediaItemId}</code></p>}
           </li>;
@@ -110,8 +120,8 @@ export default async function DiscCatalogPage({ params, searchParams }: {
   const driveId = typeof query.drive === "string" ? query.drive : undefined;
   const revisionId = typeof query.revisionId === "string" ? query.revisionId : undefined;
   const cursor = typeof query.cursor === "string" ? query.cursor : undefined;
-  const historyView = query.view === "history";
-  const href = (options: { view?: "history"; cursor?: string; revisionId?: string } = {}) => {
+  const view = query.view === "history" || query.view === "dispositions" ? query.view : undefined;
+  const href = (options: { view?: "history" | "dispositions"; cursor?: string; revisionId?: string } = {}) => {
     const parameters = new URLSearchParams();
     if (driveId) parameters.set("drive", driveId);
     for (const [key, value] of Object.entries(options)) if (value) parameters.set(key, value);
@@ -121,21 +131,18 @@ export default async function DiscCatalogPage({ params, searchParams }: {
   let history: History | null = null;
   try {
     const operations = createApplicationOperations(getDataAccess());
-    const titles = new URLSearchParams({ collection: "titles" });
-    if (cursor && !historyView) titles.set("cursor", cursor);
-    catalog = operations.readSeasonWorkspace(id, titles);
-    if (historyView) {
-      const options = new URLSearchParams();
-      if (cursor) options.set("cursor", cursor);
-      if (revisionId) options.set("revisionId", revisionId);
-      history = operations.readDiscCatalogHistory(id, options);
-    }
+    const titles = new URLSearchParams({ collection: view === "dispositions" ? "dispositions" : "titles" });
+    if (cursor && view !== "history") titles.set("cursor", cursor);
+    const options = view === "history" ? new URLSearchParams() : undefined;
+    if (cursor) options?.set("cursor", cursor);
+    if (revisionId) options?.set("revisionId", revisionId);
+    ({ catalog, history } = operations.readDiscCatalogPage(id, titles, options));
   } catch (error) {
     if (error instanceof RecordNotFoundError) notFound();
     if (!(error instanceof StaleDiscCatalogCursorError || error instanceof StaleSeasonWorkspaceCursorError ||
       error instanceof InvalidDiscCatalogInputError || error instanceof InvalidSeasonWorkspaceQueryError)) throw error;
     return <main className={styles.details}><h1>Disc Catalog</h1><p>This page is unavailable.</p>
-      <Link href={href({ view: historyView ? "history" : undefined })}>Start from the first page</Link>
+      <Link href={href({ view })}>Start from the first page</Link>
     </main>;
   }
   const titleNames = new Map(catalog.page.items.flatMap((item) => item.kind === "title" ? [[item.layoutTitleId, item.name]] : []));
@@ -152,10 +159,14 @@ export default async function DiscCatalogPage({ params, searchParams }: {
         <div><dt>Season</dt><dd>{catalog.identification.seasonNumber}</dd></div>}
       <div><dt>Saved source</dt><dd>{catalog.savedArchives.length ? `${catalog.savedArchives.length} saved` : "No saved archive"}</dd></div>
     </dl>
-    {!catalog.identification && <IdentifyCatalogDisc key={id} id={id} label={catalog.observedLabel} />}
+    {catalog.subjectConflict && <p>The identified Media Item is unavailable. Review Disc Identification before mapping.</p>}
+    {catalog.season?.state === "conflicting" && <p>The selected Season number has conflicting Catalog entries.</p>}
+    {(!catalog.identification || catalog.subjectConflict) && <IdentifyCatalogDisc key={id} id={id}
+      label={catalog.observedLabel} editing={catalog.identification !== null} />}
     <nav className={styles.controls} aria-label="Disc Catalog">
-      <Link href={href()} aria-current={history ? undefined : "page"}>Cataloging</Link>
-      <Link href={href({ view: "history" })} aria-current={history ? "page" : undefined}>Revision history</Link>
+      <Link href={href()} aria-current={view === undefined ? "page" : undefined}>Cataloging</Link>
+      <Link href={href({ view: "dispositions" })} aria-current={view === "dispositions" ? "page" : undefined}>Dispositions</Link>
+      <Link href={href({ view: "history" })} aria-current={view === "history" ? "page" : undefined}>Revision history</Link>
       {catalog.savedArchives.map(({ id: archiveId }) => <Link key={archiveId}
         href={`/discs/archives/${encodeURIComponent(archiveId)}`}>View saved archive</Link>)}
     </nav>
@@ -166,7 +177,7 @@ export default async function DiscCatalogPage({ params, searchParams }: {
         completedRevisionId: catalog.completedRevisionId,
         expected: { identificationRevision: catalog.identificationRevision, layoutRevision: catalog.layoutRevision, draftRevision: catalog.draftRevision },
       } : null} />
-      <CatalogTitles catalog={catalog} href={(pageCursor) => href({ cursor: pageCursor })} />
+      <CatalogTitles catalog={catalog} href={(pageCursor) => href({ view, cursor: pageCursor })} />
     </>}
   </main>;
 }
