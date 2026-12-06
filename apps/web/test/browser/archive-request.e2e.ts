@@ -23,6 +23,12 @@ test("requests an archive on an ordinary HTTP origin", async ({ page }, testInfo
   await expect(disc.getByRole("button", { name: "Cancel request", exact: true })).toBeVisible();
   await page.reload();
   await expect(disc.getByRole("button", { name: "Cancel request", exact: true })).toBeVisible();
+  const details = disc.getByRole("link", { name: "View Archive Request" });
+  await details.click();
+  await expect(page.getByRole("heading", { name: "Archive Request", exact: true })).toBeFocused();
+  await page.getByRole("link", { name: "Back to Archive activity" }).click();
+  await expect(details).toBeFocused();
+  await expect(page).toHaveURL("/discs/activity");
 });
 
 test("keeps automatic Archive Request origin through reload and Retry until a manual replacement", async ({ page }, testInfo) => {

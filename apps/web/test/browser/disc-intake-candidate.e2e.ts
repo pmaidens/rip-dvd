@@ -147,7 +147,7 @@ async function capture(page: Page, name: string) {
   await page.screenshot({ path: join(directory, `${name}.png`), fullPage: true, animations: "disabled" });
 }
 
-test("opens the carousel directly and from primary navigation", async ({ page, info }) => {
+test("opens the carousel directly and from primary navigation", async ({ page }, info) => {
   await page.goto("/discs");
   const heading = page.getByRole("heading", { name: "Disc intake", exact: true });
   await expect(heading).toBeVisible();

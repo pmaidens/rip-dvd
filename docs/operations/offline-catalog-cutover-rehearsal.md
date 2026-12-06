@@ -85,8 +85,10 @@ or a check fails.
   commit, before any response bytes are sent. It checks the saved receipt,
   the revision after restart and the revision history after replay.
 
-The rehearsal covers the storage and process boundaries of the switch.
-Use the separate retirement, fresh Encode Job admission and artwork checks
-when qualifying a release for production.
+The rehearsal compares the migration forecast to the installed CLI and HTTP
+reads, checks that retired requests and stale Encode Job inputs cannot write,
+and exercises artwork recovery and ordinary intake on the migrated database.
+Use the [release qualification checklist](disc-intake-release-qualification.md)
+for the full retirement inventory, the browser checks and visual approval.
 
 [Approved cutover and recovery decision](https://github.com/pmaidens/rip-dvd/issues/561#issuecomment-7362548088)
