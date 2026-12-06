@@ -36,6 +36,7 @@ export function ReopenDiscCatalog({ id, completedRevisionId, review }: {
   const router = useRouter();
   const storageKey = `rip-dvd.disc-catalog.reopen:${id}`;
   const inFlight = useRef(false);
+  const mounted = useRef(false);
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -47,8 +48,10 @@ export function ReopenDiscCatalog({ id, completedRevisionId, review }: {
   const confirmed = confirmedRevision !== null && confirmedRevision === completedRevisionId;
   const status = sending ? "Opening correction draft…" : confirmed ? "Correction draft opened." : message;
   useEffect(() => {
+    mounted.current = true;
     try { setPending(sessionStorage.getItem(storageKey)); } catch { /* The current page also keeps the request. */ }
     setReady(true);
+    return () => { mounted.current = false; };
   }, [storageKey]);
 
   async function send(body: string) {
@@ -63,6 +66,7 @@ export function ReopenDiscCatalog({ id, completedRevisionId, review }: {
         method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(12_000),
       });
       const result = await response.json();
+      if (!mounted.current) return;
       const rejection = typeof result?.error === "string" ? result.error : result?.error?.message;
       if (response.ok && result.schemaVersion === 1 && result.discRecordId === id && typeof result.draft?.id === "string" &&
         typeof result.completed?.id === "string") {
@@ -76,14 +80,17 @@ export function ReopenDiscCatalog({ id, completedRevisionId, review }: {
         throw new Error("Disc Catalog response unavailable");
       }
       setPending(null);
-      try { sessionStorage.removeItem(storageKey); } catch { /* Storage is optional. */ }
-      router.refresh();
+      try {
+        if (sessionStorage.getItem(storageKey) === body) sessionStorage.removeItem(storageKey);
+      } catch { /* Storage is optional. */ }
     } catch {
-      setMessage("The result is unconfirmed. Retry the original request or review the current Disc Catalog.");
-      router.refresh();
+      if (mounted.current) setMessage("The result is unconfirmed. Retry the original request or review the current Disc Catalog.");
     } finally {
       inFlight.current = false;
-      setSending(false);
+      if (mounted.current) {
+        setSending(false);
+        router.refresh();
+      }
     }
   }
 
