@@ -463,14 +463,18 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       throw error;
     }
   };
+  function listArchivesWithCompletedCatalog() {
+    const completed = database.select({ id: discCatalogs.discRecordId }).from(discCatalogs)
+      .where(isNotNull(discCatalogs.completedRevisionId)).all();
+    return [...new Set(readDiscCatalogArchiveLinks(database, completed.map(({ id }) => id)).map(({ id }) => id))];
+  }
   const snapshot: ArchivePlaybackReadAccess = {
     read: (id) => read(id, database),
     history,
     readEncodingSource,
+    listArchivesWithCompletedCatalog,
     listEncodingCandidates() {
-      const completed = database.select({ id: discCatalogs.discRecordId }).from(discCatalogs)
-        .where(isNotNull(discCatalogs.completedRevisionId)).all();
-      const linkedArchives = new Set(readDiscCatalogArchiveLinks(database, completed.map(({ id }) => id)).map(({ id }) => id));
+      const linkedArchives = new Set(listArchivesWithCompletedCatalog());
       if (linkedArchives.size === 0) return [];
       const archives = database.selectDistinct({ id: originalDiscArchives.id }).from(originalDiscArchives)
         .innerJoin(discSelections, eq(discSelections.originalDiscArchiveId, originalDiscArchives.id))
@@ -520,6 +524,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     ...snapshot,
     read: (id) => database.transaction((transaction) => read(id, transaction)),
     readEncodingSource: (id) => database.transaction(() => readEncodingSource(id)),
+    listArchivesWithCompletedCatalog: () => database.transaction(listArchivesWithCompletedCatalog),
     listEncodingCandidates: () => database.transaction(snapshot.listEncodingCandidates),
     history: (...args) => database.transaction(() => history(...args)),
     preview: (id, request) => database.transaction((transaction) => preview(transaction, id, request).result),

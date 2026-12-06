@@ -192,6 +192,21 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
     return result;
   }
 
+  let currentBindingArchives: Map<string, OriginalDiscArchiveId> | undefined;
+  function archiveForCurrentBinding(bindingId: string) {
+    // Current automatic bindings may not have retained history yet.
+    // Build the lookup only for an unknown revision and reuse it across the batch.
+    if (!currentBindingArchives) {
+      currentBindingArchives = new Map();
+      for (const id of snapshot.archivePlayback.listArchivesWithCompletedCatalog()) {
+        for (const item of source(id)?.playback.items ?? []) {
+          currentBindingArchives.set(item.id, id);
+        }
+      }
+    }
+    return currentBindingArchives.get(bindingId);
+  }
+
   return (pair: EncodeCatalogBinding, archiveId?: OriginalDiscArchiveId) => {
     let revision = revisions.get(pair.completedRevisionId);
     if (revision === undefined) {
@@ -209,7 +224,9 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
     }
     const historical = snapshot.archivePlayback.findBindingHistory(pair.bindingId);
     const currentArchiveId = archiveId ?? historical?.archiveId ??
-      archives.find((id) => source(id)?.playback.items.some((binding) => binding.id === pair.bindingId));
+      (revision === null
+        ? archiveForCurrentBinding(pair.bindingId)
+        : archives.find((id) => source(id)?.playback.items.some((binding) => binding.id === pair.bindingId)));
     const currentSource = currentArchiveId === undefined ? null : source(currentArchiveId);
     const items = currentSource?.playback.items ?? [];
     const selected = items.find((binding) =>

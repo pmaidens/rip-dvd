@@ -3154,16 +3154,19 @@ it("reports Archive Recovery conflicts for replacement previews through web and 
 
 it("distinguishes an unknown enqueue target from stale expectations in both adapters", async () => {
   const fixture = createOperatorWorkflowFixture();
-  const { access, pair, profile } = await seedReviewedMovieEncoding(fixture);
+  const { access, archive, pair, profile } = await seedReviewedMovieEncoding(fixture);
   try {
     const config = () => ({ ...fixture, webTrustedOrigin: trustedOrigin });
     const outputPath = join(fixture.mediaLibraryPath, "synthetic-unknown-binding.mkv");
-    for (const { completedRevisionId, status, code } of [
-      { completedRevisionId: "synthetic-unknown-revision", status: 404, code: "NOT_FOUND" },
-      { completedRevisionId: pair.completedRevisionId, status: 409, code: "STALE_ENCODE_BINDING" },
-    ]) {
-      const bindingId = "synthetic-unknown-binding";
-      const mutationKey = `synthetic-unknown-binding-${status}`;
+    const unknownBinding = "a".repeat(64);
+    const unknownRevision = "synthetic-unknown-revision";
+    const cases = [
+      { bindingId: unknownBinding, completedRevisionId: unknownRevision, status: 404, code: "NOT_FOUND" },
+      { bindingId: unknownBinding, completedRevisionId: pair.completedRevisionId, status: 409, code: "STALE_ENCODE_BINDING" },
+      { bindingId: pair.bindingId, completedRevisionId: unknownRevision, status: 409, code: "STALE_ENCODE_BINDING" },
+    ];
+    for (const [index, { bindingId, completedRevisionId, status, code }] of cases.entries()) {
+      const mutationKey = `synthetic-unknown-binding-${index}`;
       const web = await createEncodeJobsRoute(new Request(`${trustedOrigin}/api/encode-jobs`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Host: "localhost:3000", Origin: trustedOrigin },
@@ -3174,6 +3177,12 @@ it("distinguishes an unknown enqueue target from stale expectations in both adap
       expect(web.status).toBe(status);
       expect(cli).toMatchObject({ exitCode: 2, result: { error: { code } } });
       expect(await web.json()).toEqual(cli.result);
+      if (bindingId === pair.bindingId) {
+        expect(cli.result).toMatchObject({ error: {
+          current: { ...pair, originalDiscArchiveId: archive.id, sourceReady: true },
+          affectedIds: { bindingId, completedRevisionId },
+        } });
+      }
     }
     expect(access.encodeJobs.list()).toEqual([]);
   } finally {

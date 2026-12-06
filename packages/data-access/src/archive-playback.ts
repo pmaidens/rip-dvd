@@ -123,6 +123,7 @@ export interface ArchiveEncodingSource {
 export interface ArchivePlaybackReadAccess {
   read(id: OriginalDiscArchiveId): ArchivePlaybackSnapshot;
   readEncodingSource(id: OriginalDiscArchiveId): ArchiveEncodingSource | null;
+  listArchivesWithCompletedCatalog(): OriginalDiscArchiveId[];
   listEncodingCandidates(): EncodeQueueCandidate[];
   encodingContextForRevision(revisionId: string): {
     archiveIds: OriginalDiscArchiveId[];
