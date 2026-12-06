@@ -132,7 +132,10 @@ export function createReleaseAccess(database: Database): ReleaseAccess {
         requireDiscRecord(transaction, discRecordId);
         const normalizedLabel = normalized(label);
         if (expectedDuplicateToken !== duplicateToken(transaction, normalizedLabel)) {
-          throw new ReleaseError("RELEASE_DUPLICATES_CHANGED", "Matching Releases changed. Review the package label again.");
+          const firstMatch = transaction.select({ ...releaseFields, membershipCount }).from(releases)
+            .where(eq(releases.normalizedLabel, normalizedLabel)).orderBy(asc(releases.id)).limit(1).get() ?? null;
+          throw new ReleaseError("RELEASE_DUPLICATES_CHANGED", "Matching Releases changed. Review the package label again.",
+            { current: { label, firstMatch } });
         }
         const normalizedDetails = details ? normalized(details) || null : null;
         const samePackage = transaction.select({ id: releases.id }).from(releases).where(and(

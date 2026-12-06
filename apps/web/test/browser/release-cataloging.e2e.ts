@@ -195,6 +195,12 @@ for (const layout of [
       await page.getByRole("button", { name: "Complete Movie Catalog" }).click();
       await expect(page.getByText("Movie Catalog completed.")).toBeVisible();
       await expect(trigger).toBeVisible();
+      access.discIdentification.save({ discRecordId: movieId, mutationKey: `mark-unidentified-${layout.name}`,
+        expectedDecisionRevision: 1, identity: null });
+      await page.reload();
+      await expect(page.getByText("Unidentified", { exact: true })).toBeVisible();
+      await expect(trigger).toBeVisible();
+      await expect(page.getByText(label, { exact: true })).toBeVisible();
 
       await page.goto(`/catalog/discs/${tvId}`);
       await expect(page.getByText("No Release linked", { exact: true })).toBeVisible();

@@ -58,8 +58,10 @@ it("finds, creates and explicitly links Releases on durable Disc Records", async
     expect(linked).toMatchObject({ exitCode: 0, result: {
       release: { membershipCount: 2 }, membership: { discRecordId: thirdId, discNumber: "3", role: null },
     } });
-    expectCode(await create("synthetic-reviewed-before-link", { details: "Slipcase", expectedDuplicateToken: compared.duplicateReview }),
-      "RELEASE_DUPLICATES_CHANGED");
+    expect(await create("synthetic-reviewed-before-link", { details: "Slipcase", expectedDuplicateToken: compared.duplicateReview }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "RELEASE_DUPLICATES_CHANGED",
+        current: { label: "Lantern Harbour", firstMatch: { id, details: "Blue sleeve", membershipCount: 2 } },
+      } } });
     expectCode(await write("put-membership", id, "synthetic-link-stale", link), "RELEASE_MEMBERSHIP_CHANGED");
     expectCode(await write("put-membership", id, "synthetic-link-three", { ...link, discNumber: "2" }), "MUTATION_KEY_CONFLICT");
     expect(await write("put-membership", id, "synthetic-link-three", link)).toEqual(linked);

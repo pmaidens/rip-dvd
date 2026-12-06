@@ -163,10 +163,12 @@ export default async function DiscCatalogPage({ params, searchParams }: {
   const editMovie = catalog.identification?.kind === "movie" && view === undefined;
   const inspectedTitles = <CatalogTitles catalog={catalog} editMovie={editMovie} href={(pageCursor) => href({ view, cursor: pageCursor })} />;
   const returnFocus = fromIdentification ? identificationReturnFocus(id) : catalogReturnFocus(id);
+  const discName = catalog.identification?.title || catalog.observedLabel || "Unidentified disc";
+  const hasStructuredCatalog = Boolean(catalog.identification || catalog.draftRevision || catalog.completedRevisionId);
   return <main className={tv ? `${styles.details} ${workspaceStyles.workspace}` : styles.details}>
     <header className={styles.header}><div>
       <Link href={candidateHref(driveId, returnFocus)}>Back to Disc intake</Link>
-      <h1>{catalog.identification?.title || catalog.observedLabel || "Unidentified disc"}</h1>
+      <h1>{discName}</h1>
       {catalog.identification?.kind === "tv_show" && catalog.observedLabel && <p>Disc label · {catalog.observedLabel}</p>}
     </div></header>
     <dl className={styles.facts}>
@@ -175,8 +177,7 @@ export default async function DiscCatalogPage({ params, searchParams }: {
         : catalog.identification?.kind === "tv_show" ? "TV Show" : "Unidentified"}</dd></div>
       {catalog.identification?.kind === "tv_show" && catalog.identification.seasonNumber !== null &&
         <div><dt>Identified Season</dt><dd>{catalog.identification.seasonNumber}</dd></div>}
-      {(catalog.identification?.kind === "movie" || catalog.identification?.kind === "tv_show") && <ReleaseField
-        key={id} discRecordId={id} discName={catalog.observedLabel || catalog.identification.title} />}
+      {hasStructuredCatalog && <ReleaseField key={id} discRecordId={id} discName={catalog.observedLabel || discName} />}
       {!tv && <div><dt>Saved source</dt><dd>{catalog.savedArchives.length ? `${catalog.savedArchives.length} saved` : "No saved archive"}</dd></div>}
     </dl>
     {catalog.subjectConflict && <p>The identified Media Item is unavailable. Review Disc Identification before mapping.</p>}

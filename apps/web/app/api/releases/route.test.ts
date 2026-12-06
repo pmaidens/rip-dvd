@@ -48,7 +48,11 @@ it("shares Release reads, guarded writes and replay between HTTP and the public 
     expect(await cliWrite("create", firstId, key, write)).toMatchObject({ exitCode: 0, result: firstReceipt });
     const stale = await post("/api/releases", { ...write, discRecordId: secondId, mutationKey: "synthetic-stale" });
     expect(stale.status).toBe(409);
-    expect(await stale.json()).toEqual((await cliWrite("create", secondId, "synthetic-stale", write)).result);
+    const staleConflict = await stale.json();
+    expect(staleConflict).toMatchObject({ error: { code: "RELEASE_DUPLICATES_CHANGED",
+      current: { label: write.label, firstMatch: firstReceipt.release },
+    } });
+    expect(staleConflict).toEqual((await cliWrite("create", secondId, "synthetic-stale", write)).result);
 
     const detail = `/api/releases/${id}?discRecordId=${secondId}`;
     const members = `/api/releases/${id}/memberships`;

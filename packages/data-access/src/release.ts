@@ -52,7 +52,7 @@ export interface ReleaseAccess {
 
 export class ReleaseError extends Error {
   constructor(readonly code: "RELEASE_DUPLICATES_CHANGED" | "RELEASE_DETAILS_REQUIRED" | "RELEASE_MEMBERSHIP_CHANGED" | "STALE_CURSOR",
-    message: string, readonly details?: { current: ReleaseMembership }) {
+    message: string, readonly details?: { current: ReleaseMembership | { label: string; firstMatch: ReleaseSummary | null } }) {
     super(message);
   }
 }
