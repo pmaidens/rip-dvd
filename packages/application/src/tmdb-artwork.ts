@@ -1,4 +1,4 @@
-import type { ArtworkImageContentType, ArtworkVersionInput, ArtworkWidthRange, TmdbIdentity } from "@rip-dvd/data-access";
+import type { ArtworkImageContentType, ArtworkVersion, ArtworkVersionInput, ArtworkWidthRange, TmdbIdentity } from "@rip-dvd/data-access";
 
 import { createTmdbRequest, TmdbRequestError, type TmdbCredential } from "./tmdb-catalog-adapter.js";
 
@@ -130,6 +130,15 @@ async function downloadTmdbImage(
   }
 }
 
+export function downloadPinnedTmdbPoster(version: ArtworkVersion) {
+  // Only immutable cache metadata can supply the exact provider rendition.
+  if (!imagePath.test(version.providerAssetId) || !/^(?:original|w[1-9]\d{0,4})$/u.test(version.rendition)) {
+    return { state: "fetch_failed" as const };
+  }
+  const { mediaType, tmdbId, kind, seasonNumber } = version;
+  return downloadTmdbImage({ mediaType, tmdbId, kind, seasonNumber }, version.providerAssetId, version.language, version.rendition);
+}
+
 type RankedImage = {
   asset: string;
   language: string | null;
@@ -147,7 +156,7 @@ function numberOrZero(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function rankedImages(images: unknown[], languages: (string | null)[]) {
+function rankedImages(images: unknown[], languages: (string | null)[], includeOtherLanguages: boolean) {
   return images.flatMap((value): RankedImage[] => {
     const image = object(value);
     const asset = image?.file_path;
@@ -156,8 +165,9 @@ function rankedImages(images: unknown[], languages: (string | null)[]) {
     const tier = languages.indexOf(language);
     const width = numberOrZero(image?.width);
     const height = numberOrZero(image?.height);
-    if (tier < 0 || width <= 0 || height <= 0) return [];
-    return [{ asset, language, tier, rating: numberOrZero(image?.vote_average), votes: numberOrZero(image?.vote_count),
+    if ((tier < 0 && !includeOtherLanguages) || width <= 0 || height <= 0) return [];
+    return [{ asset, language, tier: tier < 0 ? languages.length : tier,
+      rating: numberOrZero(image?.vote_average), votes: numberOrZero(image?.vote_count),
       resolution: width * height }];
   }).sort((left, right) => left.tier - right.tier || right.rating - left.rating || right.votes - left.votes ||
     right.resolution - left.resolution || (left.asset < right.asset ? -1 : left.asset > right.asset ? 1 : 0));
@@ -183,8 +193,22 @@ export function createTmdbDefaultArtworkLookup(
   let workDetails: ReturnType<typeof details> | undefined;
   let configuration: Promise<unknown> | undefined;
   const work = () => workDetails ??= details(resource);
+  const sizing = async (kind: ArtworkVersionInput["kind"], width: number) =>
+    configuredRendition(await (configuration ??= request("configuration")), kind, width);
 
-  return async function download(
+  type Slot = Pick<ArtworkVersionInput, "kind" | "seasonNumber">;
+
+  async function discover({ kind, seasonNumber }: Slot, includeOtherLanguages: boolean) {
+    const selected = seasonNumber == null ? await work() : await details(`${resource}/season/${seasonNumber}`);
+    if (!selected) return [];
+    const images = object(selected.images)?.[kind === "poster" ? "posters" : "logos"];
+    if (!Array.isArray(images)) throw new Error("Invalid TMDB artwork candidates.");
+    if (images.length === 0) return [];
+    const original = seasonNumber == null ? selected.original_language : (await work())?.original_language;
+    return rankedImages(images, [preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"], includeOtherLanguages);
+  }
+
+  async function download(
     slot: Pick<ArtworkVersionInput, "kind" | "seasonNumber">,
     requiredWidth: number,
     isWithdrawn: (asset: string) => boolean,
@@ -194,14 +218,7 @@ export function createTmdbDefaultArtworkLookup(
     let candidates: RankedImage[];
     let sized: ReturnType<typeof configuredRendition>;
     try {
-      const selected = seasonNumber == null ? await work() : await details(`${resource}/season/${seasonNumber}`);
-      if (!selected) return { state: "no_asset" };
-      const images = object(selected.images)?.[kind === "poster" ? "posters" : "logos"];
-      if (!Array.isArray(images)) throw new Error("Invalid TMDB artwork candidates.");
-      if (images.length === 0) return { state: "no_asset" };
-      const original = seasonNumber == null ? selected.original_language : (await work())?.original_language;
-      const languages = [preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"];
-      const ranked = rankedImages(images, languages);
+      const ranked = await discover({ kind, seasonNumber }, false);
       // A provider omission alone does not withdraw a previously permitted image.
       if (cachedAsset && !isWithdrawn(cachedAsset) && !ranked.some(({ asset }) => asset === cachedAsset)) {
         return { state: "no_asset" };
@@ -210,7 +227,7 @@ export function createTmdbDefaultArtworkLookup(
       if (candidates.length === 0) return { state: ranked.length ? "withdrawn" : "no_asset" };
       if (kind === "logo") candidates = candidates.filter(({ asset }) => /\.(png|webp)$/u.test(asset));
       if (candidates.length === 0) return { state: "unsuitable" };
-      sized = configuredRendition(await (configuration ??= request("configuration")), kind, requiredWidth);
+      sized = await sizing(kind, requiredWidth);
     } catch (error) {
       return { state: providerFailure(error) };
     }
@@ -227,5 +244,49 @@ export function createTmdbDefaultArtworkLookup(
       if (candidate.state === "fetch_failed") fetchFailures += 1;
     }
     return fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
-  };
+  }
+
+  async function visitPosters(
+    seasonNumber: number | undefined, width: number, isWithdrawn: (asset: string) => boolean,
+    accept: (downloaded: DownloadedArtwork) => Promise<ArtworkVersion | null>,
+  ): Promise<{ state: "checked" | ArtworkRefreshFailure; versions: ArtworkVersion[] }> {
+    const slot = { ...subject, kind: "poster" as const, seasonNumber };
+    let ranked: RankedImage[];
+    let rendition: string;
+    try {
+      ranked = await discover(slot, true);
+      if (!ranked.some(({ asset }) => !isWithdrawn(asset))) return { state: "checked", versions: [] };
+      ({ rendition } = await sizing("poster", width));
+    } catch (error) {
+      return { state: providerFailure(error), versions: [] };
+    }
+
+    const seen = new Set<string>();
+    const candidates = ranked.filter(({ asset }) => {
+      if (seen.has(asset) || isWithdrawn(asset)) return false;
+      seen.add(asset);
+      return true;
+    });
+    const queue = candidates.entries();
+    const versions = new Array<ArtworkVersion | null>(candidates.length).fill(null);
+    const deadline = AbortSignal.timeout(12_000);
+    let rateLimited = false;
+    let failed = false;
+    async function fetchNextPosters() {
+      while (!deadline.aborted && !rateLimited) {
+        const next = queue.next();
+        if (next.done) return;
+        const [index, { asset, language }] = next.value;
+        const result = await downloadTmdbImage(slot, asset, language, rendition, deadline);
+        if (result.state === "downloaded") versions[index] = await accept(result);
+        if (result.state === "rate_limited") rateLimited = true;
+        if (result.state === "fetch_failed") failed = true;
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(candidates.length, 3) }, fetchNextPosters));
+    const state = rateLimited ? "rate_limited" : failed || deadline.aborted ? "fetch_failed" : "checked";
+    return { state, versions: versions.filter((version) => version !== null) };
+  }
+
+  return { download, visitPosters };
 }

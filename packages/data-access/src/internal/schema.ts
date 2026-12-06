@@ -2,7 +2,7 @@ import type { DiscCatalogChanges, DiscCatalogKind, DiscCatalogLayout, LegacyCata
 import type { DiscIdentificationLookup, DiscIdentificationLookupReason, DiscIdentificationMatchEvidence } from "../disc-identification-lookup.js";
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
-import type { ArchiveCopyExtent, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
+import type { ArchiveCopyExtent, ArtworkChoice, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
@@ -973,6 +973,16 @@ export const mediaItemTmdbIdentities = sqliteTable(
   ],
 );
 
+export const discArtworkPreferences = sqliteTable("disc_artwork_preferences", {
+  discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull().primaryKey()
+    .references(() => discRecords.id, { onDelete: "cascade" }),
+  subjectRevision: integer("subject_revision").notNull(),
+  artworkRevision: integer("artwork_revision").notNull(),
+  // Preserve a pinned ID even if the corresponding provider metadata must be removed.
+  choice: text("choice", { mode: "json" }).$type<ArtworkChoice>().notNull(),
+  decidedAt: integer("decided_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 export const artworkVersions = sqliteTable("artwork_versions", {
   versionId: text("version_id").primaryKey(),
   provider: text("provider", { enum: ["tmdb"] }).notNull(),
@@ -988,7 +998,7 @@ export const artworkVersions = sqliteTable("artwork_versions", {
   width: integer("width").notNull(),
   height: integer("height").notNull(),
   acquiredAt: integer("acquired_at").notNull(),
-});
+}, (table) => [index("artwork_versions_subject_kind").on(table.mediaType, table.tmdbId, table.kind, table.seasonNumber)]);
 
 export const artworkPreviewDiscoveries = sqliteTable("artwork_preview_discoveries", {
   mediaType: text("media_type", { enum: TMDB_MEDIA_TYPES }).notNull(),

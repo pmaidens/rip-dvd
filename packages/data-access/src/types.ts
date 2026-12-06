@@ -2795,7 +2795,7 @@ export type ArtworkVersionInput = TmdbIdentity & {
   height: number;
 };
 
-export type ArtworkVersion = ArtworkVersionInput & { versionId: string };
+export type ArtworkVersion = ArtworkVersionInput & { versionId: string; digest: string };
 
 export type ArtworkDefaultSlot = TmdbIdentity & Pick<ArtworkVersionInput, "kind" | "seasonNumber">;
 export type ArtworkDiscoveryResult = "available" | "no_asset" | "unsuitable" | "withdrawn";
@@ -2807,6 +2807,8 @@ export interface ArtworkCacheAccess {
     checkedAt: number; result: ArtworkDiscoveryResult; version: ArtworkVersion | null;
   }) | null;
   findDefaultFallbacks(slot: ArtworkDefaultSlot, width: number): ArtworkVersion[];
+  findVersion(versionId: string): ArtworkVersion | null;
+  findPosterVersions(subject: TmdbIdentity, seasonNumber: number | null): ArtworkVersion[];
   isWithdrawn(providerAssetId: string): boolean;
   /** Checks for a regular cache file. Serving still verifies the digest and permission. */
   hasLocalFile(versionId: string): Promise<boolean>;
@@ -2818,6 +2820,36 @@ export interface ArtworkCacheAccess {
     discovery: ArtworkWidthRange & { checkedAt: number; result: ArtworkDiscoveryResult; versionId: string | null },
   ): void;
   publishVersion(input: ArtworkVersionInput, bytes: Uint8Array): Promise<ArtworkVersion>;
+  restoreVersion(version: ArtworkVersion, bytes: Uint8Array): Promise<boolean>;
+}
+
+export type ArtworkChoice = { kind: "default" } | { kind: "generic" } | { kind: "poster"; versionId: string };
+
+export type ArtworkPreference = {
+  schemaVersion: 1;
+  discRecordId: DiscRecordId;
+  subjectRevision: number;
+  artworkRevision: number;
+  choice: ArtworkChoice;
+  choiceProvenance: { kind: "operator"; decidedAt: string } | null;
+};
+
+export type DiscArtworkReview = {
+  preference: ArtworkPreference;
+  identified: boolean;
+  subject: TmdbIdentity | null;
+  seasonNumber: number | null;
+};
+
+export interface DiscArtworkAccess {
+  read(id: DiscRecordId): DiscArtworkReview;
+  save(input: {
+    discRecordId: DiscRecordId;
+    mutationKey: string;
+    expectedSubjectRevision: number;
+    expectedArtworkRevision: number;
+    choice: ArtworkChoice;
+  }, permitted: boolean): ArtworkPreference;
 }
 
 export interface DiscIdentificationDecision {
@@ -3463,6 +3495,7 @@ export interface DataAccess {
   readonly legacyCatalogMigration: LegacyCatalogMigrationAccess;
   readonly discIdentification: DiscIdentificationAccess;
   readonly artworkCache: ArtworkCacheAccess;
+  readonly discArtwork: DiscArtworkAccess;
   readonly discIdentificationLookup: DiscIdentificationLookupAccess;
   readonly archiveJobs: ArchiveJobAccess;
   readonly archiveRecoveryWork: ArchiveRecoveryWorkAccess;

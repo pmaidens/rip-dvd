@@ -81,3 +81,23 @@
   .dialog { width: calc(100% - 1rem); height: calc(100dvh - 1rem); max-height: calc(100dvh - 1rem); margin: auto; }
   .actions button { flex: 1 1 auto; }
 }
+
+.artworkTitle { margin: .4rem 0 .7rem; color: #c8d9cf; }
+.artworkCurrent {
+  display: flex;
+  align-items: center;
+  gap: .85rem;
+  padding: .75rem;
+  background: #0d1a15;
+  border: 1px solid #334a3e;
+  border-radius: .625rem;
+}
+.artworkCurrent dl { display: grid; gap: .5rem; margin: 0; }
+.artworkCurrent dt { color: #b9cbc1; font-size: .85rem; }
+.artworkCurrent dd { margin: .125rem 0 0; }
+.artworkOptions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .45rem;
+}
+.artworkOptions:empty { display: none; }

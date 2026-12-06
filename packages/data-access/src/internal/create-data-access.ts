@@ -5,6 +5,7 @@ import { createDiscCatalogAccess } from "./disc-catalog-store.js";
 import { createDiscIdentificationLookupAccess, findDiscIdentificationCatalogSeason, queueDiscIdentification, readDiscIdentificationLookup, settleLookupForOperator } from "./disc-identification-lookup-store.js";
 import { discInspectionAttemptId } from "../disc-inspection-attempt.js";
 import { createBrowserRenditionAccess } from "./browser-rendition-store.js";
+import { matchesArtworkPoster } from "../artwork-identity.js";
 import { createArtworkCache } from "./artwork-cache.js";
 import { matchesEncodeOutputFilesystemIdentity } from "../encode-output-filesystem-identity.js";
 import type { EncodeJobClaimOptions } from "../encode-claim-snapshot.js";
@@ -100,6 +101,7 @@ import {
   discInspectionScans,
   discInspections,
   discRecords,
+  discArtworkPreferences,
   discSelectionSupersessions,
   discCatalogDispositions,
   discCatalogIdentificationSubjects,
@@ -298,6 +300,7 @@ import {
   InvalidDiscIdentificationCandidateError,
   OpticalDriveOrderSaveError,
   RecordNotFoundError,
+  DiscArtworkConflictError,
   StaleCatalogRevisionError,
   UnsupportedCatalogMappingSourceError,
   StaleArchiveRecoveryAttemptError,
@@ -319,6 +322,8 @@ import {
   type ArchiveAuditFinding,
 } from "../archive-audit-types.js";
 import type {
+  ArtworkPreference,
+  DiscArtworkReview,
   ArchiveAuditClaimToken,
   ArchiveAuditIncompleteReason,
   ArchiveAuditRun,
@@ -6384,6 +6389,32 @@ export function createDataAccessInternal(
       : { kind: "operator", decidedAt: decidedAt.toISOString() } };
   }
 
+  function findTmdbIdentityByMediaItemId(id: MediaItemId, reader: Pick<typeof database, "select"> = database) {
+    return reader.select({ mediaType: mediaItemTmdbIdentities.mediaType, tmdbId: mediaItemTmdbIdentities.tmdbId })
+      .from(mediaItemTmdbIdentities).where(eq(mediaItemTmdbIdentities.mediaItemId, id)).get() ?? null;
+  }
+
+  function readDiscArtwork(id: DiscRecordId, reader: MutationTransaction): DiscArtworkReview {
+    const decision = findDiscIdentification(id, reader);
+    if (!decision) throw new RecordNotFoundError("Disc Record", id);
+    const { identity, subjectRevision } = decision;
+    const saved = reader.select().from(discArtworkPreferences).where(eq(discArtworkPreferences.discRecordId, id)).get();
+    const current = saved?.subjectRevision === subjectRevision ? saved : undefined;
+    const identifiedSubject = identity?.subject;
+    const subject = identifiedSubject?.source === "tmdb" ? { mediaType: identifiedSubject.kind, tmdbId: identifiedSubject.id }
+      : identifiedSubject ? findTmdbIdentityByMediaItemId(identifiedSubject.id, reader) : null;
+    return {
+      identified: identity !== null,
+      subject: subject?.mediaType === identity?.kind ? subject : null,
+      seasonNumber: identity?.seasonNumber ?? null,
+      preference: {
+        schemaVersion: 1, discRecordId: id, subjectRevision, artworkRevision: saved?.artworkRevision ?? 0,
+        choice: current?.choice ?? { kind: "default" },
+        choiceProvenance: current ? { kind: "operator", decidedAt: current.decidedAt.toISOString() } : null,
+      },
+    };
+  }
+
   function readArchivingSettings(
     reader: Pick<typeof database, "select"> = database,
   ) {
@@ -12287,6 +12318,7 @@ export function createDataAccessInternal(
   const seasonWorkspace = createSeasonWorkspaceReads(
     database, discCatalog.snapshot.readWithCarry, legacyCatalogMigration.stagedSourcesCurrent,
   );
+  const artworkCache = createArtworkCache(database, normalizedDatabasePath);
   const access: LegacySidecarDataAccess = {
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
@@ -12353,7 +12385,42 @@ export function createDataAccessInternal(
       }
     },
     notifications: createNotificationAccess(database, now),
-    artworkCache: createArtworkCache(database, normalizedDatabasePath),
+    artworkCache,
+    discArtwork: {
+      read: (id) => database.transaction((transaction) => readDiscArtwork(id, transaction)),
+      save({ discRecordId, mutationKey, expectedSubjectRevision, expectedArtworkRevision, choice }, permitted) {
+        const operation = "disc_artwork.save";
+        const semanticInput = JSON.stringify({ discRecordId, expectedSubjectRevision, expectedArtworkRevision, choice });
+        return database.transaction((transaction) => {
+          const replay = readMutationInvocation<ArtworkPreference>(
+            transaction, mutationKey, operation, semanticInput, (stored) => JSON.parse(stored) as ArtworkPreference,
+          );
+          if (replay !== undefined) return replay;
+          const { subject, seasonNumber, preference } = readDiscArtwork(discRecordId, transaction);
+          if (preference.subjectRevision !== expectedSubjectRevision) {
+            throw new DiscArtworkConflictError("ARTWORK_SUBJECT_CHANGED");
+          }
+          if (preference.artworkRevision !== expectedArtworkRevision) {
+            throw new DiscArtworkConflictError("ARTWORK_REVISION_CHANGED");
+          }
+          if (choice.kind === "poster") {
+            const version = permitted ? artworkCache.findVersion(choice.versionId) : null;
+            if (!version || !matchesArtworkPoster(version, subject, seasonNumber) ||
+                artworkCache.isWithdrawn(version.providerAssetId) || !artworkCache.hasExactFile(version)) {
+              throw new DiscArtworkConflictError("ARTWORK_OPTION_UNAVAILABLE");
+            }
+          }
+          const artworkRevision = preference.artworkRevision + 1;
+          const decidedAt = now();
+          const fields = { subjectRevision: expectedSubjectRevision, artworkRevision, choice, decidedAt };
+          transaction.insert(discArtworkPreferences).values({ discRecordId, ...fields })
+            .onConflictDoUpdate({ target: discArtworkPreferences.discRecordId, set: fields }).run();
+          return recordMutationInvocation(transaction, mutationKey, operation, semanticInput, {
+            ...preference, artworkRevision, choice, choiceProvenance: { kind: "operator", decidedAt: decidedAt.toISOString() },
+          }, decidedAt);
+        }, { behavior: "immediate" });
+      },
+    },
     discCatalog,
     legacyCatalogMigration,
     discIdentificationLookup: createDiscIdentificationLookupAccess(database, now),
@@ -20272,17 +20339,7 @@ export function createDataAccessInternal(
         return match?.mediaItem ?? null;
       },
 
-      findTmdbIdentityByMediaItemId(id) {
-        const identity = database
-          .select({
-            mediaType: mediaItemTmdbIdentities.mediaType,
-            tmdbId: mediaItemTmdbIdentities.tmdbId,
-          })
-          .from(mediaItemTmdbIdentities)
-          .where(eq(mediaItemTmdbIdentities.mediaItemId, id))
-          .get();
-        return identity ?? null;
-      },
+      findTmdbIdentityByMediaItemId,
 
       searchMediaItems(options) {
         const searchQuery = requireNonEmpty(options.query, "query");

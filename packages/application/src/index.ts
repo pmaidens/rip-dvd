@@ -38,8 +38,9 @@ export {
 } from "./disc-identification.js";
 import { readDiscIdentification, resolveDiscIdentificationPreview, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
 import { readArtworkMedia } from "./artwork-previews.js";
-import { readDefaultArtwork } from "./default-artwork.js";
-export { ArtworkSubjectChangedError, InvalidArtworkInputError, type DefaultArtwork } from "./default-artwork.js";
+import { changeDiscArtwork, readArtworkOptions, resolveDiscArtwork, type ArtworkChangeAction } from "./disc-artwork.js";
+export { InvalidArtworkInputError,
+  type ArtworkChangeAction, type ArtworkOptions, type ResolvedDiscArtwork } from "./disc-artwork.js";
 export {
   DISC_CATALOG_UNAVAILABLE, InvalidSeasonWorkspaceQueryError, StaleSeasonWorkspaceCursorError,
 } from "./season-workspace-query.js";
@@ -420,8 +421,12 @@ export function createApplicationOperations(
     resolveDiscIdentificationPreview: (id: string | undefined, input: { queryId?: string; handle?: string }) =>
       resolveDiscIdentificationPreview(access, id, input),
     readArtworkMedia: (versionId: string) => readArtworkMedia(access.artworkCache, versionId),
-    readDefaultArtwork: (id: string | undefined, input?: { revision?: string; width?: string }) =>
-      readDefaultArtwork(access, id, input),
+    resolveDiscArtwork: (id: string | undefined, input?: { revision?: string; width?: string }) =>
+      resolveDiscArtwork(access, id, input),
+    readArtworkOptions: (id: string | undefined, input?: { revision?: string; width?: string }) =>
+      readArtworkOptions(access, id, input),
+    changeDiscArtwork: (id: string | undefined, action: ArtworkChangeAction, input: Record<string, unknown>) =>
+      changeDiscArtwork(access, id, action, input),
     saveDiscIdentification: (id: string | undefined, action: "save" | "mark-unidentified", input: unknown) =>
       saveDiscIdentification(access, id, action, input),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),

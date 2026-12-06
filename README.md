@@ -358,8 +358,8 @@ The Show supplies the fallback poster and logo. The browser keeps the local
 title, drive state and progress readable and links to TMDB Credits.
 [TMDB attribution requirements](https://developer.themoviedb.org/docs/faq)
 
-Use `rip-dvd artwork show <disc-record-id>` to inspect the English-default
-artwork, provenance, and availability. Pass `--subject-revision` to guard the
+Use `rip-dvd artwork show <disc-record-id>` to inspect the saved preference,
+effective artwork, provenance, and fallback reason. Pass `--subject-revision` to guard the
 read and `--width` to select a rendition for a different display width. The
 CLI defaults to 704 device pixels. The browser measures the displayed disc
 and requests the smallest configured rendition that fits its pixel density.
@@ -370,6 +370,20 @@ including when the display size changes.
 Discovery ranks the configured language first, followed by untagged images,
 the original language and English, skipping repeats.
 [TMDB image language documentation](https://developer.themoviedb.org/docs/image-languages)
+
+Open **Change artwork** to check for current posters or choose a permitted
+cached poster while offline. **Use generic artwork** shows the local disc and
+title. **Reset to default** restores automatic selection. Each Disc Record
+keeps its own preference. A pinned poster keeps its exact rendition, even if
+the provider updates the image. If the file goes missing, Rip DVD restores it
+only when the provider supplies bytes with the original digest. Until then,
+the local disc and title appear and the pin is retained.
+
+The CLI's `artwork options <disc-record-id>` checks for current options. Pass
+the returned `subjectRevision` and `artworkRevision` as
+`expectedSubjectRevision` and `expectedArtworkRevision` when calling
+`artwork select`, `artwork use-generic`, or `artwork reset` with a mutation key.
+For `select`, also pass the exact `versionId` from the chosen option's `media`.
 
 To withdraw all provider artwork, disable `TMDB_ARTWORK_PERMISSION` in the web
 and CLI environments. To withdraw an individual asset, an administrator can

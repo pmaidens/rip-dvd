@@ -25,7 +25,7 @@ import {
   observeRecoveryCheckpoint, readArchiveRecoveryControls, verifyRecoveryControlCheckpoint, type RecoveryCheckpointObservation,
 } from "./archive-recovery-controls.js";
 import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
-import { readCachedDiscOutcomeArtwork } from "./default-artwork.js";
+import { readCachedDiscOutcomeArtwork } from "./disc-artwork.js";
 import { describeInspectionDiscRecord } from "./disc-record.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
 import {

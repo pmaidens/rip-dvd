@@ -774,3 +774,112 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
     access.close();
   }
 });
+
+test("changes artwork on the original disc through withdrawal, restore and replacement", async ({ page }, info) => {
+  test.setTimeout(75_000);
+  const access = await openAccess();
+  const maintenance = new DatabaseSync(resolve(browserDataRoot, "rip-dvd.sqlite"));
+  const alternateAsset = "/synthetic-choice-show.png";
+  try {
+    const variant = info.project.name;
+    const driveName = "Synthetic poster drive";
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-artwork-choice-${variant}`, displayName: driveName, isEnabled: true, isPresent: true,
+    });
+    const original = await inspectDvd(access, drive.id, "SYNTHETIC TERN COLLECTION", variant === "desktop" ? 3850 : 3860);
+    const record = original.inspection.discRecordId!;
+    const { identificationBaseURL } = info.config.metadata;
+    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+
+    async function identify() {
+      await page.getByRole("button", { name: "Identify disc", exact: true }).click();
+      const identification = page.getByRole("dialog", { name: "Disc Identification" });
+      await identification.getByLabel("Title search").fill("Tern Signal");
+      await identification.getByRole("button", { name: "Search", exact: true }).click();
+      await identification.getByRole("group", { name: "TMDB" }).getByRole("radio", { name: /The Tern Signal.*TV Show/ }).check();
+      await identification.getByRole("spinbutton", { name: "Season (optional)" }).fill("2");
+      await identification.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(identification).toBeHidden();
+    }
+    await identify();
+    const change = page.getByRole("button", { name: "Change artwork", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Change artwork" });
+    const close = dialog.getByRole("button", { name: "Close", exact: true });
+    const save = dialog.getByRole("button", { name: "Save artwork" });
+    const discFace = page.locator('[class*="swipeArea"] [data-inserted="true"]');
+    const intakePoster = discFace.locator("img").first();
+    await expect(intakePoster).toBeVisible();
+    const defaultPath = await intakePoster.getAttribute("src");
+    await change.click();
+    await expect(close).toBeFocused();
+    await expect(dialog.getByText("Default artwork", { exact: true })).toBeVisible();
+    const alternate = dialog.getByRole("radio", { name: /Poster \d+ Show · English/ });
+    await alternate.check();
+    const pinnedPath = await alternate.locator("..").locator("img").getAttribute("src");
+    expect(pinnedPath).toMatch(/^\/api\/artwork\/media\/[a-f0-9]{64}$/);
+    expect(pinnedPath).not.toBe(defaultPath);
+    await expect(dialog.getByRole("link", { name: "TMDB Credits" })).toBeVisible();
+    await capture(page, `change-artwork-${variant}-pick-poster`);
+    if (variant === "desktop") {
+      await page.setViewportSize({ width: 820, height: 900 });
+      await capture(page, "change-artwork-tablet-pick-poster");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+    }
+    await save.click();
+    await expect(dialog).toBeHidden();
+    await expect(change).toBeFocused();
+    await expect(intakePoster).toHaveAttribute("src", pinnedPath!);
+
+    maintenance.prepare("INSERT INTO artwork_withdrawals (provider_asset_id) VALUES (?)").run(alternateAsset);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(discFace.locator("img")).toHaveCount(0);
+    await change.click();
+    await expect(dialog.getByText("Pinned poster", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("The poster was withdrawn.", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("Local disc and title", { exact: true })).toBeVisible();
+    await expect(alternate).toHaveCount(0);
+    await capture(page, `change-artwork-${variant}-withdrawn`);
+    await page.keyboard.press("Escape");
+    await expect(change).toBeFocused();
+
+    const versionId = pinnedPath!.split("/").at(-1)!;
+    rmSync(resolve(browserDataRoot, "artwork", "v1", versionId.slice(0, 2), versionId));
+    maintenance.prepare("DELETE FROM artwork_withdrawals WHERE provider_asset_id = ?").run(alternateAsset);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(intakePoster).toHaveAttribute("src", pinnedPath!);
+    await expect(intakePoster).toBeVisible();
+
+    await change.click();
+    await dialog.getByRole("radio", { name: "Use generic artwork" }).check();
+    const stale = await page.evaluate(async (id) => {
+      const response = await fetch(`/api/disc-identification/${id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+          action: "mark-unidentified", expectedDecisionRevision: 1, mutationKey: `synthetic-stale-artwork-${id}`,
+        }),
+      });
+      return response.status;
+    }, record);
+    expect(stale).toBe(200);
+    await save.click();
+    await expect(dialog.getByRole("alert")).toContainText("Disc Identification changed");
+    await close.click();
+    await expect(dialog).toBeHidden();
+    await identify();
+
+    await change.click();
+    await dialog.getByRole("radio", { name: "Use generic artwork" }).check();
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    await inspectDvd(access, drive.id, "Synthetic replacement disc", variant === "desktop" ? 3870 : 3880);
+    await expect(dialog.getByRole("status").filter({ hasText: "Another disc is in the drive" })).toBeVisible();
+    await save.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("heading", { name: driveName, exact: true })).toBeFocused();
+    await expect(page.getByRole("heading", { name: "Synthetic replacement disc", exact: true })).toBeVisible();
+    const artwork = await page.evaluate(async (id) => (await fetch(`/api/artwork/${id}`)).json(), record);
+    expect(artwork).toMatchObject({ discRecordId: record, choice: { kind: "generic" }, fallbackReason: "generic" });
+  } finally {
+    maintenance.prepare("DELETE FROM artwork_withdrawals WHERE provider_asset_id = ?").run(alternateAsset);
+    maintenance.close();
+    access.close();
+  }
+});

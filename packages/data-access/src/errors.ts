@@ -44,6 +44,18 @@ export class DiscIdentificationRevisionChangedError extends DomainInvariantError
   }
 }
 
+const artworkConflictMessages = {
+  ARTWORK_SUBJECT_CHANGED: "Disc Identification changed. Read artwork for the current subject revision.",
+  ARTWORK_REVISION_CHANGED: "The artwork choice changed. Reload it before saving.",
+  ARTWORK_OPTION_UNAVAILABLE: "The selected poster is unavailable for this Disc Record. Reload the artwork options.",
+};
+
+export class DiscArtworkConflictError extends DomainInvariantError {
+  constructor(readonly code: keyof typeof artworkConflictMessages) {
+    super(artworkConflictMessages[code]);
+  }
+}
+
 export class InvalidDiscIdentificationCandidateError extends DomainInvariantError {
   constructor() {
     super("The selected candidate is no longer valid for this decision. Search and select it again.");

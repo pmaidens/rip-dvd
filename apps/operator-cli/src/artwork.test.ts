@@ -251,3 +251,114 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
     fixture.dispose();
   }
 });
+
+it("saves an exact poster choice per Disc Record and replays the original receipt", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-token");
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
+  let currentBytes = poster;
+  let providerStatus = 200;
+  const newer = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADklEQVR42mO4MzODAYgBD9gDu/N6RXEAAAAASUVORK5CYII=", "base64",
+  );
+  vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
+    const url = new URL(input);
+    if (providerStatus !== 200) return new Response(null, { status: providerStatus });
+    if (url.pathname.startsWith("/3/movie/")) return Response.json({ original_language: "en", images: {
+      posters: [image("/automatic.png", "en"), image("/alternate.png", "es")], logos: [],
+    } });
+    if (url.pathname === "/3/configuration") return Response.json({ images: {
+      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"],
+    } });
+    if (url.pathname.startsWith("/t/p/w780/")) {
+      return new Response(new Uint8Array(url.pathname.endsWith("/alternate.png") ? currentBytes : poster),
+        { headers: { "Content-Type": "image/png" } });
+    }
+    throw new Error("Unexpected synthetic provider URL");
+  }));
+  try {
+    access.catalog.createMediaItem({
+      kind: "movie", title: "The Paper Observatory", tmdbIdentity: { mediaType: "movie", tmdbId: 46 },
+    });
+    access.catalog.createMediaItem({
+      kind: "movie", title: "The Tern Signal", tmdbIdentity: { mediaType: "movie", tmdbId: 17 },
+    });
+    const first = inspectSyntheticDvd(access, { driveName: "first-choice", volumeLabel: "PAPER OBSERVATORY" }).inspection.discRecordId!;
+    const second = inspectSyntheticDvd(access, { driveName: "second-choice", volumeLabel: "PAPER OBSERVATORY BONUS" }).inspection.discRecordId!;
+    const other = inspectSyntheticDvd(access, { driveName: "other-subject", volumeLabel: "TERN SIGNAL" }).inspection.discRecordId!;
+    await selectSubject(fixture, first, "The Paper Observatory");
+    await selectSubject(fixture, second, "The Paper Observatory");
+    await selectSubject(fixture, other, "The Tern Signal");
+    const options = (id: string) => fixture.run(["artwork", "options", id, "--subject-revision", "1"]);
+    const show = (id = first, width = "704") => fixture.run(["artwork", "show", id, "--width", width]);
+    const write = (action: string, id: string, key: string, input: object) =>
+      fixture.run(["artwork", action, id, "--key", key, "--json", JSON.stringify(input)]);
+    const reviewed = await options(first);
+    expect(reviewed).toMatchObject({ exitCode: 0, result: {
+      artworkRevision: 0, choice: { kind: "default" }, discovery: { state: "checked" },
+      options: [expect.anything(), expect.objectContaining({ provenance: expect.objectContaining({ language: "es" }) })],
+    } });
+    const { options: [, alternate] } = reviewed.result as { options: { media: { versionId: string } }[] };
+    const versionId = alternate!.media.versionId;
+    const guards = { expectedSubjectRevision: 1, expectedArtworkRevision: 0 };
+    const selection = { ...guards, versionId };
+    expect(await write("select", other, "synthetic-wrong-subject", selection)).toMatchObject({
+      exitCode: 2, result: { error: { code: "ARTWORK_OPTION_UNAVAILABLE" } },
+    });
+    const saved = await write("select", first, "synthetic-pin", selection);
+    expect(saved).toMatchObject({ exitCode: 0, result: {
+      discRecordId: first, subjectRevision: 1, artworkRevision: 1, choice: { kind: "poster", versionId },
+      choiceProvenance: { kind: "operator" },
+    } });
+    expect(await options(second)).toMatchObject({ result: { artworkRevision: 0, choice: { kind: "default" },
+      options: expect.arrayContaining([alternate]) } });
+    expect(await write("use-generic", second, "synthetic-generic", guards)).toMatchObject({ exitCode: 0 });
+    expect(await show(second)).toMatchObject({ result: { choice: { kind: "generic" }, poster: { state: "generic" },
+      rendered: { posterVersionId: null, logoVersionId: null } } });
+    expect(await write("reset", first, "synthetic-stale-artwork", guards)).toMatchObject({
+      exitCode: 2, result: { error: { code: "ARTWORK_REVISION_CHANGED" } },
+    });
+
+    currentBytes = newer;
+    expect(await options(first)).toMatchObject({ result: { choice: { kind: "poster", versionId },
+      poster: { media: { versionId } }, options: expect.arrayContaining([
+        expect.objectContaining({ media: expect.objectContaining({ height: 2, versionId: expect.not.stringMatching(versionId) }) }),
+      ]) } });
+    expect(await show(first, "1600")).toMatchObject({ result: { rendered: { posterVersionId: versionId } } });
+    providerStatus = 503;
+    expect(await options(first)).toMatchObject({ result: { discovery: { state: "provider_unavailable" },
+      poster: { media: { versionId } }, options: expect.arrayContaining([alternate]) } });
+    const pinnedPath = join(dirname(fixture.databasePath), "artwork", "v1", versionId.slice(0, 2), versionId);
+    rmSync(pinnedPath);
+    providerStatus = 200;
+    expect(await show()).toMatchObject({ result: { choice: { versionId }, poster: { state: "missing_file" },
+      rendered: { posterVersionId: null, logoVersionId: null } } });
+    currentBytes = poster;
+    expect(await show()).toMatchObject({ result: { rendered: { posterVersionId: versionId } } });
+    const db = new DatabaseSync(fixture.databasePath);
+    try {
+      db.prepare(`INSERT INTO artwork_withdrawals (provider_asset_id)
+        SELECT provider_asset_id FROM artwork_versions WHERE version_id = ?`).run(versionId);
+    } finally {
+      db.close();
+    }
+    expect(await show()).toMatchObject({ result: { choice: { versionId }, poster: { state: "withdrawn" } } });
+    expect(await write("reset", first, "synthetic-reset", { ...guards, expectedArtworkRevision: 1 })).toMatchObject({
+      exitCode: 0, result: { artworkRevision: 2, choice: { kind: "default" } },
+    });
+    expect(await fixture.run(["disc-identification", "mark-unidentified", first, "--key", "synthetic-unidentified",
+      "--json", '{"expectedDecisionRevision":1}'])).toMatchObject({ exitCode: 0 });
+    expect(await write("use-generic", first, "synthetic-stale-subject", { ...guards, expectedArtworkRevision: 2 })).toMatchObject({
+      exitCode: 2, result: { error: { code: "ARTWORK_SUBJECT_CHANGED" } },
+    });
+    expect(await write("select", first, "synthetic-pin", selection)).toEqual(saved);
+    expect(await write("select", first, "synthetic-pin", { ...selection, expectedArtworkRevision: 1 })).toMatchObject({
+      exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } },
+    });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
