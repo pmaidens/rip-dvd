@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { DiscIdentificationSearch } from "@rip-dvd/application";
 import { createCleanReadArchiveIntegrityEvidence, type DataAccess, type DiscRecordId } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -315,6 +315,21 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
     expect(await fixture.run(["disc-identification", "save", firstId, "--key", "synthetic-correct-to-movie", "--json",
       JSON.stringify({ expectedDecisionRevision: identified.decisionRevision + 2, kind: "movie", title: "Synthetic Ridge Film" }),
     ])).toMatchObject({ exitCode: 0, result: { discRecordId: firstId, identity: { kind: "movie" } } });
+    expect(await fixture.run(["disc-identification", "show", firstId])).toMatchObject({ exitCode: 0, result: {
+      cataloging: { mappingReviewReason: "identification_changed", completedRevisionId: completed.completed!.id },
+    } });
+    const otherShowTitle = "Synthetic Signal Station";
+    const provider = await fixture.run(["disc-identification", "search", firstId, "--query", otherShowTitle, "--source", "provider"], {
+      search: async () => [{ id: 255, kind: "tv_show", title: otherShowTitle, year: null }],
+      getTvDetails: vi.fn(), getTvSeason: vi.fn(),
+    });
+    expect(provider.exitCode).toBe(0);
+    const [otherShow] = (provider.result as DiscIdentificationSearch).provider.candidates;
+    expect(await fixture.run(["disc-identification", "save", firstId, "--key", "synthetic-correct-to-provider-show", "--json",
+      JSON.stringify({ expectedDecisionRevision: identified.decisionRevision + 3, candidate: otherShow!.selection, seasonNumber: 3 }),
+    ])).toMatchObject({ exitCode: 0, result: {
+      discRecordId: firstId, identity: { subject: { source: "tmdb", id: 255 }, seasonNumber: 3 },
+    } });
     expect(await fixture.run(["disc-identification", "show", firstId])).toMatchObject({ exitCode: 0, result: {
       cataloging: { mappingReviewReason: "identification_changed", completedRevisionId: completed.completed!.id },
     } });

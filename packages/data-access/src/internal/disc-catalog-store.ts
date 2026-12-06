@@ -380,6 +380,26 @@ function identificationBeforeReview(reader: Reader, active: DiscCatalogRevision 
   }).from(discCatalogRevisions).where(eq(discCatalogRevisions.id, sql`(${previousContext})`)).get() ?? null;
 }
 
+function mappingReviewReason(
+  reader: Reader, active: DiscCatalogRevision | null, identification: DiscIdentificationDecision, resolvedSubjectId: MediaItemId | null,
+): DiscCatalogState["mappingReviewReason"] {
+  const prior = identificationBeforeReview(reader, active, String(identification.subjectRevision));
+  if (!prior) return null;
+  const { identity } = identification;
+  if (prior.kind !== "tv_show" || identity?.kind !== "tv_show" || prior.identifiedSeasonNumber === identity.seasonNumber) {
+    return "identification_changed";
+  }
+  const provider = identity.subject?.source === "tmdb" ? identity.subject : null;
+  const subjectId = resolvedSubjectId ?? (provider && providerSubjectId(reader, { mediaType: provider.kind, tmdbId: provider.id }));
+  if (identity.subject || subjectId) {
+    return subjectId === prior.subjectId ? "season_changed" : "identification_changed";
+  }
+  // Compare the manual label for the explanation only. Carrying mappings
+  // forward still requires the resolved Media Item in reviewContext.
+  const previous = reader.select({ title: mediaItems.title }).from(mediaItems).where(eq(mediaItems.id, prior.subjectId)).get();
+  return previous?.title === identity.title ? "season_changed" : "identification_changed";
+}
+
 export function createDiscCatalogAccess(database: Database, dependencies: {
   findIdentification: (id: DiscRecordId, reader: Reader) => DiscIdentificationDecision | null;
   insertItem: InsertCatalogItem;
@@ -419,18 +439,12 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .orderBy(asc(legacyCatalogSelectionLinks.selectionId))
       .all().flatMap(({ outcome }) => outcome.status === "unresolved" ? [outcome] : []);
     const archiveIds = readDiscCatalogArchiveLinks(reader, [id]).map((archive) => archive.id);
-    const prior = identificationBeforeReview(reader, active, identificationRevision);
-    const identity = identification.identity;
-    const currentSubjectId = resolvedSubjectId ?? (prior && identified?.source === "tmdb"
-      ? providerSubjectId(reader, { mediaType: identified.kind, tmdbId: identified.id }) : null);
-    const seasonChanged = prior?.kind === "tv_show" && identity?.kind === "tv_show" &&
-      (!currentSubjectId || currentSubjectId === prior.subjectId) && prior.identifiedSeasonNumber !== identity.seasonNumber;
     const state = {
       discRecordId: id, identification, resolvedSubjectId, layout, draft, completed, archiveIds,
       expected: { identificationRevision, layoutRevision: layout?.revision ?? null, draftRevision: draft?.id ?? null },
       reviewRequired: review.length > 0 || (!completed && migrationIssues.length > 0) || (active !== null && (active.identificationRevision !== identificationRevision ||
         active.layoutRevision !== layout?.revision)),
-      mappingReviewReason: prior ? (seasonChanged ? "season_changed" as const : "identification_changed" as const) : null,
+      mappingReviewReason: mappingReviewReason(reader, active, identification, resolvedSubjectId),
       reviewRequiredDispositions: review,
       unresolvedLayoutTitleIds: unresolvedTitles(layout, carry),
       migrationIssues,
