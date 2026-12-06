@@ -97,7 +97,6 @@ describe("readQueueOptions", () => {
     const snapshot = {
       catalog: {
         findArchiveRecovery: () => recovery,
-        listDiscSelections: () => [selection],
         listMediaItems: () => [mediaItem],
         listMediaItemMaintenance: () => [{
           mediaItemId: mediaItem.id,
@@ -109,6 +108,14 @@ describe("readQueueOptions", () => {
             state: "unavailable" as const,
             reason: "Referenced by a Disc Selection.",
           },
+        }],
+      },
+      archivePlayback: {
+        listEncodingCandidates: () => [{
+          discSelectionId: selection.id,
+          bindingId: "synthetic-binding",
+          completedRevisionId: "synthetic-completed-revision",
+          label: selection.label,
         }],
       },
       encodingProfiles: { list: () => [] },
@@ -124,7 +131,7 @@ describe("readQueueOptions", () => {
           counts: { notEncoded: 1, reEncode: 0 },
           total: 1,
         }),
-        listForDiscSelection: () => [],
+        listActiveWorkForArchive: () => [],
         hasReservedOutputPath: () => false,
       },
     } as unknown as ConsistentReadAccess;
@@ -143,6 +150,8 @@ describe("readQueueOptions", () => {
     );
 
     expect(result.selections[0]).toMatchObject({
+      bindingId: "synthetic-binding",
+      completedRevisionId: "synthetic-completed-revision",
       currentWork: {
         archiveRecovery: {
           id: recoveryId,
