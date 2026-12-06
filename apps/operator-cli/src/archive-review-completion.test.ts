@@ -147,10 +147,24 @@ it.each(["bound", "migrated", "bound-pending"] as const)("plans a corrected repl
     const { expected } = read.result as { expected: unknown };
     const request = { action: "queue_replacements", expected, replacementEncodes: [{ predecessorEncodeJobId: predecessorId,
       bindingId: corrected.bindingId, encodingProfileId: profile.id, outputPath }] };
-    const preview = await cli.run(["archive-review", "preview", archive.id, "--json", JSON.stringify(request)]);
+    const previewRequest = (input: typeof request) => cli.run(["archive-review", "preview", archive.id, "--json", JSON.stringify(input)]);
+    if (kind === "bound-pending") {
+      expect(await previewRequest(request)).toMatchObject({ exitCode: 0, result: { previewToken: null, blockingReasons: [{
+        code: "CORRECTED_REPLACEMENT_REJECTED", message: expect.stringContaining("still requires this destination"),
+      }] } });
+      const anotherPath = join(cli.mediaLibraryPath, "synthetic-separate-destination.mkv");
+      expect(await previewRequest({ ...request, replacementEncodes: [{ ...request.replacementEncodes[0]!, outputPath: anotherPath }] }))
+        .toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String), effects: { replacementEncodes: [{
+          reservation: "new", predecessorReady: false, replacesOutputIfPredecessorPublishes: false,
+        }] } } });
+      const predecessor = access.encodeJobs.claimNext("synthetic-legacy-source-worker");
+      expect(predecessor).toMatchObject({ id: predecessorId });
+      access.encodeJobs.complete(predecessor!);
+    }
+    const preview = await previewRequest(request);
     expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String), effects: { replacementEncodes: [{
       predecessorEncodeJobId: predecessorId, replacementDiscSelectionId: null, playback: { titleNumber: 2 }, profile: { id: profile.id },
-      replacesExistingOutput: kind !== "bound-pending", replacesOutputIfPredecessorPublishes: kind === "bound-pending",
+      replacesExistingOutput: true, replacesOutputIfPredecessorPublishes: false,
     }] } } });
     const { previewToken } = preview.result as { previewToken: string };
     const args = ["archive-review", "commit", archive.id, "--key", "synthetic-versioned-replacement",
@@ -159,11 +173,6 @@ it.each(["bound", "migrated", "bound-pending"] as const)("plans a corrected repl
     expect(result).toMatchObject({ exitCode: 0, result: { replacementEncodeJobs: [{ predecessorEncodeJobId: predecessorId,
       discSelectionId: expect.any(String), catalogBinding: corrected, outputPath, status: "queued" }] } });
     expect(await cli.run(args)).toEqual(result);
-    if (kind === "bound-pending") {
-      const predecessor = access.encodeJobs.claimNext("synthetic-legacy-source-worker");
-      expect(predecessor).toMatchObject({ id: predecessorId });
-      access.encodeJobs.complete(predecessor!);
-    }
     const claim = access.encodeJobs.claimNext("synthetic-corrected-source-worker");
     expect(claim).toMatchObject({ predecessorEncodeJobId: predecessorId, replaceExistingOutput: true });
     expect(await cli.run(["archive-review", "history", archive.id, "--collection", "legacy-selections", "--history-id", claim!.discSelectionId]))
@@ -298,6 +307,28 @@ it("omits an untouched alternate cut when the migrated predecessor's cut is dism
     expect(await cli.run(["archive-review", "show", archive.id])).toMatchObject({ exitCode: 0, result: {
       binding: { items: [{ playback: { titleNumber: 2 } }] }, legacySourceReview: { replacementChoices: [] },
     } });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("discloses a conditional overwrite while preserving the legacy cancellation and replacement batch", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, archive, expected, predecessors, replacementFor } = await seedLegacySourceCorrection(cli, 1, true);
+  try {
+    const request = { action: "confirm_legacy_review", expected, replacementEncodes: [replacementFor(0)] };
+    const preview = await cli.run(["archive-review", "preview", archive.id, "--json", JSON.stringify(request)]);
+    expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String), effects: { replacementEncodes: [{
+      reservation: "transfer", predecessorReady: false, predecessorStatus: "cancellation_requested",
+      replacesExistingOutput: false, replacesOutputIfPredecessorPublishes: true,
+    }] } } });
+    const { previewToken } = preview.result as { previewToken: string };
+    expect(await cli.run(["archive-review", "commit", archive.id, "--key", "synthetic-cancelling-predecessor", "--json",
+      JSON.stringify({ ...request, previewToken, acknowledge: true })])).toMatchObject({ exitCode: 0, result: {
+      review: { outcome: "reviewed_with_selections" }, replacementEncodeJobs: [{ predecessorEncodeJobId: predecessors[0]!.id }],
+    } });
+    expect(access.encodeJobs.claimNext("synthetic-replacement-awaiting-predecessor")).toBeNull();
   } finally {
     access.close();
     cli.dispose();

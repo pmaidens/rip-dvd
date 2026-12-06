@@ -325,6 +325,10 @@ function planReplacements<Validated>(reader: Reader, request: ArchiveReviewCompl
     if (choice === undefined) throw new DomainInvariantError("Select a predecessor and its current proved replacement binding.");
     const predecessor = requireRow(reader.select().from(encodeJobs).where(eq(encodeJobs.id, input.predecessorEncodeJobId)).get(),
       "encode job", input.predecessorEncodeJobId);
+    const sameDestination = input.outputPath === predecessor.outputPath;
+    if (sameDestination && (predecessor.status === "queued" || predecessor.status === "running")) {
+      throw new DomainInvariantError("The predecessor still requires this destination. Wait for it to settle or choose another output path.");
+    }
     const validated = validateReplacement(reader, input, predecessor);
     const profile = requireRow(reader.select().from(encodingProfiles).where(eq(encodingProfiles.id, input.encodingProfileId)).get(),
       "encoding profile", input.encodingProfileId);
@@ -332,7 +336,6 @@ function planReplacements<Validated>(reader: Reader, request: ArchiveReviewCompl
     if (encodingProfileQueueBlockingReasons({ ...profile, isActive: usingPriorProfile || profile.isActive }).length > 0) {
       throw new DomainInvariantError("Select a prior or active DVD video Encoding Profile with supported settings.");
     }
-    const sameDestination = input.outputPath === predecessor.outputPath;
     const replacesExistingOutput = sameDestination && (predecessor.status === "completed" || predecessor.replaceExistingOutput);
     const reviewed = {
       ...input, priority: input.priority ?? predecessor.priority, completedRevisionId,

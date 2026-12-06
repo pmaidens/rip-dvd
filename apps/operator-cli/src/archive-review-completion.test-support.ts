@@ -4,7 +4,7 @@ import type { EncodeJob } from "@rip-dvd/data-access";
 import { seedArchivePlayback } from "./archive-playback.test-support.js";
 import type { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
-export async function seedLegacySourceCorrection(cli: ReturnType<typeof createOperatorWorkflowFixture>, profileCount = 1) {
+export async function seedLegacySourceCorrection(cli: ReturnType<typeof createOperatorWorkflowFixture>, profileCount = 1, keepPredecessorsRunning = false) {
   const { access, movie, saveArchive } = seedArchivePlayback(cli);
   try {
     const archive = await saveArchive();
@@ -22,7 +22,8 @@ export async function seedLegacySourceCorrection(cli: ReturnType<typeof createOp
       });
       access.encodeJobs.enqueue({ discSelectionId: original.id, encodingProfileId: profile.id,
         outputPath: join(cli.mediaLibraryPath, `synthetic-output-${index}.mkv`) });
-      predecessors.push(access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-source-review")!));
+      const claim = access.encodeJobs.claimNext("synthetic-source-review")!;
+      predecessors.push(keepPredecessorsRunning ? claim : access.encodeJobs.complete(claim));
     }
     const corrected = access.catalog.correctDiscSelection(original.id, {
       originalDiscArchiveId: archive.id, catalogRevision: revision(), mediaItemId: movie.movie.id,
