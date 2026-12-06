@@ -3,10 +3,10 @@ import { constants } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
-import { and, desc, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
-import type { ArtworkCacheAccess, TmdbIdentity } from "../types.js";
+import type { ArtworkCacheAccess, ArtworkDefaultSlot, TmdbIdentity } from "../types.js";
 import { artworkDefaultDiscoveries, artworkPreviewDiscoveries, artworkVersions, artworkWithdrawals } from "./schema.js";
 
 function digest(value: string | Uint8Array) {
@@ -62,6 +62,11 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
     return and(eq(artworkPreviewDiscoveries.mediaType, mediaType), eq(artworkPreviewDiscoveries.tmdbId, tmdbId));
   }
 
+  function defaultSlotMatch({ mediaType, tmdbId, seasonNumber, kind }: ArtworkDefaultSlot) {
+    return and(eq(artworkDefaultDiscoveries.mediaType, mediaType), eq(artworkDefaultDiscoveries.tmdbId, tmdbId),
+      eq(artworkDefaultDiscoveries.seasonNumber, seasonNumber ?? -1), eq(artworkDefaultDiscoveries.kind, kind));
+  }
+
   return {
     findPreview(subject) {
       const discovery = database.select({ checkedAt: artworkPreviewDiscoveries.checkedAt, version: artworkVersions })
@@ -70,7 +75,7 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
         .where(subjectMatch(subject)).get();
       return discovery ?? null;
     },
-    findDefault({ mediaType, tmdbId, seasonNumber, kind }, width) {
+    findDefault(slot, width) {
       return database.select({
         checkedAt: artworkDefaultDiscoveries.checkedAt, result: artworkDefaultDiscoveries.result,
         minimumWidth: artworkDefaultDiscoveries.minimumWidth, maximumWidth: artworkDefaultDiscoveries.maximumWidth,
@@ -78,12 +83,21 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
       })
         .from(artworkDefaultDiscoveries)
         .leftJoin(artworkVersions, eq(artworkDefaultDiscoveries.versionId, artworkVersions.versionId))
-        .where(and(eq(artworkDefaultDiscoveries.mediaType, mediaType), eq(artworkDefaultDiscoveries.tmdbId, tmdbId),
-          eq(artworkDefaultDiscoveries.seasonNumber, seasonNumber ?? -1), eq(artworkDefaultDiscoveries.kind, kind),
+        .where(and(defaultSlotMatch(slot),
           lte(artworkDefaultDiscoveries.minimumWidth, width), gte(artworkDefaultDiscoveries.maximumWidth, width)))
         .orderBy(desc(isNotNull(artworkDefaultDiscoveries.versionId)), desc(artworkDefaultDiscoveries.checkedAt),
           desc(artworkDefaultDiscoveries.minimumWidth))
         .get() ?? null;
+    },
+    findDefaultFallbacks(slot, width) {
+      const { minimumWidth, maximumWidth, versionId, checkedAt } = artworkDefaultDiscoveries;
+      return database.select({ version: artworkVersions }).from(artworkDefaultDiscoveries)
+        .innerJoin(artworkVersions, eq(versionId, artworkVersions.versionId))
+        .where(defaultSlotMatch(slot))
+        // Prefer a matching range, the smallest larger rendition, then the largest smaller one.
+        .orderBy(desc(sql`${width} BETWEEN ${minimumWidth} AND ${maximumWidth}`), desc(gte(maximumWidth, width)),
+          asc(sql`CASE WHEN ${maximumWidth} >= ${width} THEN ${maximumWidth} ELSE -${maximumWidth} END`), desc(checkedAt))
+        .all().map(({ version }) => version);
     },
     isWithdrawn,
     async hasFile(versionId) {

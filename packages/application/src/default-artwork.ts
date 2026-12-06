@@ -43,7 +43,7 @@ Promise<ArtworkAvailability | null> {
   return { state: result === "available" ? "missing_file" : result };
 }
 
-async function resolveDefault(
+async function resolveAtWidth(
   cache: ArtworkCacheAccess,
   slot: ArtworkDefaultSlot,
   width: number,
@@ -78,6 +78,22 @@ async function resolveDefault(
     if (cached?.state === "available" && await cache.hasFile(cached.media.versionId).catch(() => false)) return cached;
     return { state: "cache_unavailable" };
   }
+}
+
+async function resolveDefault(
+  cache: ArtworkCacheAccess, slot: ArtworkDefaultSlot, width: number,
+  discover: ReturnType<typeof createTmdbDefaultArtworkLookup> | null,
+): Promise<ArtworkAvailability> {
+  const preferred = await resolveAtWidth(cache, slot, width, discover);
+  if (preferred.state === "available") return preferred;
+  try {
+    for (const version of cache.findDefaultFallbacks(slot, width)) {
+      if (await cache.hasFile(version.versionId).catch(() => false)) return availableArtwork(version);
+    }
+  } catch {
+    // A fallback cache failure leaves the preferred rendition's reason intact.
+  }
+  return preferred;
 }
 
 export async function readDefaultArtwork(

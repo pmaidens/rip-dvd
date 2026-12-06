@@ -98,28 +98,35 @@ it("chooses the ranked Movie poster and reuses the permitted version across reco
     expect(loaded.stdout).not.toMatch(/synthetic-artwork-token|alpha\.png|image\.tmdb\.org|catalog\.sqlite/u);
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(await show(secondId)).toMatchObject({ exitCode: 0, result: { discRecordId: secondId, poster: { media } } });
+    providerStatus = 503;
+    expect(await show(firstId, ["--width", "175"])).toEqual(loaded);
+    expect(await show(firstId, ["--width", "800"])).toEqual(loaded);
+    providerStatus = 200;
     const narrow = await show(firstId, ["--width", "175"]);
     expect(narrow).toMatchObject({ exitCode: 0, result: { poster: {
       state: "available", provenance: { rendition: "w500" },
     } } });
     expect(await show(firstId, ["--width", "242"])).toEqual(narrow);
-    expect(fetcher).toHaveBeenCalledTimes(6);
+    expect(fetcher).toHaveBeenCalledTimes(8);
 
     vi.setSystemTime(start + 30 * day - 1);
     expect(await show()).toEqual(loaded);
-    expect(fetcher).toHaveBeenCalledTimes(6);
+    expect(fetcher).toHaveBeenCalledTimes(8);
     vi.setSystemTime(start + 30 * day);
     providerStatus = 503;
     expect(await show()).toMatchObject({ exitCode: 0, result: { poster: { media }, logo: { state: "provider_unavailable" } } });
-    expect(fetcher).toHaveBeenCalledTimes(7);
+    expect(fetcher).toHaveBeenCalledTimes(9);
     providerStatus = 200;
     omit = true;
     expect(await show()).toEqual(loaded);
-    expect(fetcher).toHaveBeenCalledTimes(8);
+    expect(fetcher).toHaveBeenCalledTimes(10);
     expect(await show()).toEqual(loaded);
-    expect(fetcher).toHaveBeenCalledTimes(8);
+    expect(fetcher).toHaveBeenCalledTimes(10);
 
     rmSync(join(dirname(fixture.databasePath), "artwork", "v1", media.versionId.slice(0, 2), media.versionId));
+    expect(await show()).toEqual(narrow);
+    const narrowId = (narrow.result as { poster: { media: { versionId: string } } }).poster.media.versionId;
+    rmSync(join(dirname(fixture.databasePath), "artwork", "v1", narrowId.slice(0, 2), narrowId));
     expect(await show()).toMatchObject({ exitCode: 0, result: { poster: { state: "missing_file" } } });
 
     // An older refresh can finish after a later refresh has already selected a new version.

@@ -365,7 +365,8 @@ CLI defaults to 704 device pixels. The browser measures the displayed disc
 and requests the smallest configured rendition that fits its pixel density.
 The web and CLI share the same cached versions and check for provider updates on
 first need and on revisit at least 30 days after successful discovery.
-Provider outages and omitted results leave permitted cached images usable.
+Provider outages and omitted results leave permitted cached images usable,
+including when the display size changes.
 Discovery ranks the configured language first, followed by untagged images,
 the original language and English, skipping repeats.
 [TMDB image language documentation](https://developer.themoviedb.org/docs/image-languages)
@@ -381,10 +382,12 @@ SELECT provider_asset_id FROM artwork_versions WHERE version_id = :version_id;
 ```
 
 This stops media delivery and rediscovery of that asset across renditions.
-During maintenance, remove affected versions and files as required by your
-terms. If removing version rows, set `artwork_default_discoveries.result` to
-`withdrawn` for pointers to those versions before deleting them. Retain the
-withdrawal marker so later discovery still skips the withdrawn asset.
+Stop the web service and let any running CLI artwork operations finish before
+purging files or version rows. When deleting version rows, enable foreign keys
+with `PRAGMA foreign_keys = ON` on the maintenance connection. Set
+`artwork_default_discoveries.result` to `withdrawn` for pointers to those
+versions before deleting them. Retain the withdrawal marker so later discovery
+still skips the withdrawn asset.
 
 ## Installing as a command
 

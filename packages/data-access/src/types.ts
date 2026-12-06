@@ -2804,6 +2804,7 @@ export interface ArtworkCacheAccess {
   findDefault(slot: ArtworkDefaultSlot, width: number): (ArtworkWidthRange & {
     checkedAt: number; result: ArtworkDiscoveryResult; version: ArtworkVersion | null;
   }) | null;
+  findDefaultFallbacks(slot: ArtworkDefaultSlot, width: number): ArtworkVersion[];
   isWithdrawn(providerAssetId: string): boolean;
   hasFile(versionId: string): Promise<boolean>;
   readFile(versionId: string): Promise<{ bytes: Buffer; contentType: ArtworkImageContentType } | null>;
