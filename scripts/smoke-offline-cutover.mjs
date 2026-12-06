@@ -381,11 +381,12 @@ async function repairForward(candidate, stack, libraries, fixtureIds, index, bas
   await start(candidate, stack, libraries);
   assertInactiveOwnership(stack, fixtureIds.archiveId);
   const afterRestart = cli(candidate, stack.data, libraries, show);
-  assert.equal(afterRestart.completed?.id, outcome.completed.id);
+  assert.equal(afterRestart.completedRevisionId, outcome.completed.id);
   assert.deepEqual(webJson(stack.running.web, `/api/disc-catalogs/${discId}`), afterRestart);
   const history = ["disc-catalog", "history", discId];
   const beforeReplay = cli(candidate, stack.data, libraries, history);
   assert.equal(beforeReplay.count, 1);
+  assert.equal(beforeReplay.items[0].id, outcome.completed.id);
   const replay = cli(candidate, stack.data, libraries, args);
   for (const [name, value] of Object.entries(outcome)) assert.deepEqual(replay[name], value, name);
   if (response) assert.deepEqual(replay, response);
