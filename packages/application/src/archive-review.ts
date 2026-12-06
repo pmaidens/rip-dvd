@@ -290,9 +290,11 @@ export function readArchiveReviewHistory(access: DataAccess, archiveId: string, 
         binding, count,
         page: (offset, end) => snapshot.archivePlayback.history(id, filter, offset, end - offset || 1).items.map((item) => ({
           ...item, revision: item.expected.checkpoint?.revision ?? null, decision: undefined,
-          current: evidenceBinding(item.expected) === evidenceBinding(current.expected) &&
-            item.decisionRevision === current.decisionRevision &&
-            current.items.some((binding) => evidenceBinding(binding) === evidenceBinding(item.binding)),
+          current: item.binding.reviewReceiptId === item.id
+            ? current.items.some((binding) => binding.reviewReceiptId === item.id)
+            : evidenceBinding(item.expected) === evidenceBinding(current.expected) &&
+              item.decisionRevision === current.decisionRevision &&
+              current.items.some((binding) => evidenceBinding(binding) === evidenceBinding(item.binding)),
         })),
       }, "ARCHIVE_REVIEW_HISTORY_UNAVAILABLE");
       return { schemaVersion: 1, originalDiscArchiveId: id, collection, count, assessment: null, ...page };

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { createCleanReadArchiveIntegrityEvidence, DVD_STRUCTURAL_CHECK_KINDS, type DvdTitleIdentityObservationInput } from "@rip-dvd/data-access";
+import { createCleanReadArchiveIntegrityEvidence, DVD_STRUCTURAL_CHECK_KINDS, type DvdTitleIdentityObservation, type DvdTitleIdentityObservationInput } from "@rip-dvd/data-access";
 import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
@@ -59,14 +59,22 @@ export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperat
       angleNumber: 1, angleCount: 1, chapterStart: 1, chapterEnd: 2, chapterCount: 2,
       sourceExtents: [{ startLba: 0, sectorCount: 1 }],
     });
-    const recordInitialStructure = () => access.assessDvdStructure(archive.id, ownership, async () => ({
+    const recordStructure = () => access.assessDvdStructure(archive.id, ownership, async () => ({
       outcome: "completed",
       findings: DVD_STRUCTURAL_CHECK_KINDS.map((checkKind) => ({
         checkKind, policyVersion: "synthetic-structure-v1", testedExtent: { startLba: 0, endLbaExclusive: 1, observedSectorCount: 1 },
         outcome: "valid", reason: null, evidenceReference: "synthetic-navigation-sector",
       })),
     }));
-    return { access, archive, completed, manifest, movie, ownership, recordInitialStructure, recordObservations, observation };
+    const recordDamage = (observed: DvdTitleIdentityObservation) => access.assessDvdTitleDamage(archive.id, ownership, async () => [{
+      titleIdentityObservationId: observed.id,
+      sourceReferences: [{ kind: "navigation", startLba: 0, sectorCount: 1 }],
+      mappingCoverage: { state: "complete", policyVersion: "synthetic-title-map-v1", unknownReasons: [] },
+      timingEvidence: { policyVersion: "dvd-title-damage-timing-v1", occurrences: [{
+        playbackOccurrence: 1, spans: [], unknownReasons: [{ code: "TIMING_UNAVAILABLE", message: "No synthetic playback timing." }],
+      }] },
+    }]);
+    return { access, archive, completed, manifest, movie, recordDamage, recordStructure, recordObservations, observation };
   } catch (error) {
     access.close();
     throw error;

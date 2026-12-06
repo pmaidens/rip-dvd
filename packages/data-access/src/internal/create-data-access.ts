@@ -10504,7 +10504,8 @@ export function createDataAccessInternal(
       originalDiscArchiveId: OriginalDiscArchiveId;
       evidenceHeader: DvdArchiveEvidenceHeader | null;
     }[],
-  ): ReadonlyMap<OriginalDiscArchiveId, DvdCatalogReviewWorkflowEvidence> {
+    includeCurrentDamageRecord = false,
+  ): ReadonlyMap<OriginalDiscArchiveId, DvdCatalogReviewWorkflowEvidence & { currentDamageRecord?: DvdTitleDamageAssessmentRecord }> {
     const archiveById = new Map(archives.map((archive) => [
       archive.originalDiscArchiveId,
       archive,
@@ -11362,6 +11363,7 @@ export function createDataAccessInternal(
       OriginalDiscArchiveId,
       DvdCatalogReviewWorkflowEvidence["titleDamage"]
     >();
+    const currentDamageRecords = new Map<OriginalDiscArchiveId, DvdTitleDamageAssessmentRecord>();
     for (const id of markedIds) {
       const header = archiveById.get(id)?.evidenceHeader ?? null;
       const titleIdentity = titleIdentityByArchiveId.get(id) ?? null;
@@ -11381,7 +11383,9 @@ export function createDataAccessInternal(
         latestDamage.catalogMappingProjectionId ===
           titleIdentity.catalogMappingProjectionId &&
         latestDamage.record.sourceContinuity !== null &&
-        latestDamage.record.structuralAssessmentIdentity === structural.id;
+        latestDamage.record.structuralAssessmentIdentity === structural.id &&
+        (!includeCurrentDamageRecord || latestDamage.record.items.every((item) => item.timingEvidence !== null));
+      if (isCurrent && includeCurrentDamageRecord) currentDamageRecords.set(id, latestDamage.record);
       titleDamageByArchiveId.set(id, {
         state: header === null
           ? "unavailable"
@@ -11403,6 +11407,7 @@ export function createDataAccessInternal(
       evidenceHeader: archiveById.get(id)?.evidenceHeader ?? null,
       recovery: recoveryByArchiveId.get(id) ?? null,
       titleIdentity: titleIdentityByArchiveId.get(id) ?? null,
+      ...(includeCurrentDamageRecord && { currentDamageRecord: currentDamageRecords.get(id) }),
       titleDamage: titleDamageByArchiveId.get(id) ?? {
         state: "unavailable",
         currentAssessmentIdentity: null,
@@ -12465,17 +12470,25 @@ export function createDataAccessInternal(
         titleEvidenceInvalid = true;
       }
       let damageDecision: DvdTitleDamageDecisionInspection | null = null;
+      let assessment: DvdTitleDamageAssessmentRecord | null = null;
+      let recoveryQuiescent = false;
       if (header && hasMappings) {
         try {
           // The workflow projection validates current assessment identities
           // without replaying the Title Identity history in a writer.
-          const workflow = readDvdCatalogReviewWorkflowEvidence([{ originalDiscArchiveId: id, evidenceHeader: header }]).get(id);
-          if (workflow) damageDecision = inspectDvdTitleDamageDecision(id, database, workflow.titleDamage);
+          const workflow = readDvdCatalogReviewWorkflowEvidence([{ originalDiscArchiveId: id, evidenceHeader: header }], true).get(id);
+          if (workflow) {
+            damageDecision = inspectDvdTitleDamageDecision(id, database, workflow.titleDamage);
+            assessment = workflow.currentDamageRecord ?? null;
+            const recovery = workflow.recovery;
+            recoveryQuiescent = recovery !== null && (recovery.status === "completed" || recovery.status === "stopped") &&
+              recovery.work === null;
+          }
         } catch (error) {
           if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
         }
       }
-      return { header, observations, damageDecision, titleEvidenceInvalid };
+      return { header, observations, damageDecision, assessment, recoveryQuiescent, titleEvidenceInvalid };
     },
     readOriginalObservations: readTitleIdentityEndpoint,
     readInitialStructure(checkpoint) {

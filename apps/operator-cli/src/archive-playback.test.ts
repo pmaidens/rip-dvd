@@ -36,14 +36,14 @@ it.each(["archive-first", "catalog-first"])("proves a completed mapping on a sav
 
 it.each(["unique", "ambiguous", "changed"])("rechecks %s paths when Recovery advances the checkpoint", async (path) => {
   const cli = createOperatorWorkflowFixture();
-  const { access, archive, completed, manifest, recordObservations, observation, recordInitialStructure } = await seedCheckpointPlayback(cli);
+  const { access, archive, completed, manifest, recordObservations, observation, recordStructure, recordDamage } = await seedCheckpointPlayback(cli);
   const run = (verb: string, ...flags: string[]) => cli.run(["archive-review", verb, archive.id, ...flags]);
   try {
     const original = recordObservations([observation(1)]).items[0]!.observation;
     expect(await run("show")).toMatchObject({ exitCode: 0, result: { binding: { state: "unresolved",
       items: [{ reasons: [{ code: "TITLE_IDENTITY_ORIGIN_UNPROVED" }] }],
     } } });
-    await recordInitialStructure();
+    await recordStructure();
     const initial = await run("show");
     expect(initial).toMatchObject({ exitCode: 0, result: {
       binding: { state: "compatible", items: [{ playback: { titleNumber: 1, effectiveAngle: 1 } }] },
@@ -62,14 +62,14 @@ it.each(["unique", "ambiguous", "changed"])("rechecks %s paths when Recovery adv
     const recorded = await commit(confirmed, "synthetic-prior-playback");
     expect(recorded).toMatchObject({ exitCode: 0, result: { decision: { binding: { reviewed: true } } } });
     const next = advanceCommittedArchiveEvidence(cli, manifest, {
-      outcome: "recovered", projectCheckpoint: access.dvdRecovery.reconcileCheckpoint,
+      outcome: "recovered", projectCheckpoint: access.dvdRecovery.reconcileCheckpoint, publishFilesystemCheckpoint: true,
     });
     expect(await run("show")).toMatchObject({ exitCode: 0, result: { binding: { items: [
       { reasons: [{ code: "TITLE_IDENTITY_UNAVAILABLE" }] },
     ] } } });
     const observations = path === "unique" ? [observation(4)]
       : path === "ambiguous" ? [observation(4), observation(5)] : [observation(1, 2)];
-    recordObservations(observations);
+    const reviewSet = recordObservations(observations);
     const read = await run("show");
     const { expected, binding: { items: [current] } } = read.result as ArchiveReview;
     expect(expected.checkpoint?.manifestId).toBe(next.id);
@@ -77,6 +77,13 @@ it.each(["unique", "ambiguous", "changed"])("rechecks %s paths when Recovery adv
     if (path === "unique") {
       expect(current).toMatchObject({ state: "compatible", playback: { titleNumber: 4, titleIdentityId: original.titleIdentityId },
         proof: { kind: "title_identity", originalObservationId: original.id } });
+      await recordStructure();
+      const continued = reviewSet.items.find((item) => item.presentAtCurrentCheckpoint)!;
+      expect(await recordDamage(continued.observation)).not.toBeNull();
+      expect(await run("show")).toMatchObject({ exitCode: 0, result: {
+        binding: { reviewEvidence: { titleDamage: { state: "not_recorded", currentDecisionId: null } } },
+        encodingReadiness: { sourceReady: true, admissionAvailable: false, reasons: [] },
+      } });
     } else {
       expect(current).toMatchObject({ state: "unresolved", reasons: [
         { code: path === "ambiguous" ? "PLAYBACK_PATH_AMBIGUOUS" : "PLAYBACK_PATH_INCOMPATIBLE" },
@@ -119,6 +126,9 @@ it.each(["unique", "ambiguous", "changed"])("rechecks %s paths when Recovery adv
         expect(await run("show")).toMatchObject({ result: {
           binding: { items: [{ playback: { titleNumber: 5 }, reviewReceiptId: chosenAgain }] },
         } });
+        expect(await run("history", "--collection", "bindings", "--history-id", chosenAgain)).toMatchObject({
+          exitCode: 0, result: { items: [{ id: chosenAgain, current: true }] },
+        });
       }
     }
     expect(await commit(confirmed, "synthetic-prior-playback")).toEqual(recorded);
@@ -262,24 +272,17 @@ it("flags duplicate future names for distinct chapter selections mapped to one e
 
 it("keeps a source decision current only for its exact binding set and preserves its earlier evidence", async () => {
   const cli = createOperatorWorkflowFixture();
-  const { access, archive, completed, movie, observation, ownership, recordObservations, recordInitialStructure } = await seedCheckpointPlayback(cli);
+  const { access, archive, completed, movie, observation, recordObservations, recordStructure, recordDamage } = await seedCheckpointPlayback(cli);
   try {
     const { items: [observed] } = recordObservations([observation(1)]);
     access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id,
       sourceIdentity: { kind: "dvd_title", titleNumber: 1 }, mediaItemId: movie.movie.id });
-    await recordInitialStructure();
+    await recordStructure();
     withEvidenceGuardsDisabled(cli.databasePath, (db) => {
       db.prepare(`UPDATE archive_recoveries SET status = 'stopped', stop_operation_id = 'synthetic-stop',
         stop_requested_at = updated_at, stopped_at = updated_at WHERE original_disc_archive_id = ?`).run(archive.id);
     });
-    const assessment = await access.assessDvdTitleDamage(archive.id, ownership, async () => [{
-      titleIdentityObservationId: observed!.observation.id,
-      sourceReferences: [{ kind: "navigation", startLba: 0, sectorCount: 1 }],
-      mappingCoverage: { state: "complete", policyVersion: "synthetic-title-map-v1", unknownReasons: [] },
-      timingEvidence: { policyVersion: "dvd-title-damage-timing-v1", occurrences: [{
-        playbackOccurrence: 1, spans: [], unknownReasons: [{ code: "TIMING_UNAVAILABLE", message: "No synthetic playback timing." }],
-      }] },
-    }]);
+    const assessment = await recordDamage(observed!.observation);
     expect(assessment).not.toBeNull();
     const preview = await cli.run(["catalog-review", "preview-damage-acceptance", archive.id]);
     expect(preview).toMatchObject({ exitCode: 0, result: { available: true, previewToken: expect.any(String) } });
