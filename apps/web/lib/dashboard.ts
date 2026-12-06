@@ -7,7 +7,7 @@ import {
   describeDetectedDiscArchiveAction,
   type ArchiveJobTiming,
   encodeOutputArtifactReferences,
-  encodeRequeueAvailability,
+  createEncodeRequeueAvailabilityReader,
   isArchiveRequestRetryable,
   parseCatalogReviewCursor,
   readCatalogReviewPage,
@@ -57,7 +57,6 @@ import type {
 } from "@rip-dvd/data-access";
 import {
   archiveBoundaryEvidenceFromRecord,
-  DVD_RECOVERY_EVIDENCE_ENCODING,
   isEncodeJobSafelyTerminal,
   withAuthoritativeDvdArchiveIntegrity,
   WORKER_KINDS,
@@ -1489,20 +1488,6 @@ function readDashboardSnapshotRecords(
           ))],
         }),
   );
-  const terminalSelectionIds =
-    encodeJobSource.status === "loaded"
-      ? encodeJobSource.value
-          .filter((job) => isTerminalEncodeJobStatus(job.status))
-          .map((job) => job.discSelectionId)
-      : [];
-  const terminalRequeueSelectionSource = readSource(() =>
-    terminalSelectionIds.length === 0
-      ? []
-      : access.catalog.listDiscSelections({
-          ids: [...new Set(terminalSelectionIds)],
-          encodeEligibleOnly: true,
-        }),
-  );
   const relevantMediaItemIds =
     selectionSource.status === "error" ||
       correctedSelectionSource.status === "error"
@@ -1780,7 +1765,6 @@ function readDashboardSnapshotRecords(
     selectionSource.status === "error" ||
     selectionSupersessionSource.status === "error" ||
     correctedSelectionSource.status === "error" ||
-    terminalRequeueSelectionSource.status === "error" ||
     mediaItemSource.status === "error" ||
     profileSource.status === "error"
       ? unavailable<DashboardEncodeJob>()
@@ -1809,11 +1793,7 @@ function readDashboardSnapshotRecords(
           const profilesById = new Map(
             profileSource.value.map((profile) => [profile.id, profile]),
           );
-          const terminalRequeueSelectionIds = new Set(
-            terminalRequeueSelectionSource.value.map(
-              (selection) => selection.id,
-            ),
-          );
+          const readRequeueAvailability = createEncodeRequeueAvailabilityReader(access);
           const relationshipJobs = encodeJobLinkSource.value;
           const encodeJobsById = new Map(
             relationshipJobs.map((job) => [job.id, job]),
@@ -1882,17 +1862,7 @@ function readDashboardSnapshotRecords(
                     }
                   : undefined;
               const failureReports = failureReportsByJobId.get(job.id) ?? [];
-              const requeue = encodeRequeueAvailability(
-                access,
-                job,
-                terminalRequeueSelectionIds.has(job.discSelectionId),
-                selection !== undefined &&
-                    evidenceHeadersByArchiveId.has(
-                      selection.originalDiscArchiveId,
-                    )
-                  ? DVD_RECOVERY_EVIDENCE_ENCODING
-                  : undefined,
-              );
+              const requeue = readRequeueAvailability(job, selection, profile);
               const canRequeue = requeue.eligible;
               const structuredInvestigations = failureReports.map((report) =>
                 encodeJobFailureReportInvestigation(job, report, canRequeue)

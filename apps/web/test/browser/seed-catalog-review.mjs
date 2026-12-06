@@ -940,6 +940,7 @@ function seedEncodeQueue(variant) {
     createEncodeQueueSelection({
       key: `queue-filler-${variant}-${suffix}`, label: `ENCODE_QUEUE_FILLER_${variant}_${suffix}`,
       title: `Queue filler ${variant} ${suffix}`,
+      titleNumber: suffix === "001" ? 2 : 1,
     });
   }
 

@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { createCleanReadArchiveIntegrityEvidence } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
@@ -13,6 +14,18 @@ it("schedules a reviewed binding and resolves repeated pairs in input order", as
   const cli = createOperatorWorkflowFixture();
   const { access, movie, saveArchive } = seedArchivePlayback(cli);
   try {
+    const profile = access.encodingProfiles.create({
+      key: "synthetic-fresh-encoding", displayName: "Synthetic DVD", mediaDomain: "dvd_video",
+      settings: { preset: "Fast 480p30" },
+    });
+    const draft = movie.complete("save_draft", "synthetic-fresh-encoding-draft").draft!;
+    expect(await cli.run(["encode-resolve", "--encoding-profile-id", profile.id,
+      "--binding-id", "synthetic-draft-binding", "--completed-revision-id", draft.id])).toMatchObject({
+      exitCode: 0, result: { resolvedBindings: [{ logicalJob: null, blockingReasons: expect.arrayContaining([
+        expect.objectContaining({ code: "PLAYBACK_BINDING_UNRESOLVED" }),
+      ]) }] },
+    });
+
     const archive = await saveArchive();
     const selection = access.catalog.createDiscSelection({
       originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
@@ -20,19 +33,8 @@ it("schedules a reviewed binding and resolves repeated pairs in input order", as
     });
     const revision = access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt;
     access.catalog.completeCatalogReview(archive.id, revision, "reviewed_with_selections");
-    const profile = access.encodingProfiles.create({
-      key: "synthetic-fresh-encoding", displayName: "Synthetic DVD", mediaDomain: "dvd_video",
-      settings: { preset: "Fast 480p30" },
-    });
     const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
-    const draft = movie.complete("save_draft", "synthetic-fresh-encoding-draft").draft!;
     expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
-    expect(await cli.run(["encode-resolve", "--encoding-profile-id", profile.id,
-      "--binding-id", "synthetic-draft-binding", "--completed-revision-id", draft.id])).toMatchObject({
-      exitCode: 0, result: { resolvedBindings: [{ logicalJob: null, blockingReasons: expect.arrayContaining([
-        expect.objectContaining({ code: "PLAYBACK_BINDING_UNRESOLVED" }),
-      ]) }] },
-    });
 
     const completed = movie.complete("complete", "synthetic-fresh-encoding-complete").completed!;
     const binding = access.archivePlayback.read(archive.id).items[0]!;
@@ -217,7 +219,7 @@ it("rechecks the active profile inside the enqueue transaction", async () => {
       "--output-path", join(cli.mediaLibraryPath, "synthetic-profile-race.mkv"),
     ], undefined, undefined, { openAccess });
     expect(result).toMatchObject({ exitCode: 2, result: { error: {
-      code: "ENCODE_JOB_REJECTED", message: expect.stringContaining("active DVD video Encoding Profile"),
+      code: "ENCODING_PROFILE_UNAVAILABLE", message: expect.stringContaining("active DVD video Encoding Profile"),
     } } });
     expect(access.encodeJobs.list()).toEqual([]);
   } finally {
@@ -248,6 +250,81 @@ it("does not report an unrelated archive as current for a mixed pair", async () 
   } finally {
     first.access.close();
     second.access.close();
+    cli.dispose();
+  }
+});
+
+it.each([false, true])("honors a concurrent keyed enqueue after its pair goes stale, payload changed=%s", async (changed) => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, archive, movie, pairArgs, profile, selection } = await seedReviewedMovieEncoding(cli);
+  try {
+    const scheduling = cli.openAccess();
+    const outputPath = join(cli.mediaLibraryPath, "synthetic-raced-receipt.mkv");
+    let competingJobId: string | null = null;
+    const replay = scheduling.encodeJobs.replayEnqueue;
+    const openAccess = () => ({
+      ...scheduling,
+      encodeJobs: {
+        ...scheduling.encodeJobs,
+        replayEnqueue(input: Parameters<typeof replay>[0]) {
+          const existing = replay(input);
+          if (competingJobId === null) {
+            const competing = access.encodeJobs.enqueue({
+              ...input, discSelectionId: selection.id,
+              outputPath: changed ? join(cli.mediaLibraryPath, "synthetic-competing-path.mkv") : outputPath,
+            });
+            competingJobId = competing.id;
+            const current = access.discCatalog.read(movie.id);
+            access.discIdentification.save({
+              discRecordId: movie.id, expectedDecisionRevision: current.identification.decisionRevision,
+              mutationKey: "synthetic-concurrent-encoding-correction",
+              identity: { kind: "movie", title: "Synthetic Reidentified Feature", seasonNumber: null },
+            });
+            expect(access.archivePlayback.read(archive.id).items[0]?.state).toBe("unresolved");
+          }
+          return existing;
+        },
+      },
+    });
+    const result = await cli.run([
+      "encode-enqueue", "--key", "synthetic-concurrent-encoding-receipt", ...pairArgs, "--encoding-profile-id", profile.id,
+      "--output-path", outputPath,
+    ], undefined, undefined, { openAccess });
+    expect(result).toMatchObject(changed
+      ? { exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } } }
+      : { exitCode: 0, result: { job: { id: competingJobId, outputPath } } });
+    expect(access.encodeJobs.list()).toHaveLength(1);
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("keeps a historical job inspectable when current Catalog evidence is unreadable", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, movie, selection, profile } = await seedReviewedMovieEncoding(cli);
+  try {
+    const job = access.encodeJobs.enqueue({
+      discSelectionId: selection.id, encodingProfileId: profile.id,
+      outputPath: join(cli.mediaLibraryPath, "synthetic-historical-job.mkv"),
+    });
+    access.encodeJobs.requestCancellation(job.id);
+    const database = new DatabaseSync(cli.databasePath);
+    try {
+      database.prepare("UPDATE disc_inspection_scans SET scan_data = ? WHERE disc_inspection_id = ?")
+        .run("{", movie.inspection.id);
+    } finally {
+      database.close();
+    }
+    expect(await cli.run(["inspect", "encode-jobs", job.id])).toMatchObject({
+      exitCode: 0, result: { item: { id: job.id, discSelectionId: selection.id, status: "cancelled",
+        availableActions: expect.arrayContaining([expect.objectContaining({
+          name: "requeue", eligible: false,
+          blockingReasons: [expect.objectContaining({ code: "CONSISTENCY_FAULT" })],
+        })]) } },
+    });
+  } finally {
+    access.close();
     cli.dispose();
   }
 });

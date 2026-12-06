@@ -1,6 +1,5 @@
 import {
   createEncodeWorkConflictCurrent,
-  DomainInvariantError,
   discSelectionSourceDescription,
   encodingProfileQueueBlockingReasons,
   ENCODE_WORK_CONFLICT,
@@ -19,8 +18,9 @@ import {
 
 import { defaultArchiveImageOwnership, type ArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 import {
-  createEncodingBindingReader, encodeCheckpointKey, InvalidEncodeJobInputError, observeEncodingCheckpoints, parseEncodeBinding,
-  describeEncodingBindings, requiredEncodeId, requireEligibleEncodingBinding, type EncodeSourceContext,
+  createEncodingBindingReader, describeEncodingBindings, encodeCheckpointKey, EncodeBindingRejectedError,
+  InvalidEncodeJobInputError, observeEncodingCheckpoints, parseEncodeBinding,
+  requiredEncodeId, requireEligibleEncodingBinding, unavailableEncodingProfile, type EncodeSourceContext,
 } from "./encode-binding.js";
 import { parseEncodeSourceDecision } from "./encode-source-decision.js";
 import { inspectEncodingReadiness } from "./encoding-readiness.js";
@@ -56,7 +56,7 @@ function requireSchedulingProfile(snapshot: ConsistentReadAccess, id: EncodingPr
   const [profile] = snapshot.encodingProfiles.list({ ids: [id] });
   if (!profile) throw new RecordNotFoundError("Encoding Profile", id);
   if (!isQueueEligibleProfile(profile)) {
-    throw new DomainInvariantError("Encode Jobs require an active DVD video Encoding Profile with supported settings.");
+    throw new EncodeBindingRejectedError(null, [unavailableEncodingProfile(id)]);
   }
 }
 
@@ -103,9 +103,18 @@ export async function enqueueEncodeJob(
   const context = { ownership, originalsLibraryPath: input.originalsLibraryPath ?? "" };
   const read = (source: EncodeSourceContext) => access.readConsistentSnapshot((snapshot) =>
     createEncodingBindingReader(snapshot, source)(catalogBinding));
-  const initial = read(context);
-  const verified = await observeEncodingCheckpoints(access, context, [initial.current]);
-  const discSelectionId = requireEligibleEncodingBinding(verified === context ? initial : read(verified), expectedSourceDecision);
+  let verified: EncodeSourceContext;
+  let discSelectionId: DiscSelectionId;
+  try {
+    const initial = read(context);
+    verified = await observeEncodingCheckpoints(access, context, [initial.current]);
+    discSelectionId = requireEligibleEncodingBinding(verified === context ? initial : read(verified), expectedSourceDecision);
+  } catch (error) {
+    // A concurrent keyed enqueue can commit before its binding goes stale.
+    const committed = access.encodeJobs.replayEnqueue(parsed);
+    if (committed) return committed;
+    throw error;
+  }
   return access.encodeJobs.enqueue({ ...parsed, discSelectionId }, () => access.readConsistentSnapshot((snapshot) => {
     requireEligibleEncodingBinding(createEncodingBindingReader(snapshot, verified)(catalogBinding), expectedSourceDecision, discSelectionId);
     requireSchedulingProfile(snapshot, encodingProfileId);
@@ -149,8 +158,15 @@ export async function requeueEncodeJob(
     const resolve = createEncodingBindingReader(snapshot, source);
     return { job, binding: resolve(catalogBinding, selection?.originalDiscArchiveId) };
   }
-  const initial = access.readConsistentSnapshot((snapshot) => read(snapshot, context));
-  const verified = await observeEncodingCheckpoints(access, context, [initial.binding.current]);
+  let verified: EncodeSourceContext;
+  try {
+    const initial = access.readConsistentSnapshot((snapshot) => read(snapshot, context));
+    verified = await observeEncodingCheckpoints(access, context, [initial.binding.current]);
+  } catch (error) {
+    const committed = access.encodeJobs.replayRequeue(encodeJobId, options);
+    if (committed) return committed;
+    throw error;
+  }
   return access.encodeJobs.requeue(encodeJobId, { ...options, assertSourceDecision: () => {
     access.readConsistentSnapshot((snapshot) => {
       const { job, binding } = read(snapshot, verified);
@@ -180,7 +196,7 @@ export async function previewEncodeRequeue(
     }
     const [profile] = snapshot.encodingProfiles.list({ ids: [job.encodingProfileId] });
     if (!profile || !isQueueEligibleProfile(profile)) {
-      reasons.push({ code: "ENCODING_PROFILE_UNAVAILABLE", message: "The original Encoding Profile is unavailable.", details: {} });
+      reasons.push(unavailableEncodingProfile(job.encodingProfileId));
     }
     const availability = encodeRequeueAvailability(snapshot, job, true);
     reasons.push(...availability.blockingReasons.map((reason) => ({ ...reason, details: {} })));

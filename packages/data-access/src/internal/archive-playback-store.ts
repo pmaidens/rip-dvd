@@ -481,10 +481,16 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         });
       });
     },
-    encodingArchivesForRevision(revisionId) {
-      const revision = database.select({ discRecordId: discCatalogRevisions.discRecordId })
-        .from(discCatalogRevisions).where(eq(discCatalogRevisions.id, revisionId)).get();
-      return revision ? readDiscCatalogArchiveLinks(database, [revision.discRecordId]).map(({ id }) => id) : [];
+    encodingContextForRevision(revisionId) {
+      const revision = database.select({ discRecordId: discCatalogRevisions.discRecordId,
+        completed: discCatalogRevisions.completed, currentCompletedRevisionId: discCatalogs.completedRevisionId })
+        .from(discCatalogRevisions)
+        .leftJoin(discCatalogs, eq(discCatalogs.discRecordId, discCatalogRevisions.discRecordId))
+        .where(eq(discCatalogRevisions.id, revisionId)).get();
+      if (!revision) return null;
+      const { completed, currentCompletedRevisionId, discRecordId } = revision;
+      return { completed, currentCompletedRevisionId,
+        archiveIds: readDiscCatalogArchiveLinks(database, [discRecordId]).map(({ id }) => id) };
     },
     findBindingHistory(bindingId) {
       return database.select({ archiveId: archivePlaybackHistory.archiveId, mappingId: archivePlaybackHistory.mappingId })

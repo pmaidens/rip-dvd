@@ -8,6 +8,7 @@ import {
   type DataAccess,
   type DiscSelectionId,
   type EncodeCatalogBinding,
+  type EncodingProfileId,
   type EncodeSourceDecision,
   type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
@@ -41,6 +42,14 @@ export function parseEncodeBindingPairs(bindingIds: readonly unknown[], revision
     throw new InvalidEncodeJobInputError("Expected 1 to 100 playback binding and completed revision pairs.");
   }
   return bindingIds.map((bindingId, index) => parseEncodeBinding({ bindingId, completedRevisionId: revisionIds[index] }));
+}
+
+export function unavailableEncodingProfile(id: EncodingProfileId) {
+  return {
+    code: "ENCODING_PROFILE_UNAVAILABLE",
+    message: "Encode Jobs require an active DVD video Encoding Profile with supported settings.",
+    details: { encodingProfileId: id },
+  };
 }
 
 export interface EncodeSourceContext {
@@ -161,7 +170,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
     return describe(binding);
   }
 
-  const archivesByRevision = new Map<string, OriginalDiscArchiveId[]>();
+  const revisions = new Map<string, ReturnType<ConsistentReadAccess["archivePlayback"]["encodingContextForRevision"]>>();
   function source(archiveId: OriginalDiscArchiveId) {
     const cached = sources.get(archiveId);
     if (cached) return cached;
@@ -171,11 +180,12 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
   }
 
   return (pair: EncodeCatalogBinding, archiveId?: OriginalDiscArchiveId) => {
-    let archives = archiveId === undefined ? archivesByRevision.get(pair.completedRevisionId) : [archiveId];
-    if (!archives) {
-      archives = snapshot.archivePlayback.encodingArchivesForRevision(pair.completedRevisionId);
-      archivesByRevision.set(pair.completedRevisionId, archives);
+    let revision = revisions.get(pair.completedRevisionId);
+    if (revision === undefined) {
+      revision = snapshot.archivePlayback.encodingContextForRevision(pair.completedRevisionId);
+      revisions.set(pair.completedRevisionId, revision);
     }
+    const archives = archiveId === undefined ? revision?.archiveIds ?? [] : [archiveId];
     for (const id of archives) {
       const current = source(id);
       const binding = current.playback.items.find(({ id }) => id === pair.bindingId);
@@ -193,8 +203,11 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
       (historical?.archiveId === currentArchiveId && binding.mapping.mappingId === historical?.mappingId)) ??
       (items.length === 1 ? items[0] : undefined);
     const currentReadiness = currentSource && readiness(currentSource, selected);
-    const draftReasons = currentReadiness === null && archives.length === 1
-      ? source(archives[0]!).playback : null;
+    const draftReasons = revision?.completed === false ? [{
+      code: "PLAYBACK_BINDING_UNRESOLVED",
+      message: "Playback binding requires a completed Disc Catalog revision.",
+      details: { currentCompletedRevisionId: revision.currentCompletedRevisionId },
+    }] : [];
     return {
       matches: false,
       current: currentReadiness?.current ?? null,
@@ -203,8 +216,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
         code: "STALE_ENCODE_BINDING",
         message: "Choose a playback binding and revision from the current completed Disc Catalog.",
         details: {},
-      }, ...(currentReadiness?.blockingReasons ?? (draftReasons?.expected.completedRevisionId === null
-        ? draftReasons.readinessReasons.map((reason) => ({ ...reason, details: {} })) : []))]),
+      }, ...draftReasons, ...(currentReadiness?.blockingReasons ?? [])]),
     };
   };
 }

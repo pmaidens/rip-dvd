@@ -15,6 +15,7 @@ import { PassThrough } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 
 import { createApplicationOperations } from "@rip-dvd/application";
+import { createDvdMetadataFingerprint } from "@rip-dvd/data-access/dvd-metadata-fingerprint";
 import type { DataAccess, MediaItemId } from "@rip-dvd/data-access";
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -441,11 +442,12 @@ describe("end-to-end operations dashboard workflow", () => {
     ]);
     const failedDashboard = await readDashboard(access);
     const failedJob = encodeJobById(failedDashboard.snapshot, job.id)!;
+    expect(failedJob.requeueable).toBe(false);
     const firstInvestigation = failedJob.investigations?.[0];
     expect(firstInvestigation).toMatchObject({
       reasonCode: "encode.command_failed",
       failedPhase: "Encoding",
-      retryability: "appropriate",
+      retryability: "not_appropriate",
       explanation: "HandBrake exited without completing the Encode Job.",
       technicalEvidence: [{ label: "Exit status", value: "17" }],
     });
@@ -1764,8 +1766,6 @@ describe("end-to-end operations dashboard workflow", () => {
     });
     openAccess.push(access);
 
-    const fingerprint =
-      "sha256:e5cbeaa2965a33da9559ec142f30f4046ff91d1788a8d2f6ba22490b095f1c61";
     const discoveredDrive = {
       devicePath: "/dev/sr0",
       displayName: "Workflow Optical Drive",
@@ -1773,10 +1773,7 @@ describe("end-to-end operations dashboard workflow", () => {
       product: "DVD-RW",
       serialNumber: "WORKFLOW-001",
     };
-    const scanData = {
-      schemaVersion: 2 as const,
-      contentId: fingerprint,
-      titles: [
+    const titles = [
         {
           number: 1,
           durationSeconds: 5_711,
@@ -1821,8 +1818,9 @@ describe("end-to-end operations dashboard workflow", () => {
           audioStreams: [],
           subtitles: [],
         },
-      ],
-    };
+    ];
+    const fingerprint = createDvdMetadataFingerprint({ sizeBytes: 2_048, volumeLabel: "WORKFLOW_DISC", titles });
+    const scanData = { schemaVersion: 2 as const, contentId: fingerprint, titles };
     const hardware: OpticalDriveHardware = {
       discover: vi.fn().mockResolvedValue([discoveredDrive]),
       bindOpticalDrive: vi.fn(async (drive, signal) => {
@@ -2612,6 +2610,25 @@ describe("end-to-end operations dashboard workflow", () => {
       outcome: "reviewed_with_selections",
     })).status).toBe(200);
 
+    const discRecordId = detectedDisc.discRecordId!;
+    access.discIdentification.save({
+      discRecordId, expectedDecisionRevision: 0, mutationKey: "synthetic-identify-workflow-disc",
+      identity: { kind: "movie", title: "Corrected Workflow Movie", year: 2001, seasonNumber: null },
+    });
+    const pendingCatalog = access.discCatalog.read(discRecordId);
+    const [mainTitle, ...unusedTitles] = pendingCatalog.layout!.titles;
+    const completedCatalog = access.discCatalog.save({
+      discRecordId, expected: pendingCatalog.expected, kind: "movie", intent: "complete",
+      mutationKey: "synthetic-complete-workflow-movie", subject: { mediaItemId: proposal.mediaItem.id as MediaItemId },
+      edits: [
+        { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: mainTitle!.layoutTitleId },
+          target: { identifiedMovie: true } },
+        ...unusedTitles.map(({ layoutTitleId }) => ({ action: "dismiss" as const, layoutTitleId, reason: "Synthetic unused title" })),
+      ],
+    });
+    const binding = access.archivePlayback.read(archive.id).items[0]!;
+    const pair = { bindingId: binding.id, completedRevisionId: completedCatalog.completed!.id };
+
     const queueOptions = await createEncodeJobsRoute(
       new Request(`${trustedOrigin}/api/encode-jobs`),
       () => access,
@@ -2629,7 +2646,7 @@ describe("end-to-end operations dashboard workflow", () => {
     const outputPath = join(mediaLibraryPath, "Workflow Movie (2001).mkv");
     const queueResponse = await createEncodeJobsRoute(
       createMutationRequest("/api/encode-jobs", {
-        discSelectionId: selection.id,
+        ...pair,
         encodingProfileId: profile.id,
         outputPath,
       }),
@@ -2697,6 +2714,7 @@ describe("end-to-end operations dashboard workflow", () => {
         body: JSON.stringify({
           action: "requeue",
           mutationKey: "synthetic-encode-requeue-cancelled",
+          ...pair,
           encodeJobId: queuedEncodeJob.id,
         }),
       }),
@@ -2799,6 +2817,7 @@ describe("end-to-end operations dashboard workflow", () => {
         body: JSON.stringify({
           action: "requeue",
           mutationKey: "synthetic-encode-requeue-after-cancel",
+          ...pair,
           encodeJobId: queuedEncodeJob.id,
         }),
       }),
@@ -2859,6 +2878,7 @@ describe("end-to-end operations dashboard workflow", () => {
         body: JSON.stringify({
           action: "requeue",
           mutationKey: "synthetic-encode-requeue-after-failure",
+          ...pair,
           encodeJobId: queuedEncodeJob.id,
         }),
       }),

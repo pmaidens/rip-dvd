@@ -12,11 +12,11 @@ import {
   archiveRecoveryWorkIdentity,
   createEncodeWorkConflictCurrent,
   DomainInvariantError,
+  RecordNotFoundError,
   DVD_ARCHIVE_EVIDENCE_HEADER_BATCH_LIMIT,
   ENCODE_WORK_CONFLICT,
   encodingProfileQueueBlockingReasons,
   DVD_RECOVERY_EVIDENCE_ADMISSION,
-  DVD_RECOVERY_EVIDENCE_ENCODING,
   dvdRecoveryEvidenceFormatForArchive,
   dvdDiscVerificationCheckpointIsCurrent,
   dvdDiscVerificationInsertionIsCurrent,
@@ -25,6 +25,7 @@ import {
   WORKER_KINDS,
   withAuthoritativeDvdArchiveIntegrity,
   type ArchiveJob,
+  type ArchiveEncodingSource,
   type ArchiveJobId,
   type ArchiveRecovery,
   type ArchiveRecoveryId,
@@ -40,9 +41,11 @@ import {
   type DetectedDiscId,
   type DiscInspection,
   type DiscInspectionId,
+  type DiscSelection,
   type EncodeJob,
   type EncodeJobId,
   type EncodeWorkConflictCurrent,
+  type EncodingProfile,
   type FilesystemVerificationRun,
   type FilesystemVerificationRunId,
   type OriginalDiscArchive,
@@ -57,6 +60,7 @@ import {
 } from "@rip-dvd/worker-runtime";
 
 import { describeArchiveRequestWaitingStatus } from "./archive-request-waiting-status.js";
+import { unavailableEncodingProfile } from "./encode-binding.js";
 import {
   encodeOutputArtifactReferences,
   retainedEncodeOutputArtifactIdentity,
@@ -599,7 +603,7 @@ export function encodeRequeueAvailability(
     current?: EncodeWorkConflictCurrent;
   } = {
     code: "INVALID_TRANSITION",
-    message: "Requires an active Disc Selection with completed Catalog Review.",
+    message: "Requires a current playback binding for the Encode Job.",
   },
 ) {
   const replacesOutput = job.status === "completed" || job.replaceExistingOutput;
@@ -665,6 +669,50 @@ export function encodeRequeueAvailability(
       },
     }
     : { eligible: true, requiredInputs, reason: null, blockingReasons: [] };
+}
+
+export function createEncodeRequeueAvailabilityReader(access: ConsistentReadAccess) {
+  const sources = new Map<OriginalDiscArchiveId, ArchiveEncodingSource | null>();
+  return (job: EncodeJob, selection?: DiscSelection, profile?: EncodingProfile) => {
+    if (!["completed", "failed", "cancelled"].includes(job.status)) {
+      return encodeRequeueAvailability(access, job, false);
+    }
+    if (!selection) {
+      return encodeRequeueAvailability(access, job, false, {
+        code: "ENCODE_JOB_BINDING_UNAVAILABLE", message: "The Encode Job's original playback selection is unavailable.",
+      });
+    }
+    const archiveId = selection.originalDiscArchiveId;
+    let source = sources.get(archiveId);
+    if (source === undefined) {
+      try {
+        source = access.archivePlayback.readEncodingSource(archiveId);
+      } catch (error) {
+        if (!(error instanceof DomainInvariantError || error instanceof RecordNotFoundError ||
+          error instanceof SyntaxError || error instanceof TypeError)) throw error;
+        source = null;
+      }
+      sources.set(archiveId, source);
+    }
+    if (source === null) {
+      return encodeRequeueAvailability(access, job, false, {
+        code: "CONSISTENCY_FAULT", message: "The current playback binding could not be verified.",
+      });
+    }
+    const recovery = access.catalog.findArchiveRecovery(archiveId);
+    const conflict = recovery?.work == null ? null : {
+      ...ENCODE_WORK_CONFLICT,
+      current: createEncodeWorkConflictCurrent(recovery, access.encodeJobs.listActiveWorkForArchive(archiveId)),
+    };
+    const binding = source.playback.items.find(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId);
+    const blocker = conflict ?? source.playback.admissionReasons[0] ??
+      (binding?.readinessReasons ?? source.playback.readinessReasons)[0] ??
+      (binding ? null : { code: "ENCODE_JOB_BINDING_UNAVAILABLE",
+        message: "No current binding matches this Encode Job's original playback and Media Item." }) ??
+      (!profile || encodingProfileQueueBlockingReasons(profile).length > 0
+        ? unavailableEncodingProfile(job.encodingProfileId) : undefined);
+    return encodeRequeueAvailability(access, job, blocker === undefined, blocker);
+  };
 }
 
 function encodeActions(job: EncodeJob, requeue: ReturnType<typeof encodeRequeueAvailability>) {
@@ -1216,44 +1264,11 @@ function readDetail(
             ids: [selection.originalDiscArchiveId],
           });
       const evidenceHeaders = evidenceHeadersForArchives(access, archives);
-      const source = selection && access.archivePlayback.readEncodingSource(selection.originalDiscArchiveId);
-      const binding = source && source.playback.items.find(({ id }) => source.selectionIdsByBinding.get(id) === job.discSelectionId);
       const [profile] = access.encodingProfiles.list({ ids: [job.encodingProfileId] });
-      const blockingReason = binding?.readinessReasons[0] ?? source?.playback.readinessReasons[0];
-      const evidenceBlocked = selection !== undefined &&
-        dvdRecoveryEvidenceFormatForArchive(
-          evidenceHeaders.get(selection.originalDiscArchiveId),
-          access.archiveJobs.listForArchive(selection.originalDiscArchiveId),
-        ) !== null;
       const recovery = selection === undefined
         ? null
         : access.catalog.findArchiveRecovery(selection.originalDiscArchiveId);
-      const recoveryWork = recovery?.work ?? null;
-      const recoveryConflict = recoveryWork === null || recovery === null
-        ? null
-        : {
-          ...ENCODE_WORK_CONFLICT,
-          current: createEncodeWorkConflictCurrent(
-            recovery,
-            access.catalog.listDiscSelections({
-              originalDiscArchiveId: recovery.originalDiscArchiveId,
-              includeHistorical: true,
-            }).flatMap(({ id }) => access.encodeJobs.listForDiscSelection(id)),
-          ),
-        };
-      const requeue = encodeRequeueAvailability(
-        access,
-        job,
-        binding !== undefined && blockingReason === undefined && !evidenceBlocked &&
-          profile !== undefined && encodingProfileQueueBlockingReasons(profile).length === 0 && recoveryConflict === null,
-        recoveryConflict !== null
-          ? recoveryConflict
-          : evidenceBlocked
-          ? DVD_RECOVERY_EVIDENCE_ENCODING
-          : blockingReason ?? (profile === undefined || encodingProfileQueueBlockingReasons(profile).length > 0
-            ? { code: "ENCODING_PROFILE_UNAVAILABLE", message: "The original Encoding Profile is unavailable." }
-            : { code: "ENCODE_JOB_BINDING_UNAVAILABLE", message: "No current binding matches this Encode Job's original playback and Media Item." }),
-      );
+      const requeue = createEncodeRequeueAvailabilityReader(access)(job, selection, profile);
       const history = access.encodeJobs.listForDiscSelection(
         job.discSelectionId,
       );

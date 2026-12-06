@@ -6228,6 +6228,9 @@ export function createDataAccessInternal(
           ) {
             throw new DomainInvariantError("Encode Job replacement preview is stale");
           }
+          if (options.outputPath !== undefined && options.outputPath !== targetOutputPath) {
+            throw new DomainInvariantError("This Encode Job must retain its output path when requeued");
+          }
         }
         const outputOwner = transaction
           .select({ id: encodeJobs.id })
@@ -27389,16 +27392,6 @@ export function createDataAccessInternal(
           { behavior: "immediate" },
         );
         if (replay) return replay;
-        if (options?.mutationKey !== undefined && outputPath !== undefined) {
-          const current = database.select().from(encodeJobs)
-            .where(eq(encodeJobs.id, id)).get();
-          if (current && (current.status === "completed" || current.replaceExistingOutput) &&
-            current.outputPath !== outputPath) {
-            throw new DomainInvariantError(
-              "This Encode Job must retain its output path when requeued",
-            );
-          }
-        }
         try {
           return encodeJobQueue.requeue(id, {
             catalogBinding: options?.catalogBinding,
@@ -27425,7 +27418,13 @@ export function createDataAccessInternal(
           // queue adapter reached its source assertion. Report stale source
           // evidence before falling back to the workflow-state rejection.
           if (error instanceof InvalidStatusTransitionError && options?.assertSourceDecision) {
-            database.transaction(() => options.assertSourceDecision!(), { behavior: "immediate" });
+            const receipt = database.transaction((transaction) => {
+              const committed = replayEncodeMutation(transaction, options.mutationKey, "encode_job.requeue", semanticInput);
+              if (committed) return committed;
+              options.assertSourceDecision!();
+              return null;
+            }, { behavior: "immediate" });
+            if (receipt) return receipt;
           }
           throw error;
         }

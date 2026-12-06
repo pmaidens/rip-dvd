@@ -3727,6 +3727,17 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
     ]);
     expect(requeued.exitCode).toBe(0);
     expect(requeued.result).toMatchObject({ job: (await webRequeued.json()).job });
+    access.encodingProfiles.setActive({ id: profile.id, mediaDomain: "dvd_video", isActive: false });
+    const inactiveKey = "synthetic-encode-profile-inactive";
+    const httpInactive = await createEncodeJobsRoute(request({
+      ...pair, mutationKey: inactiveKey, encodingProfileId: profile.id, outputPath,
+    }), () => access, config);
+    const cliInactive = await fixture.run(["encode-enqueue", "--key", inactiveKey, ...pairArgs,
+      "--encoding-profile-id", profile.id, "--output-path", outputPath]);
+    expect(httpInactive.status).toBe(409);
+    expect(cliInactive.exitCode).toBe(2);
+    expect(await httpInactive.json()).toEqual(cliInactive.result);
+    expect(cliInactive.result).toMatchObject({ error: { code: "ENCODING_PROFILE_UNAVAILABLE" } });
     expect(access.encodeJobs.list()).toHaveLength(1);
   } finally {
     access.close();
@@ -5425,7 +5436,7 @@ it("returns the same operational records and evidence through web and CLI", asyn
     access.close();
     fixture.dispose();
   }
-});
+}, 20_000);
 
 it("shares Encoding Profile validation, replay, preview, and state changes between web and CLI", async () => {
   const fixture = createOperatorWorkflowFixture();

@@ -118,7 +118,11 @@ export interface ArchivePlaybackReadAccess {
   read(id: OriginalDiscArchiveId): ArchivePlaybackSnapshot;
   readEncodingSource(id: OriginalDiscArchiveId): ArchiveEncodingSource;
   listEncodingCandidates(): (EncodeCatalogBinding & { discSelectionId: DiscSelectionId; label: string | null })[];
-  encodingArchivesForRevision(revisionId: string): OriginalDiscArchiveId[];
+  encodingContextForRevision(revisionId: string): {
+    archiveIds: OriginalDiscArchiveId[];
+    completed: boolean;
+    currentCompletedRevisionId: string | null;
+  } | null;
   findBindingHistory(bindingId: string): { archiveId: OriginalDiscArchiveId; mappingId: string } | null;
   history(id: OriginalDiscArchiveId, filter: { historyId?: string; revision?: number }, offset: number, limit: number):
     { count: number; items: ArchivePlaybackHistoryItem[] };
