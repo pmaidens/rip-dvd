@@ -132,13 +132,27 @@ function runKeyedCatalogWrite<T>(
   }, { behavior: "immediate" }).outcome;
 }
 
-export function findDiscCatalogProposal(reader: Reader, input: {
+export interface DiscCatalogProposalScope {
   discRecordId: DiscRecordId;
   expected: DiscCatalogExpected;
   kind: DiscCatalogChanges["kind"];
+}
+
+export function discCatalogProposalScope({ discRecordId, expected, kind }: DiscCatalogProposalScope) {
+  const changes = discCatalogProposals.input;
+  return and(
+    sql`json_extract(${changes}, '$.discRecordId') = ${discRecordId}`,
+    sql`json_extract(${changes}, '$.kind') = ${kind}`,
+    sql`json_extract(${changes}, '$.expected.identificationRevision') = ${expected.identificationRevision}`,
+    sql`json_extract(${changes}, '$.expected.layoutRevision') is ${expected.layoutRevision}`,
+    sql`json_extract(${changes}, '$.expected.draftRevision') is ${expected.draftRevision}`,
+  );
+}
+
+export function findDiscCatalogProposal(reader: Reader, input: DiscCatalogProposalScope & {
   season: { id: MediaItemId; rosterRevision: string } | { number: number } | null;
 }, providerPlacementOnly = false) {
-  const { kind, season, expected, discRecordId } = input;
+  const { kind, season } = input;
   if (kind === "tv_show" && !season) return null;
   const changes = discCatalogProposals.input;
   const seasonFilter = season && ("id" in season
@@ -146,11 +160,7 @@ export function findDiscCatalogProposal(reader: Reader, input: {
       and json_extract(${changes}, '$.season.expectedRosterRevision') = ${season.rosterRevision}`
     : sql`json_extract(${changes}, '$.season.seasonNumber') = ${season.number}`);
   return reader.select().from(discCatalogProposals).where(and(
-    sql`json_extract(${changes}, '$.discRecordId') = ${discRecordId}`,
-    sql`json_extract(${changes}, '$.kind') = ${kind}`,
-    sql`json_extract(${changes}, '$.expected.identificationRevision') = ${expected.identificationRevision}`,
-    sql`json_extract(${changes}, '$.expected.layoutRevision') is ${expected.layoutRevision}`,
-    sql`json_extract(${changes}, '$.expected.draftRevision') is ${expected.draftRevision}`,
+    discCatalogProposalScope(input),
     seasonFilter ?? undefined,
     providerPlacementOnly ? sql`json_extract(${changes}, '$.placementEvidence.snapshotRef') is not null` : undefined,
   )).orderBy(desc(sql`rowid`)).limit(1).get() ?? null;
@@ -178,11 +188,12 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
     const latest = findDiscCatalogProposal(reader, { ...proposal, season }, true);
     if (latest?.input.placementEvidence?.revision !== proposal.placementEvidence?.revision) {
       throw new DiscCatalogError("STALE_CATALOG_REVISION", "Episode placement evidence changed. Review the current suggestion.",
-        { proposalRef, currentProposalRef: latest?.id ?? null });
+        { proposalRef, currentProposalRef: latest?.id ?? null, current: input.expected });
     }
     const snapshot = reader.select().from(tmdbRosterSnapshots).where(eq(tmdbRosterSnapshots.id, snapshotRef)).get()?.value;
     if (!snapshot || Date.parse(snapshot.expiresAt) <= Date.now()) {
-      throw new DiscCatalogError("STALE_CATALOG_REVISION", "Refresh the expired Episode placement evidence.", { proposalRef });
+      throw new DiscCatalogError("STALE_CATALOG_REVISION", "Refresh the expired Episode placement evidence.",
+        { proposalRef, currentProposalRef: latest?.id ?? null, current: input.expected });
     }
   }
   const edits = proposal.edits.filter((prior) => !input.edits.some((edit) => {
@@ -502,7 +513,10 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
             : catalogItem(transaction, changes.season.seasonId).seasonNumber;
           if (!snapshot || provider?.mediaType !== "tv_show" || provider.tmdbId !== snapshot.tvShowTmdbId ||
             seasonNumber !== snapshot.seasonNumber) {
-            throw new DiscCatalogError("STALE_CATALOG_REVISION", "The TV Show or Season of the Episode placement evidence changed.");
+            throw new DiscCatalogError("STALE_CATALOG_REVISION", "The TV Show or Season of the Episode placement evidence changed.", {
+              showId: subject.id, seasonId: "seasonId" in changes.season ? changes.season.seasonId : null,
+              seasonNumber, snapshotRef: changes.placementEvidence.snapshotRef, current: state.expected,
+            });
           }
         }
         const season = changes.kind === "tv_show" ? adoptSeasonRoster({
