@@ -3,7 +3,7 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { ArchivePlaybackError } from "../archive-playback.js";
 import type {
-  ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackExpected, ArchivePlaybackHistoryItem,
+  ArchiveEncodingSource, ArchivePlaybackAccess, ArchivePlaybackBinding, ArchivePlaybackCandidate, ArchivePlaybackExpected, ArchivePlaybackHistoryItem,
   ArchivePlaybackReadAccess, ArchivePlaybackReason, ArchivePlaybackRequest, ArchivePlaybackReviewEvidence, ArchivePlaybackSnapshot, CatalogMapping,
 } from "../archive-playback.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
@@ -14,7 +14,7 @@ import { assessmentHasUnknownSourceImpact, type DvdTitleDamageAssessmentRecord }
 import type { DvdStructuralCheckpoint } from "../dvd-structural-assessment.js";
 import { DVD_RECOVERY_EVIDENCE_ENCODING, DVD_RECOVERY_EVIDENCE_FORMAT } from "../dvd-recovery-evidence.js";
 import type {
-  DiscRecordId, DvdArchiveEvidenceHeader, DvdTitleIdentityObservation, DvdTitleDamageDecision, DvdTitleDamageDecisionInspection, OriginalDiscArchiveId,
+  DiscRecordId, DiscSelectionId, DvdArchiveEvidenceHeader, DvdTitleIdentityObservation, DvdTitleDamageDecision, DvdTitleDamageDecisionInspection, OriginalDiscArchiveId,
 } from "../types.js";
 import { findArchiveDiscRecordIds, readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { catalogLayout } from "./disc-catalog-layout.js";
@@ -52,12 +52,15 @@ function matchesLegacySelection(
   selection: typeof discSelections.$inferSelect,
   mapping: CatalogMapping,
   playback: ArchivePlaybackCandidate["playback"],
+  inspectedChapterCount: number,
 ) {
   const { titleNumber, effectiveAngle, chapterStart, chapterEnd } = playback;
-  return effectiveAngle === 1 && selection.mediaItemId === mapping.mediaItemId &&
-    selection.titleNumber === titleNumber &&
-    (chapterStart === null ? selection.kind === "dvd_title" : selection.kind === "dvd_chapters" &&
-      selection.chapterStart === chapterStart && selection.chapterEnd === chapterEnd);
+  if (effectiveAngle !== 1 || selection.mediaItemId !== mapping.mediaItemId || selection.titleNumber !== titleNumber ||
+    (selection.kind !== "dvd_title" && selection.kind !== "dvd_chapters")) return false;
+  const legacyWholeTitle = selection.kind === "dvd_title";
+  // A whole title and the full inspected chapter range cover the same proved path.
+  return (legacyWholeTitle ? 1 : selection.chapterStart) === (chapterStart ?? 1) &&
+    (legacyWholeTitle ? inspectedChapterCount : selection.chapterEnd) === (chapterEnd ?? inspectedChapterCount);
 }
 
 function readLegacySelections(reader: Reader, archiveId: OriginalDiscArchiveId) {
@@ -288,10 +291,13 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       .orderBy(desc(archivePlaybackHistory.sequence)).limit(1).get()?.value;
   }
 
-  function read(id: OriginalDiscArchiveId, reader: Reader,
-    preferred?: { mappingId: string; candidate: ArchivePlaybackCandidate },
-    association?: { discRecordId: DiscRecordId | null },
-  ): ArchivePlaybackSnapshot {
+  function readProjection(id: OriginalDiscArchiveId, reader: Reader, options: {
+    preferred?: { mappingId: string; candidate: ArchivePlaybackCandidate };
+    association?: { discRecordId: DiscRecordId | null };
+    includeSelectionIds?: boolean;
+  }): ArchiveEncodingSource {
+    const { preferred, association, includeSelectionIds } = options;
+    const selectionIdsByBinding = new Map<string, DiscSelectionId>();
     const archive = requireRow(reader.select().from(originalDiscArchives).where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
     const ids = association ? association.discRecordId ? [association.discRecordId] : [] : findArchiveDiscRecordIds(reader, id);
     const catalog = ids.length === 1 ? dependencies.readCatalog(ids[0]!, reader) : undefined;
@@ -322,8 +328,10 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const admissionReasons = checkpointRequired ? [DVD_RECOVERY_EVIDENCE_ENCODING] : [];
     if (!catalog || !catalog.completed) {
       const reviewEvidence = playbackReviewEvidence(archive.catalogReviewOutcome, checkpointRequired, damageDecision, [], expected);
-      return { expected, items: [], admissionReasons, readinessReasons: [catalogIncomplete, ...sourceReasons],
-        decisionRevision: catalogDigest(reviewEvidence), reviewEvidence };
+      return { archiveId: id, selectionIdsByBinding, playback: {
+        expected, items: [], admissionReasons, readinessReasons: [catalogIncomplete, ...sourceReasons],
+        decisionRevision: catalogDigest(reviewEvidence), reviewEvidence,
+      } };
     }
     const completed = catalog.completed;
     const layoutCurrent = completed.identificationRevision === catalog.expected.identificationRevision &&
@@ -333,8 +341,9 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const targets = mappings.length ? reader.select({ id: mediaItems.id, title: mediaItems.title }).from(mediaItems)
       .where(inArray(mediaItems.id, mappings.map(({ mediaItemId }) => mediaItemId))).all() : [];
     const targetTitles = new Map(targets.map(({ id, title }) => [id, title]));
-    const inspectedTitles = new Map(catalog.layout?.titles.map(({ layoutTitleId, number }) => [layoutTitleId, number]) ?? []);
-    const legacySelections = !checkpointRequired && archive.catalogReviewOutcome === "reviewed_with_selections"
+    const inspectedTitles = new Map(catalog.layout?.titles.map((title) => [title.layoutTitleId, title]) ?? []);
+    const reviewedLegacy = !checkpointRequired && archive.catalogReviewOutcome === "reviewed_with_selections";
+    const legacySelections = includeSelectionIds || reviewedLegacy
       ? readLegacySelections(reader, id)
       : [];
     const paths = mappings.map((mapping): ArchivePlaybackBinding => {
@@ -352,16 +361,18 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const path = selected ?? (retained ? previous : result.automatic);
       const bindingId = catalogDigest(["archive-playback-v1", id, expected.sourceRevision, completed.id, mapping.mappingId, path?.playback, path?.proof]);
       const playback = path?.playback;
-      const legacyProof = playback && legacySelections.filter((selection) =>
-        matchesLegacySelection(selection, mapping, playback),
-      ).length === 1;
-      const reviewReasons = !checkpointRequired && path && archive.catalogReviewOutcome === "reviewed_with_selections" && !legacyProof
+      const inspectedTitle = inspectedTitles.get(mapping.source.layoutTitleId);
+      const matches = playback && inspectedTitle ? legacySelections.filter((selection) =>
+        matchesLegacySelection(selection, mapping, playback, inspectedTitle.chapters),
+      ) : [];
+      if (includeSelectionIds && matches.length === 1) selectionIdsByBinding.set(bindingId, matches[0]!.id);
+      const reviewReasons = reviewedLegacy && path && matches.length !== 1
         ? [reason("PLAYBACK_REVIEW_REQUIRED", "Review this exact playback path and Media Item for this saved source.")] : [];
       return {
         id: bindingId, mapping, candidates: result.candidates, reviewed: Boolean(selected ?? retained),
         reviewReceiptId: !selected && retained ? receipt!.id : null,
         mediaTitle: targetTitles.get(mapping.mediaItemId) ?? null,
-        inspectedTitleNumber: inspectedTitles.get(mapping.source.layoutTitleId) ?? null,
+        inspectedTitleNumber: inspectedTitle?.number ?? null,
         state: path ? "compatible" : "unresolved", playback: path?.playback ?? null,
         proof: path?.proof ?? null, reasons: path ? [] : result.reasons,
         readinessReasons: [...(path ? [] : result.reasons), ...sourceReasons, ...reviewReasons],
@@ -377,8 +388,16 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const ready = compatible.some((item) => item.readinessReasons.length === 0);
     const reasons = compatible.length === 0 ? [bindingUnproved, ...sourceReasons]
       : ready ? [] : [...new Map(compatible.flatMap((item) => item.readinessReasons).map((item) => [item.code, item])).values()];
-    return { expected, items, decisionRevision: catalogDigest(reviewEvidence), reviewEvidence, admissionReasons, readinessReasons: reasons };
+    return { archiveId: id, selectionIdsByBinding, playback: {
+      expected, items, decisionRevision: catalogDigest(reviewEvidence), reviewEvidence, admissionReasons, readinessReasons: reasons,
+    } };
+  }
 
+  function read(id: OriginalDiscArchiveId, reader: Reader,
+    preferred?: { mappingId: string; candidate: ArchivePlaybackCandidate },
+    association?: { discRecordId: DiscRecordId | null },
+  ): ArchivePlaybackSnapshot {
+    return readProjection(id, reader, { preferred, association }).playback;
   }
 
   function record(transaction: Transaction, archiveId: OriginalDiscArchiveId, snapshot: ArchivePlaybackSnapshot,
@@ -434,15 +453,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   };
   const readEncodingSource: ArchivePlaybackReadAccess["readEncodingSource"] = (archiveId) => {
     try {
-      const playback = read(archiveId, database);
-      const selections = readLegacySelections(database, archiveId);
-      const selectionIdsByBinding = new Map(playback.items.flatMap((binding) => {
-        const path = binding.playback;
-        if (!path) return [];
-        const matching = selections.filter((item) => matchesLegacySelection(item, binding.mapping, path));
-        return matching.length === 1 ? [[binding.id, matching[0]!.id] as const] : [];
-      }));
-      return { archiveId, playback, selectionIdsByBinding };
+      return readProjection(archiveId, database, { includeSelectionIds: true });
     } catch (error) {
       // Scope malformed evidence to this archive so another saved source for
       // the same Disc Record can still be read or scheduled.
