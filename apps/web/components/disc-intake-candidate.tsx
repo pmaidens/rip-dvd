@@ -127,9 +127,10 @@ function LastOutcomeThumbnail({ url }: { url: string }) {
     width={40} height={60} onError={() => setFailed(true)} />;
 }
 
-function DiscFace({ drive, artworkRefresh, savedRevisions, savedArtworkRevisions, artworkSurface }: {
+function DiscFace({ drive, artworkRefresh, artworkLanguageRevision, savedRevisions, savedArtworkRevisions, artworkSurface }: {
   drive: DiscIntakeDrive;
   artworkRefresh: number;
+  artworkLanguageRevision: number | undefined;
   savedRevisions: ReadonlyMap<string, number>;
   savedArtworkRevisions: ReadonlyMap<string, number>;
   artworkSurface?: RefObject<HTMLSpanElement | null>;
@@ -147,7 +148,9 @@ function DiscFace({ drive, artworkRefresh, savedRevisions, savedArtworkRevisions
       style={{ "--progress": `${metric?.percent ?? 0}%` } as CSSProperties}>
       <span className={styles.discSurface}>
         {showArtwork && title ? (
-          <DiscArtwork key={JSON.stringify([insertion.inspection.id, recordId, revision, artworkRefresh, savedArtworkRevisions.get(recordId)])}
+          <DiscArtwork key={JSON.stringify([
+            insertion.inspection.id, recordId, revision, artworkRefresh, artworkLanguageRevision, savedArtworkRevisions.get(recordId),
+          ])}
             discRecordId={recordId} subjectRevision={revision} title={title} surfaceRef={artworkSurface} />
         ) : title && <span className={styles.discTitle}>{title}</span>}
         <span className={styles.discHub} />
@@ -529,7 +532,7 @@ export function DiscIntakeCandidate() {
   const previous = multiple && selected ? adjacent(selected.id, -1) : null;
   const next = multiple && selected ? adjacent(selected.id, 1) : null;
   const unavailableTarget = overview && selection?.explicit != null && !selected;
-  const artworkProps = { artworkRefresh, savedRevisions, savedArtworkRevisions };
+  const artworkProps = { artworkRefresh, artworkLanguageRevision: overview?.artworkLanguageRevision, savedRevisions, savedArtworkRevisions };
 
   return (<>
     <main ref={main} className={styles.intake} onFocus={(event) => {

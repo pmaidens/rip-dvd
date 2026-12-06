@@ -3823,6 +3823,11 @@ h3 {
 .optical-drive-order-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .optical-drive-order button { min-block-size: 44px; scroll-margin-block: 12rem 1rem; }
 .optical-drive-order button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+#artwork-language { margin-block: 2rem; }
+#artwork-language form { display: grid; justify-items: start; gap: 0.5rem; }
+#artwork-language select { min-inline-size: min(15rem, 100%); max-inline-size: 100%; }
+#artwork-language select,
+#artwork-language button { min-block-size: 44px; scroll-margin-block: 12rem 1rem; }
 .notification-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-block: 1rem; }
 .notification-controls button:disabled { opacity: 0.5; cursor: not-allowed; }
 

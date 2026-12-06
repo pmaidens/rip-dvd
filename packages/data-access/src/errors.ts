@@ -1,5 +1,5 @@
 import type { DvdRecoveryStorageReasonCode } from "./dvd-recovery-storage-preflight.js";
-import type { OpticalDriveOrder } from "./types.js";
+import type { ArtworkLanguageSetting, OpticalDriveOrder } from "./types.js";
 
 export class RecordNotFoundError extends Error {
   constructor(recordType: string, id: string) {
@@ -34,6 +34,15 @@ export class MutationKeyConflictError extends DomainInvariantError {
   constructor() {
     super("Mutation key has already been used for different operation or inputs");
     this.name = "MutationKeyConflictError";
+  }
+}
+
+export class ArtworkLanguageRevisionChangedError extends DomainInvariantError {
+  readonly code = "ARTWORK_LANGUAGE_REVISION_CHANGED";
+
+  constructor(readonly current: ArtworkLanguageSetting) {
+    super("The saved Artwork language changed. Review the current language before saving again.");
+    this.name = "ArtworkLanguageRevisionChangedError";
   }
 }
 

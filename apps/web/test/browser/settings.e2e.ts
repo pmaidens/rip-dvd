@@ -116,6 +116,59 @@ test("shows the current archiving setting after retrying a saved change whose re
   }
 });
 
+test("reviews a stale Artwork language and retries a lost save with the original key", async ({ page }) => {
+  const other = await page.context().newPage();
+  await other.goto("/api/artwork-language");
+  async function saveFromOtherPage(language: string) {
+    return other.evaluate(async (choice) => {
+      const { revision } = await (await fetch("/api/artwork-language")).json();
+      const response = await fetch("/api/artwork-language", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mutationKey: `synthetic-browser-language-${revision}`, expectedRevision: revision, language: choice }),
+      });
+      return response.status;
+    }, language);
+  }
+
+  try {
+    await page.goto("/settings#artwork-language");
+    const region = page.getByRole("region", { name: "Artwork language" });
+    const language = region.getByLabel("Preferred language");
+    const save = region.getByRole("button", { name: "Save Artwork language" });
+    await expect(language).toHaveValue("en");
+    await language.selectOption("fr");
+    expect(await saveFromOtherPage("ja")).toBe(200);
+    await save.click();
+    await expect(region.getByRole("alert")).toContainText("Review the current language");
+    await expect(region.getByText("Saved language: Japanese")).toBeVisible();
+    await expect(language).toHaveValue("fr");
+
+    const posted: string[] = [];
+    await page.route("**/api/artwork-language", async (route) => {
+      const body = route.request().postData();
+      if (route.request().method() !== "POST" || !body) return route.continue();
+      posted.push(body);
+      if (posted.length > 1) return route.continue();
+      const status = await other.evaluate(async (input) => (await fetch("/api/artwork-language", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: input,
+      })).status, body);
+      expect(status).toBe(200);
+      await route.abort();
+    });
+    await save.click();
+    await expect(region.getByRole("alert")).toContainText("Retry the same save");
+    expect(await saveFromOtherPage("es")).toBe(200);
+    await region.getByRole("button", { name: "Retry save" }).click();
+    await expect(region.getByRole("status")).toHaveText("Artwork language refreshed.");
+    await expect(language).toHaveValue("es");
+    expect(posted).toHaveLength(2);
+    expect(posted[1]).toBe(posted[0]);
+  } finally {
+    expect(await saveFromOtherPage("en")).toBe(200);
+    await other.close();
+  }
+});
+
 for (const section of [
   { name: "Notifications", hash: "notifications", control: "Check notification status" },
   { name: "Encoding Profiles", hash: "encoding-profiles", control: "Profile key" },

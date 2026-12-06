@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
-import type { ArtworkCacheAccess, ArtworkDefaultSlot, ArtworkVersion, TmdbIdentity } from "../types.js";
+import type { ArtworkCacheAccess, ArtworkDefaultDiscoverySlot, ArtworkVersion, TmdbIdentity } from "../types.js";
 import { artworkDefaultDiscoveries, artworkPreviewDiscoveries, artworkVersions, artworkWithdrawals } from "./schema.js";
 
 function digest(value: string | Uint8Array) {
@@ -94,9 +94,10 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
     return and(eq(artworkPreviewDiscoveries.mediaType, mediaType), eq(artworkPreviewDiscoveries.tmdbId, tmdbId));
   }
 
-  function defaultSlotMatch({ mediaType, tmdbId, seasonNumber, kind }: ArtworkDefaultSlot) {
+  function defaultSlotMatch({ mediaType, tmdbId, seasonNumber, kind, preferredLanguage }: ArtworkDefaultDiscoverySlot) {
     return and(eq(artworkDefaultDiscoveries.mediaType, mediaType), eq(artworkDefaultDiscoveries.tmdbId, tmdbId),
-      eq(artworkDefaultDiscoveries.seasonNumber, seasonNumber ?? -1), eq(artworkDefaultDiscoveries.kind, kind));
+      eq(artworkDefaultDiscoveries.seasonNumber, seasonNumber ?? -1), eq(artworkDefaultDiscoveries.kind, kind),
+      eq(artworkDefaultDiscoveries.preferredLanguage, preferredLanguage));
   }
 
   return {
@@ -177,14 +178,15 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
           setWhere: lte(artworkPreviewDiscoveries.checkedAt, checkedAt),
         }).run();
     },
-    recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind }, {
+    recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind, preferredLanguage }, {
       checkedAt, result, versionId, minimumWidth, maximumWidth,
     }) {
       database.insert(artworkDefaultDiscoveries)
-        .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, checkedAt, result, versionId, minimumWidth, maximumWidth })
+        .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, preferredLanguage,
+          checkedAt, result, versionId, minimumWidth, maximumWidth })
         .onConflictDoUpdate({
           target: [artworkDefaultDiscoveries.mediaType, artworkDefaultDiscoveries.tmdbId,
-            artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind,
+            artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind, artworkDefaultDiscoveries.preferredLanguage,
             artworkDefaultDiscoveries.minimumWidth, artworkDefaultDiscoveries.maximumWidth],
           set: { checkedAt, result, versionId: versionId ?? sql`${artworkDefaultDiscoveries.versionId}` },
           setWhere: lt(artworkDefaultDiscoveries.checkedAt, checkedAt),

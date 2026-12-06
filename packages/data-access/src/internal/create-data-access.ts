@@ -93,6 +93,7 @@ import { assignDvdContentIdAlias } from "./dvd-content-id-alias.js";
 import {
   archiveRequests,
   archivingSettings,
+  artworkLanguageSettings,
   archiveJobs,
   damagePreviews,
   archiveRecoveries,
@@ -304,6 +305,7 @@ import {
   DiscIdentificationRevisionChangedError,
   InvalidDiscIdentificationCandidateError,
   OpticalDriveOrderSaveError,
+  ArtworkLanguageRevisionChangedError,
   RecordNotFoundError,
   DiscArtworkConflictError,
   StaleCatalogRevisionError,
@@ -444,6 +446,7 @@ import type {
   MediaItemKind,
   OpticalDriveId,
   OpticalDriveOrder,
+  ArtworkLanguageSetting,
   OriginalDiscArchiveId,
   RecordDvdDiscConfirmationInput,
   OriginalDiscArchive,
@@ -6432,6 +6435,14 @@ export function createDataAccessInternal(
       automaticallyArchiveInsertedDvds: archivingSettings.automaticallyArchiveInsertedDvds,
     }).from(archivingSettings).where(eq(archivingSettings.id, 1)).get();
     return row ?? { automaticallyArchiveInsertedDvds: false };
+  }
+
+  function readArtworkLanguage(reader: Pick<typeof database, "select"> = database): ArtworkLanguageSetting {
+    const setting = reader.select({
+      language: artworkLanguageSettings.language,
+      revision: artworkLanguageSettings.revision,
+    }).from(artworkLanguageSettings).where(eq(artworkLanguageSettings.id, 1)).get();
+    return { schemaVersion: 1, ...(setting ?? { language: "en", revision: 0 }) };
   }
 
   function readOpticalDriveOrderState(reader: Pick<typeof database, "select">) {
@@ -12686,6 +12697,27 @@ export function createDataAccessInternal(
           return recordMutationInvocation(
             transaction, mutationKey, operation, semanticInput, settings, now(),
           );
+        }, { behavior: "immediate" });
+      },
+    },
+    artworkLanguage: {
+      read: () => readArtworkLanguage(),
+      save({ mutationKey, expectedRevision, language }) {
+        const operation = "artwork_language.set";
+        const semanticInput = JSON.stringify({ expectedRevision, language });
+        return database.transaction((transaction) => {
+          const previous = readMutationInvocation<ArtworkLanguageSetting>(
+            transaction, mutationKey, operation, semanticInput,
+            (stored) => JSON.parse(stored) as ArtworkLanguageSetting,
+          );
+          if (previous !== undefined) return previous;
+          const current = readArtworkLanguage(transaction);
+          if (current.revision !== expectedRevision) throw new ArtworkLanguageRevisionChangedError(current);
+          const setting = { language, revision: current.revision + 1 };
+          transaction.insert(artworkLanguageSettings).values({ id: 1, ...setting })
+            .onConflictDoUpdate({ target: artworkLanguageSettings.id, set: setting }).run();
+          return recordMutationInvocation(transaction, mutationKey, operation, semanticInput,
+            { schemaVersion: 1 as const, ...setting }, now());
         }, { behavior: "immediate" });
       },
     },

@@ -4,6 +4,7 @@ import {
   type ArtworkChoice,
   type ArtworkVersion,
   type ArtworkCacheAccess,
+  type ArtworkDefaultDiscoverySlot,
   type ArtworkDefaultSlot,
   type ArtworkDiscoveryResult,
   type DataAccess,
@@ -36,7 +37,7 @@ Promise<ArtworkAvailability | null> {
 
 async function resolveAtWidth(
   cache: ArtworkCacheAccess,
-  slot: ArtworkDefaultSlot,
+  slot: ArtworkDefaultDiscoverySlot,
   width: number,
   discover: ReturnType<typeof createTmdbDefaultArtworkLookup>["download"] | undefined,
   refreshFailure: OptionsRefreshFailure | undefined,
@@ -81,7 +82,7 @@ async function resolveAtWidth(
 }
 
 async function resolveDefault(
-  cache: ArtworkCacheAccess, slot: ArtworkDefaultSlot, width: number,
+  cache: ArtworkCacheAccess, slot: ArtworkDefaultDiscoverySlot, width: number,
   discover?: ReturnType<typeof createTmdbDefaultArtworkLookup>["download"],
   refreshFailure?: OptionsRefreshFailure,
 ): Promise<ArtworkAvailability> {
@@ -121,7 +122,7 @@ function readArtworkContext(access: DataAccess, id: string | undefined, { revisi
   const { identified, subject } = review;
   const blocked = !identified ? "unidentified" : !subject ? "unlinked_subject"
     : !compositionPermitted() ? "permission_unavailable" : null;
-  const language = "en";
+  const { language } = access.artworkLanguage.read();
   const credential = blocked ? null : tmdbCredentialFromEnvironment();
   const provider = subject && credential ? createTmdbDefaultArtworkLookup(subject, credential, language) : null;
   return { ...review, language, blocked, provider, posterWidth: width === undefined ? 704 : Number(width) } as const;
@@ -193,7 +194,7 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
   }
 
   const resolveSlot = (slot: ArtworkDefaultSlot, width: number) =>
-    resolveDefault(cache, slot, width, context.provider?.download, refreshFailure);
+    resolveDefault(cache, { ...slot, preferredLanguage: language }, width, context.provider?.download, refreshFailure);
   const logoSlot = { ...subject, kind: "logo" as const };
   const resolveLogo = () => resolveSlot(logoSlot, Math.ceil(posterWidth * 0.68));
   if (choice.kind === "poster") {
@@ -205,7 +206,7 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
   async function resolveAutomaticPoster() {
     if (refreshFailure) {
       const previous = await resolvePoster(showPoster, seasonNumber,
-        (slot) => resolveDefault(cache, slot, posterWidth));
+        (slot) => resolveDefault(cache, { ...slot, preferredLanguage: language }, posterWidth));
       if (previous.state === "available") return previous;
     }
     return resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth));
@@ -314,7 +315,7 @@ async function resolvePoster(
   return resolve(showPoster);
 }
 
-export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecordId: DiscRecordId) {
+export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecordId: DiscRecordId, preferredLanguage: string) {
   if (!tmdbArtworkPermitted()) return null;
   try {
     const review = access.discArtwork.read(discRecordId);
@@ -334,7 +335,7 @@ export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecor
       }
       const poster = await resolvePoster(showPoster, seasonNumber, async (slot) => {
         // A 40 CSS pixel thumbnail can reuse a cached rendition at up to 3× density.
-        for (const version of cache.findDefaultFallbacks(slot, 120)) {
+        for (const version of cache.findDefaultFallbacks({ ...slot, preferredLanguage }, 120)) {
           if (await isUsable(version)) return availableArtwork(version);
         }
         return { state: "no_asset" };

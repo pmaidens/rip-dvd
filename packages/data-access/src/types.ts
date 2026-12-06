@@ -2781,6 +2781,12 @@ export interface ArchivingSettings {
   automaticallyArchiveInsertedDvds: boolean;
 }
 
+export interface ArtworkLanguageSetting {
+  schemaVersion: 1;
+  language: string;
+  revision: number;
+}
+
 export interface OpticalDriveOrder {
   revision: number;
   membershipToken: string;
@@ -2833,15 +2839,16 @@ export type ArtworkVersionInput = TmdbIdentity & {
 export type ArtworkVersion = ArtworkVersionInput & { versionId: string; digest: string };
 
 export type ArtworkDefaultSlot = TmdbIdentity & Pick<ArtworkVersionInput, "kind" | "seasonNumber">;
+export type ArtworkDefaultDiscoverySlot = ArtworkDefaultSlot & { preferredLanguage: string };
 export type ArtworkDiscoveryResult = "available" | "no_asset" | "unsuitable" | "withdrawn";
 export type ArtworkWidthRange = { minimumWidth: number; maximumWidth: number };
 
 export interface ArtworkCacheAccess {
   findPreview(subject: TmdbIdentity): { checkedAt: number; version: ArtworkVersion | null } | null;
-  findDefault(slot: ArtworkDefaultSlot, width: number): (ArtworkWidthRange & {
+  findDefault(slot: ArtworkDefaultDiscoverySlot, width: number): (ArtworkWidthRange & {
     checkedAt: number; result: ArtworkDiscoveryResult; version: ArtworkVersion | null;
   }) | null;
-  findDefaultFallbacks(slot: ArtworkDefaultSlot, width: number): ArtworkVersion[];
+  findDefaultFallbacks(slot: ArtworkDefaultDiscoverySlot, width: number): ArtworkVersion[];
   findVersion(versionId: string): ArtworkVersion | null;
   findPosterVersions(subject: TmdbIdentity, seasonNumber: number | null): ArtworkVersion[];
   isWithdrawn(providerAssetId: string): boolean;
@@ -2851,7 +2858,7 @@ export interface ArtworkCacheAccess {
   readFile(versionId: string): Promise<{ bytes: Buffer; contentType: ArtworkImageContentType } | null>;
   recordPreviewDiscovery(subject: TmdbIdentity, checkedAt: number, versionId: string | null): void;
   recordDefaultDiscovery(
-    slot: ArtworkDefaultSlot,
+    slot: ArtworkDefaultDiscoverySlot,
     discovery: ArtworkWidthRange & { checkedAt: number; result: ArtworkDiscoveryResult; versionId: string | null },
   ): void;
   publishVersion(input: ArtworkVersionInput, bytes: Uint8Array): Promise<ArtworkVersion>;
@@ -3532,6 +3539,10 @@ export interface DataAccess {
   readonly archivingSettings: {
     read(): ArchivingSettings;
     set(input: ArchivingSettings & { mutationKey: string }): ArchivingSettings;
+  };
+  readonly artworkLanguage: {
+    read(): ArtworkLanguageSetting;
+    save(input: { mutationKey: string; expectedRevision: number; language: string }): ArtworkLanguageSetting;
   };
   readonly opticalDriveOrder: OpticalDriveOrderAccess;
   readonly discCatalog: DiscCatalogAccess;

@@ -537,16 +537,17 @@ async function observeDiscIntake(
 
 export async function readDiscIntakeOverview(access: DataAccess, ownership?: ArchiveImageOwnership, signal?: AbortSignal) {
   const { overview } = await observeDiscIntake(access, true, ownership, signal);
+  const { language, revision: artworkLanguageRevision } = access.artworkLanguage.read();
   const drives = await Promise.all(overview.drives.map(async (drive) => {
     if (!("lastOutcome" in drive)) return drive;
     const { lastOutcome, ...observation } = drive;
     if (!lastOutcome) return { ...observation, lastOutcome: null };
     const { discRecordId, ...outcome } = lastOutcome;
-    const artwork = discRecordId ? await readCachedDiscOutcomeArtwork(access, discRecordId) : null;
+    const artwork = discRecordId ? await readCachedDiscOutcomeArtwork(access, discRecordId, language) : null;
     return { ...observation, lastOutcome: { ...outcome, artwork } };
   }));
   signal?.throwIfAborted();
-  return { ...overview, drives };
+  return { ...overview, artworkLanguageRevision, drives };
 }
 
 export async function readPreviousDiscs(access: DataAccess, cursor?: string, ownership?: ArchiveImageOwnership, signal?: AbortSignal) {

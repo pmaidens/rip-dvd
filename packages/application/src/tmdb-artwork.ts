@@ -217,7 +217,8 @@ export function createTmdbDefaultArtworkLookup(
     if (!Array.isArray(images)) throw new Error("Invalid TMDB artwork candidates.");
     if (images.length === 0) return [];
     const original = seasonNumber == null ? selected.original_language : (await read(resource))?.original_language;
-    return rankedImages(images, [preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"], includeOtherLanguages);
+    const languages = new Set([preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"]);
+    return rankedImages(images, [...languages], includeOtherLanguages);
   }
 
   async function download(

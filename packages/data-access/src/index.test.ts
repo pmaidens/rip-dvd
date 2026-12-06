@@ -10097,10 +10097,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 33",
+          "select name from __drizzle_migrations order by id desc limit 34",
         )
         .all(),
       ).toEqual([
+        { name: "20261206042255_artwork-language" },
         { name: "20261206021904_disc-artwork-preferences" },
         { name: "20261206003002_disc-intake-artwork" },
         { name: "20261206000939_disc-identification-lookup" },

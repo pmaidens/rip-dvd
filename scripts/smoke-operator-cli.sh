@@ -251,6 +251,17 @@ printf '%s\n' "$archiving_readback" | assert_json_fields 'automaticallyArchiveIn
 archiving_disabled="$(invoke archiving-settings set --key synthetic-smoke-archiving-off --enabled false)"
 printf '%s\n' "$archiving_disabled" | assert_json_fields 'automaticallyArchiveInsertedDvds=false'
 
+printf '%s\n' "$(invoke artwork-language get)" | assert_json_fields 'schemaVersion=1' 'language=en' 'revision=0'
+language_review='{"expectedRevision":0,"language":"fr"}'
+language_receipt="$(invoke artwork-language set --key synthetic-smoke-language --json "$language_review")"
+printf '%s\n' "$language_receipt" | assert_json_fields 'language=fr' 'revision=1'
+printf '%s\n' "$(invoke artwork-language get)" | assert_json_fields 'language=fr' 'revision=1'
+printf '%s\n' "$(invoke artwork show "$record_id" --subject-revision 3)" |
+  assert_json_fields 'choice.language=fr' 'poster.state=permission_unavailable'
+invoke artwork-language set --key synthetic-smoke-language-reset --json '{"expectedRevision":1,"language":"en"}' >/dev/null
+test "$(invoke artwork-language set --key synthetic-smoke-language --json "$language_review")" = "$language_receipt"
+printf '%s\n' "$(invoke artwork-language get)" | assert_json_fields 'language=en' 'revision=2'
+
 claim_inventory="$(invoke inspect encode-jobs)"
 printf '%s\n' "$claim_inventory" | assert_json_fields 'schemaVersion=1' 'kind=encode-jobs' 'items.length=0'
 

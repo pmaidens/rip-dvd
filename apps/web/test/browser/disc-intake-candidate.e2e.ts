@@ -84,7 +84,8 @@ function snapshot({
   middle?: unknown; enabled?: boolean; connected?: boolean; selectedPresentation?: Presentation; counts?: DiscIntakeOverview["counts"];
 } = {}): DiscIntakeOverview {
   // Fixtures model responses over the wire, including opaque public IDs.
-  return { schemaVersion: 1, observedAt, driveOrderRevision: 0, counts, previousDiscs: { totalCount: 0, listRevision: "synthetic-empty" }, drives: [
+  return { schemaVersion: 1, observedAt, driveOrderRevision: 0, artworkLanguageRevision: 0,
+    counts, previousDiscs: { totalCount: 0, listRevision: "synthetic-empty" }, drives: [
     { id: "synthetic-a", name: "Optical Drive (drive 1)", hardwareName: null,
       configuration: { enabled: false }, connection: { state: "disconnected", lastSeenAt: observedAt }, insertion: unknown, presentation: disabled },
     { id: "synthetic-b", name: "Optical Drive (drive 2)", hardwareName: "Synthetic DVD drive",

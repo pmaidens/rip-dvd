@@ -9,6 +9,9 @@ import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.
 const poster = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mMwqiwEAAH9AR1GV+5fAAAAAElFTkSuQmCC", "base64",
 );
+const transparentLogo = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEUlEQVR4nGNgAIL/J1L+g2gAFNADKzRPyPgAAAAASUVORK5CYII=", "base64",
+);
 
 function image(file_path: string, iso_639_1: string | null, vote_average = 7, vote_count = 10, width = 1000) {
   return { file_path, iso_639_1, vote_average, vote_count, width, height: width * 1.5 };
@@ -31,6 +34,95 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+
+it("reevaluates cached automatic art for the shared language and keeps pinned and generic choices", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const access = fixture.openAccess();
+  vi.stubEnv("TMDB_API_TOKEN", "synthetic-artwork-language-token");
+  vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
+  vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
+  let providerAvailable = true;
+  let posters = [
+    image("/english.png", "en", 10), image("/untagged.png", null, 9), image("/original.png", "ja", 8),
+    image("/french.png", "fr", 5),
+  ];
+  vi.stubGlobal("fetch", async (input: URL | string) => {
+    const url = new URL(input);
+    if (!providerAvailable) return new Response(null, { status: 503 });
+    if (url.pathname === "/3/movie/30") return Response.json({ original_language: "ja", images: {
+      posters, logos: [image("/english-logo.png", "en"), image("/french-logo.png", "fr")],
+    } });
+    if (url.pathname === "/3/configuration") return Response.json({ images: {
+      secure_base_url: "https://image.tmdb.org/t/p/", poster_sizes: ["w780", "original"], logo_sizes: ["w500", "original"],
+    } });
+    if (url.hostname === "image.tmdb.org") {
+      const bytes = url.pathname.endsWith("-logo.png") ? transparentLogo : poster;
+      return new Response(new Uint8Array(bytes), { headers: { "Content-Type": "image/png" } });
+    }
+    throw new Error("Unexpected synthetic provider URL");
+  });
+
+  const changeLanguage = async (expectedRevision: number, language: string) => {
+    expect(await fixture.run(["artwork-language", "set", "--key", `synthetic-language-${language}`, "--json",
+      JSON.stringify({ expectedRevision, language })])).toMatchObject({
+      exitCode: 0, result: { language, revision: expectedRevision + 1 },
+    });
+  };
+  try {
+    const title = "The Synthetic Observatory";
+    access.catalog.createMediaItem({ kind: "movie", title, tmdbIdentity: { mediaType: "movie", tmdbId: 30 } });
+    const recordIds = [];
+    for (const name of ["automatic", "pinned", "generic"]) {
+      const id = inspectSyntheticDvd(access, { driveName: name, volumeLabel: `SYNTHETIC ${name}` }).inspection.discRecordId!;
+      await selectSubject(fixture, id, title);
+      recordIds.push(id);
+    }
+    const [automatic, pinned, generic] = recordIds;
+    const show = (id = automatic!) => fixture.run(["artwork", "show", id]);
+    const english = await show();
+    expect(english).toMatchObject({ exitCode: 0, result: {
+      poster: { provenance: { language: "en" } }, logo: { provenance: { language: "en" } },
+    } });
+    const { rendered: { posterVersionId: versionId } } = english.result as { rendered: { posterVersionId: string } };
+    const review = { expectedSubjectRevision: 1, expectedArtworkRevision: 0 };
+    expect(await fixture.run(["artwork", "select", pinned!, "--key", "synthetic-language-pin", "--json",
+      JSON.stringify({ ...review, versionId })])).toMatchObject({ exitCode: 0, result: { choice: { kind: "poster", versionId } } });
+    expect(await fixture.run(["artwork", "use-generic", generic!, "--key", "synthetic-language-generic", "--json",
+      JSON.stringify(review)])).toMatchObject({ exitCode: 0, result: { choice: { kind: "generic" } } });
+
+    await changeLanguage(0, "fr");
+    const french = await show();
+    expect(french).toMatchObject({ exitCode: 0, result: {
+      choice: { kind: "default", language: "fr" }, artworkRevision: 0,
+      poster: { provenance: { language: "fr" } }, logo: { provenance: { language: "fr" } },
+    } });
+    expect(await show(pinned)).toMatchObject({ exitCode: 0, result: {
+      choice: { kind: "poster", versionId }, rendered: { posterVersionId: versionId }, artworkRevision: 1,
+      logo: { provenance: { language: "fr" } },
+    } });
+    expect(await show(generic)).toMatchObject({ exitCode: 0, result: {
+      choice: { kind: "generic" }, artworkRevision: 1, fallbackReason: "generic",
+    } });
+    expect(await fixture.run(["disc-identification", "show", automatic!])).toMatchObject({
+      exitCode: 0, result: { identity: { title } },
+    });
+
+    providerAvailable = false;
+    expect(await show()).toEqual(french);
+    providerAvailable = true;
+    await changeLanguage(1, "de");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: null } } } });
+    posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== null);
+    await changeLanguage(2, "it");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "ja" } } } });
+    posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== "ja");
+    await changeLanguage(3, "es");
+    expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "en" } } } });
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
 });
 
 it("chooses the ranked Movie poster and reuses the permitted version across records and revisits", async () => {
@@ -167,9 +259,6 @@ it("uses a selected TV Season poster with a transparent Show logo and falls back
   vi.stubEnv("TMDB_ARTWORK_PERMISSION", "true");
   vi.stubEnv("TMDB_ARTWORK_COMPOSITION_PERMISSION", "true");
   vi.stubEnv("TMDB_API_KEY", "");
-  const transparentLogo = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAAEUlEQVR4nGNgAIL/J1L+g2gAFNADKzRPyPgAAAAASUVORK5CYII=", "base64",
-  );
   let showStatus = 429;
   let showPosterRateLimited = false;
   let seasonThreeDiscoveries = 0;
