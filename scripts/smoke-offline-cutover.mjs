@@ -223,11 +223,7 @@ async function stop(images, stack, libraries) {
     UNION ALL SELECT id FROM disc_identification_lookups WHERE is_current = 1 AND state IN ('pending', 'searching')
     UNION ALL SELECT id FROM notification_deliveries WHERE status IN ('queued', 'retrying') OR claim_token IS NOT NULL
   `);
-  if (stack.running["notification-worker"]) {
-    await waitForReady(stack.running["notification-worker"], () => readClaims().length === 0);
-  } else {
-    assert.deepEqual(readClaims(), []);
-  }
+  await waitForReady(stack.running["notification-worker"], () => readClaims().length === 0);
   assertSettled(stack);
   const ids = Object.values(stack.running);
   for (const id of ids) assert.equal(inspect(id).State.Running, true, "A runtime exited before the planned shutdown.");
@@ -499,6 +495,7 @@ async function verifyArtwork(candidate, stack, libraries, recordId) {
   assert.deepEqual(restored.choice, pin);
   state("offline");
   assert.deepEqual(webJson(stack.running.web, media.url, { digest: true }), expectedMedia);
+  await start(candidate, stack, libraries, ["notification-worker"]);
   await stop(candidate, stack, libraries);
   console.log("Verified pinned artwork after restart, outage, missing bytes and digest-matched restoration with ordinary intake.");
 }
