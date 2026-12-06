@@ -29,6 +29,10 @@ const selectionKey = "rip-dvd.disc-intake.drive";
 const focusKey = "discIntakeFocus";
 const previousCursorKey = "discIntakePreviousCursor";
 
+function isWorkflowLinkFocus(key: string) {
+  return key.startsWith("cataloging:") || key.startsWith("archive-review:");
+}
+
 function rememberedDrive() {
   try { return sessionStorage.getItem(selectionKey) ?? localStorage.getItem(selectionKey); }
   catch { return null; }
@@ -322,9 +326,9 @@ export function DiscIntakeCandidate() {
     watcher.current = watchDiscIntake({
       onOverview(snapshot) {
         const focused = document.activeElement;
-        if (focused instanceof HTMLElement && (driveStrip.current?.contains(focused) ||
-          focused.dataset.intakeFocus?.startsWith("outcome:"))) {
-          focusToRestore.current ??= focused.dataset.intakeFocus ?? null;
+        const focus = focused instanceof HTMLElement ? focused.dataset.intakeFocus : undefined;
+        if (focus && (driveStrip.current?.contains(focused) || focus.startsWith("outcome:") || isWorkflowLinkFocus(focus))) {
+          focusToRestore.current ??= focus;
         }
         if (focused instanceof HTMLElement && focused === identifyButton.current) {
           const { discRecordId, identificationDriveId: driveId } = focused.dataset;
@@ -385,7 +389,7 @@ export function DiscIntakeCandidate() {
     if (!overview || !selection || !focusToRestore.current) return;
     const key = focusToRestore.current;
     const recordReturn = key.startsWith("inspection:") || key.startsWith("archive:") || key.startsWith("outcome:") ||
-      key.startsWith("cataloging:") || key.startsWith("identification:") || key.startsWith("archive-review:");
+      key.startsWith("identification:") || isWorkflowLinkFocus(key);
     if (recordReturn && lastKnown) return;
     focusToRestore.current = null;
     const control = Array.from(main.current?.querySelectorAll<HTMLElement>("[data-intake-focus]") ?? [])
@@ -663,7 +667,8 @@ export function DiscIntakeCandidate() {
           />
           {inspection && (
             <div className={styles.inspectionLinks}>
-              <DiscCatalogLink cataloging={insertion?.cataloging} driveId={selected.id} rememberFocus={rememberFocus} />
+              <DiscCatalogLink key={insertion?.cataloging?.discRecordId} cataloging={insertion?.cataloging}
+                driveId={selected.id} rememberFocus={rememberFocus} />
               <Link href={inspectionHref(inspection.id, { driveId: selected.id })}
                 onNavigate={() => rememberFocus(inspectionReturnFocus(inspection.id))}
                 data-intake-focus={inspectionReturnFocus(inspection.id)}>View details</Link>
@@ -674,7 +679,7 @@ export function DiscIntakeCandidate() {
               onNavigate={() => rememberFocus(`archive:${request.id}`)} data-intake-focus={`archive:${request.id}`}>View Archive Request</Link>}
             {archive && <Link href={archiveDetailHref("original-disc-archives", archive.id, { driveId: selected.id })}
               onNavigate={() => rememberFocus(`archive:${archive.id}`)} data-intake-focus={`archive:${archive.id}`}>View Original Disc Archive</Link>}
-            {archive && reviewFocus && <Link href={archiveReviewHref(archive.id, selected.id)}
+            {archive && reviewFocus && <Link key={archive.id} href={archiveReviewHref(archive.id, { driveId: selected.id, fromIntake: true })}
               onNavigate={() => rememberFocus(reviewFocus)} data-intake-focus={reviewFocus}>Review archive</Link>}
           </div>}
           {lastOutcome && outcomeFocus && (

@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
-import { archiveReviewHref, archiveReviewReturnFocus, candidateHref } from "../lib/disc-inspection-navigation";
+import { archiveDetailHref, archiveDetailOptions, archiveReviewHref, archiveReviewReturnFocus, candidateHref } from "../lib/disc-inspection-navigation";
 import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
@@ -462,12 +462,13 @@ function FreshArchiveRequest({ id, activeRequestId, disabled, refresh }: {
 
 export function ArchiveReviewDetails({ id }: { id: string }) {
   const encodedId = encodeURIComponent(id);
-  const archiveHref = `/discs/archives/${encodedId}`;
   const api = `/api/archive-reviews/${encodedId}`;
   const heading = useRef<HTMLHeadingElement>(null);
   const params = useSearchParams();
-  const driveId = params.get("drive") || undefined;
-  const href: ReviewHref = (query) => archiveReviewHref(id, driveId, query);
+  const options = archiveDetailOptions(params);
+  const fromIntake = params.get("from") === "intake";
+  const archiveHref = archiveDetailHref("original-disc-archives", id, options);
+  const href: ReviewHref = (query) => archiveReviewHref(id, { ...options, fromIntake }, query);
   const collection = params.get("evidence");
   const historyId = params.get("historyId") ?? undefined;
   const previewId = params.get("previewId") ?? undefined;
@@ -480,7 +481,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
     <header className={styles.header}>
       <h1 ref={heading} tabIndex={-1}>Archive Review</h1>
       <div className={styles.controls}>
-        {driveId && <Link href={candidateHref(driveId, archiveReviewReturnFocus(id))}>Back to Disc intake</Link>}
+        {fromIntake && <Link href={candidateHref(options.driveId, archiveReviewReturnFocus(id))}>Back to Disc intake</Link>}
         <Link href={archiveHref}>Back to Original Disc Archive</Link>
       </div>
     </header>

@@ -222,7 +222,7 @@ test("opens the particular saved archive from intake before Cataloging and resto
     const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
     const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
     const variant = info.project.name;
-    const driveName = "Synthetic Beacon drive";
+    const driveName = `Synthetic Beacon drive ${variant}`;
     const drive = access.catalog.upsertOpticalDrive({
       devicePath: `/dev/synthetic-beacon-${variant}`, displayName: driveName, isEnabled: true, isPresent: true,
     });
@@ -242,7 +242,8 @@ test("opens the particular saved archive from intake before Cataloging and resto
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
     });
     const href = `/discs/archives/${originalDiscArchiveId}/review`;
-    await expect(reviewLink).toHaveAttribute("href", `${href}?drive=${drive.id}`);
+    const intakeReview = `${href}?drive=${drive.id}&from=intake`;
+    await expect(reviewLink).toHaveAttribute("href", intakeReview);
     await reviewLink.focus();
     await capture(page, `intake-archive-action-${variant}`);
     if (variant === "desktop") {
@@ -253,7 +254,7 @@ test("opens the particular saved archive from intake before Cataloging and resto
     }
     await reviewLink.press("Enter");
     await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeFocused();
-    await expect(page).toHaveURL(`${href}?drive=${drive.id}`);
+    await expect(page).toHaveURL(intakeReview);
     await expect(page.getByText("Playback binding requires a completed Disc Catalog.")).toBeVisible();
     await capture(page, `intake-archive-review-${variant}`);
     await page.goBack();
@@ -268,15 +269,24 @@ test("opens the particular saved archive from intake before Cataloging and resto
     await expect(page.getByText("No disc inserted", { exact: true })).toBeVisible();
     await expect(reviewLink).toHaveCount(0);
 
-    await page.getByRole("region", { name: "Last outcome" }).getByRole("link", { name: "View details" }).click();
+    const lastOutcome = page.getByRole("region", { name: "Last outcome" }).getByRole("link", { name: "View details" });
+    await lastOutcome.click();
     const retainedReview = page.getByRole("link", { name: "Open Archive Review" });
-    await expect(retainedReview).toHaveAttribute("href", href);
+    const context = new URLSearchParams({ drive: drive.id, focus: `outcome:original-disc-archives:${originalDiscArchiveId}` });
+    const retainedHref = `${href}?${context}`;
+    await expect(retainedReview).toHaveAttribute("href", retainedHref);
     await expect(page.getByRole("button", { name: "Identify disc", exact: true })).toBeVisible();
+    await retainedReview.click();
+    await expect(page).toHaveURL(retainedHref);
+    await page.getByRole("link", { name: "Back to Original Disc Archive" }).click();
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(lastOutcome).toBeFocused();
+    await lastOutcome.press("Enter");
     await page.getByRole("link", { name: "View Archive Request" }).click();
     await expect(page).toHaveURL((url) => url.pathname === `/discs/requests/${archiveRequest.id}`);
-    await expect(retainedReview).toHaveAttribute("href", href);
+    await expect(retainedReview).toHaveAttribute("href", retainedHref);
     await retainedReview.click();
-    await expect(page).toHaveURL(href);
+    await expect(page).toHaveURL(retainedHref);
 
     const navigation = page.getByRole("navigation", { name: "Primary navigation" });
     for (const [name, url] of [

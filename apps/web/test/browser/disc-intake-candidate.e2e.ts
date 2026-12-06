@@ -251,6 +251,35 @@ test("keeps selection and focus through empty, replacement, disconnection, refre
   await expect(page).toHaveURL("/discs");
 });
 
+test("returns focus to the drive heading when a replacement changes a focused workflow target", async ({ page }) => {
+  function savedDisc(label: string, suffix: string) {
+    const discRecordId = `synthetic-disc-record-${suffix}`;
+    return snapshot({ middle: {
+      ...terminal, label,
+      discRecord: { state: "associated", id: discRecordId },
+      cataloging: { discRecordId, actions: { view: true } },
+      originalDiscArchive: { ...terminal.originalDiscArchive, id: `synthetic-archive-${suffix}` },
+    }, selectedPresentation: historical });
+  }
+  const first = savedDisc("Synthetic first saved disc", "first");
+  const second = savedDisc("Synthetic second saved disc", "second");
+  const backend = await controlObservations(page, first);
+  await page.goto(`${candidate}?drive=synthetic-b`);
+  await backend.waitForSources(1);
+  const catalog = page.getByRole("link", { name: "View Disc Catalog", exact: true });
+  const archive = page.getByRole("link", { name: "Review archive", exact: true });
+  await expect(catalog).toHaveAttribute("href", "/catalog/discs/synthetic-disc-record-first?drive=synthetic-b");
+  await catalog.focus();
+  await backend.observe(second);
+  await expect(catalog).toHaveAttribute("href", "/catalog/discs/synthetic-disc-record-second?drive=synthetic-b");
+  await expect(selected(page, 2)).toBeFocused();
+  await expect(archive).toHaveAttribute("href", "/discs/archives/synthetic-archive-second/review?drive=synthetic-b&from=intake");
+  await archive.focus();
+  await backend.observe(first);
+  await expect(archive).toHaveAttribute("href", "/discs/archives/synthetic-archive-first/review?drive=synthetic-b&from=intake");
+  await expect(selected(page, 2)).toBeFocused();
+});
+
 test("honors explicit links over per-tab memory and handles absent, single and zero drives", async ({ page, context }) => {
   const backend = await controlObservations(page);
   await page.goto(candidate);

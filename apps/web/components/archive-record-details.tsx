@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
-import { archiveDetailHref, archiveDetailOrigin, archiveReviewHref, candidateHref, inspectionHref, type ArchiveDetailKind } from "../lib/disc-inspection-navigation";
+import { archiveDetailHref, archiveDetailOptions, archiveReviewHref, candidateHref, inspectionHref, type ArchiveDetailKind } from "../lib/disc-inspection-navigation";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { ArchiveJobTimingDisplay } from "./archive-job-timing";
 import { ArchiveRecoveryControls } from "./archive-recovery-controls";
@@ -137,12 +137,8 @@ function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, h
 
 export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDetailKind }) {
   const params = useSearchParams();
-  const attemptId = params.get("attempt") || undefined;
-  const driveId = params.get("drive") || undefined;
-  const origin = archiveDetailOrigin(params.get("from"));
-  const previousCursor = params.get("previousCursor") ?? undefined;
-  const focus = params.get("focus") || undefined;
-  const routeOptions = { driveId, origin, focus, previousCursor };
+  const { attemptId, ...routeOptions } = archiveDetailOptions(params);
+  const { driveId, origin, focus, previousCursor } = routeOptions;
   const inspectionDetails = (inspectionId: string) => inspectionHref(inspectionId, routeOptions);
   const subject = kind === "archive-requests" ? "Archive Request" : "Original Disc Archive";
   const read = useDiscIntakeRead<{ item: ArchiveRequestSummary | OriginalArchiveSummary }>(
@@ -191,7 +187,9 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
       {item.identificationAction && <IdentifyCatalogDisc id={item.identificationAction.discRecordId} label={item.label}
         editing={item.identificationAction.action === "edit"} intake={{ driveId, refresh: read.reload }} />}
       <DiscCatalogLink cataloging={item.cataloging} driveId={driveId} />
-      {archiveId && <Link href={archiveReviewHref(archiveId)}>Open Archive Review</Link>}
+      {archiveId && <Link href={archiveReviewHref(archiveId, {
+        ...routeOptions, attemptId: kind === "original-disc-archives" ? attemptId : undefined,
+      })}>Open Archive Review</Link>}
     </div>}
 
     {kind === "archive-requests" && <DiscIntakeActions

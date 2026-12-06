@@ -26,27 +26,42 @@ export function candidateHref(driveId: string | undefined, focus: string, previo
 export type ArchiveDetailKind = "archive-requests" | "original-disc-archives";
 export type ArchiveDetailOrigin = "overview" | "discs" | "notifications";
 
-export function archiveDetailHref(kind: ArchiveDetailKind, id: string, {
-  attemptId, driveId, origin, focus, previousCursor,
-}: {
+type ArchiveDetailOptions = {
   attemptId?: string;
   driveId?: string;
   origin?: ArchiveDetailOrigin;
   focus?: string;
   previousCursor?: string;
-} = {}) {
-  const params = new URLSearchParams();
+};
+
+function archiveNavigationParams({ attemptId, driveId, origin, focus, previousCursor }: ArchiveDetailOptions, query?: Record<string, string>) {
+  const params = new URLSearchParams(query);
   if (attemptId) params.set("attempt", attemptId);
   if (driveId) params.set("drive", driveId);
   if (origin) params.set("from", origin);
   if (focus) params.set("focus", focus);
   if (previousCursor) params.set("previousCursor", previousCursor);
+  return params;
+}
+
+export function archiveDetailHref(kind: ArchiveDetailKind, id: string, options: ArchiveDetailOptions = {}) {
+  const params = archiveNavigationParams(options);
   const segment = kind === "archive-requests" ? "requests" : "archives";
   return `/discs/${segment}/${encodeURIComponent(id)}${params.size ? `?${params}` : ""}`;
 }
 
 export function archiveDetailOrigin(value: string | null): ArchiveDetailOrigin | undefined {
   if (value === "overview" || value === "discs" || value === "notifications") return value;
+}
+
+export function archiveDetailOptions(params: Pick<URLSearchParams, "get">): ArchiveDetailOptions {
+  return {
+    attemptId: params.get("attempt") || undefined,
+    driveId: params.get("drive") || undefined,
+    origin: archiveDetailOrigin(params.get("from")),
+    focus: params.get("focus") || undefined,
+    previousCursor: params.get("previousCursor") ?? undefined,
+  };
 }
 
 export function intakeTargetHref(
@@ -73,9 +88,10 @@ export function identificationReturnFocus(id: string) {
   return `identification:${id}`;
 }
 
-export function archiveReviewHref(id: string, driveId?: string, query?: Record<string, string>) {
-  const params = new URLSearchParams(query);
-  if (driveId) params.set("drive", driveId);
+export function archiveReviewHref(id: string, { fromIntake, ...options }: ArchiveDetailOptions & { fromIntake?: boolean } = {},
+  query?: Record<string, string>) {
+  const params = archiveNavigationParams(options, query);
+  if (fromIntake) params.set("from", "intake");
   return `/discs/archives/${encodeURIComponent(id)}/review${params.size ? `?${params}` : ""}`;
 }
 
