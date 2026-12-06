@@ -82,6 +82,10 @@ test("confirms archive-only and reopens after recovering a lost response", async
     await expect(page.getByText("Archive-only decision recorded.", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Reopen Archive Review" })).toBeVisible();
 
+    await page.getByText("Decision history", { exact: true }).click();
+    const history = page.getByRole("group", { name: "Decision history", exact: true });
+    await expect(history.getByText("Keep archive only", { exact: true })).toHaveCount(1);
+
     const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
     if (capture && info.project.name === "desktop") {
       await page.screenshot({ path: resolve(capture, "archive-review-archive-only.png"), fullPage: true, animations: "disabled" });
@@ -90,8 +94,6 @@ test("confirms archive-only and reopens after recovering a lost response", async
     await page.getByRole("button", { name: "Reopen Archive Review" }).click();
     await dialog.getByRole("button", { name: "Confirm decision" }).click();
     await expect(page.getByText("Archive Review reopened.", { exact: true })).toBeVisible();
-    await page.getByText("Decision history", { exact: true }).click();
-    const history = page.getByRole("group", { name: "Decision history", exact: true });
     await expect(history.getByText("Keep archive only", { exact: true })).toHaveCount(1);
     await expect(history.getByText("Reopen Archive Review", { exact: true })).toHaveCount(1);
   } finally {

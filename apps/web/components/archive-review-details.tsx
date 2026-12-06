@@ -149,7 +149,9 @@ type RecordedHistoryPage = Exclude<ArchiveReviewHistory, RecoveryHistoryPage>;
 type RangePage = Extract<ArchiveReviewDamage, { collection: "source-ranges" }>;
 type TitleEvidencePage = Extract<ArchiveReviewDamage, { collection: "title-assessments"; scope: "recorded" }>;
 
-function ReviewHistory({ api, href, hasRecovery }: { api: string; href: string; hasRecovery: boolean }) {
+function ReviewHistory({ api, href, hasRecovery, reviewRevision }: {
+  api: string; href: string; hasRecovery: boolean; reviewRevision: string;
+}) {
   const collections = [
     { value: "checkpoints", label: "Checkpoint history", evidence: "source-ranges" },
     { value: "structural-assessments", label: "Structural Assessment history", evidence: "structure" },
@@ -170,7 +172,8 @@ function ReviewHistory({ api, href, hasRecovery }: { api: string; href: string; 
       </DetailHistoryPage>
     </EvidenceDisclosure>}
     {collections.map(({ value, label, evidence }) => <EvidenceDisclosure key={value} label={label}>
-      <DetailHistoryPage<RecordedHistoryPage> url={`${api}/history?collection=${value}`} label={label} refreshable>
+      <DetailHistoryPage<RecordedHistoryPage> url={`${api}/history?collection=${value}`} label={label} refreshable
+        binding={value === "decisions" ? reviewRevision : undefined}>
         {({ items }) => <ol className={styles.items}>
           {items.map((item) => <li className={styles.attempt} key={item.id}>
             <strong>{item.decision ? actionLabels[item.decision.choice] : `Checkpoint ${item.revision}`}</strong>
@@ -314,7 +317,8 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
           View Disc Catalog data
         </Link>}
       </section>
-      <ReviewHistory key={review.expected.archiveReviewRevision} api={api} href={href} hasRecovery={review.recovery !== null} />
+      <ReviewHistory api={api} href={href} hasRecovery={review.recovery !== null}
+        reviewRevision={review.expected.archiveReviewRevision} />
     </>}
   </main>;
 }

@@ -72,19 +72,22 @@ interface HistoryResult {
   nextCursor: string | null;
 }
 
-export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempts = false, refreshable = false, empty, renderEmpty = false, children }: {
+export function DetailHistoryPage<T extends HistoryResult>({ url, label, attempts = false, refreshable = false, empty, renderEmpty = false, binding, children }: {
   url: string;
   label: string;
   attempts?: boolean;
   refreshable?: boolean;
   empty?: string;
   renderEmpty?: boolean;
+  binding?: string;
   children: (page: T, lastKnown: boolean) => ReactNode;
 }) {
   const [cursor, setCursor] = useState<string>();
   const region = useRef<HTMLDivElement>(null);
   const pageUrl = cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url;
-  const read = useDiscIntakeRead<T>(pageUrl, attempts ? { intervalMs: 3000, pinUrl: pinAttemptPage } : undefined);
+  const read = useDiscIntakeRead<T>(pageUrl, {
+    binding, ...(attempts ? { intervalMs: 3000, pinUrl: pinAttemptPage } : {}),
+  });
   const page = read.value;
   const lastKnown = page !== undefined && (read.pending || read.error === "temporary");
 
