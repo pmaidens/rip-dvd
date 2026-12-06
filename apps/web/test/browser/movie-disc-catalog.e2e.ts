@@ -1,8 +1,10 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+
+import { recordArchiveContentId } from "./archive-content-fixture";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
 
@@ -141,12 +143,17 @@ test("reuses an extra and saves overlapping chapters after reviewing the coverag
     await form.getByLabel("Last chapter").fill("4");
     await form.getByRole("button", { name: "Save draft" }).click();
     await expect(page.getByRole("region", { name: "Draft dispositions" }).first()).toContainText("Synthetic River Interview · Chapters 2–4");
+    const archivePath = resolve(browserDataRoot, "originals", `synthetic-river-${info.project.name}.iso`);
+    const image = Buffer.alloc(4096);
+    image.write(`Synthetic Movie archive ${info.project.name}`);
+    writeFileSync(archivePath, image);
     const { originalDiscArchiveId: archiveId } = access.archiveJobs.publish(job, {
-      archivePath: resolve(browserDataRoot, "originals", `synthetic-river-${info.project.name}.iso`), sizeBytes: 4096,
+      archivePath, sizeBytes: image.length,
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-river-archive"),
-      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(image.length),
     });
     if (!archiveId) throw new Error("Missing synthetic saved archive");
+    await recordArchiveContentId(resolve(browserDataRoot, "rip-dvd.sqlite"), archiveId, image);
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
     await page.getByRole("link", { name: "Resume Cataloging" }).click();
     await expect(page.getByRole("link", { name: "View saved archive" })).toHaveAttribute("href", `/discs/archives/${archiveId}`);
