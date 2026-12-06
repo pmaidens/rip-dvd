@@ -52,7 +52,9 @@ test("finds a historical Encode Job from a migrated Disc Selection", async ({ pa
     const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
     if (capture) {
       mkdirSync(capture, { recursive: true });
-      await page.screenshot({ path: resolve(capture, `legacy-disc-selection-${info.project.name}.png`), fullPage: true, animations: "disabled" });
+      await page.locator("section[aria-labelledby='archive-review-history']").screenshot({
+        path: resolve(capture, `legacy-disc-selection-${info.project.name}.png`), animations: "disabled",
+      });
     }
     await selections.getByRole("link", { name: `View Encode Job ${job.id}` }).click();
     const jobs = page.getByRole("group", { name: "Encode Job history" });

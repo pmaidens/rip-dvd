@@ -68,9 +68,10 @@ export function legacyArchiveLayout(reader: Reader, archive: Archive, sourceJobI
   if (!fingerprint) return null;
   const recordedMap = detected && detected.detectedAt <= archive.archivedAt && detected.fingerprint === fingerprint
     ? decodeDvdTitleMap(detected.scanData) : null;
+  const matchingOriginal = comparableOriginal === fingerprint ? originalMap : null;
   return {
     fingerprint,
-    titles: originalMap?.titles ?? (recordedMap?.contentId === fingerprint ? recordedMap.titles : []),
+    titles: matchingOriginal?.titles ?? (recordedMap?.contentId === fingerprint ? recordedMap.titles : []),
     originalInspection: comparableOriginal ? original?.inspection.id : undefined,
     originalJobId: original?.jobId,
     inspectionCapacity: original?.inspection.mediaCapacityBytes ?? null,
@@ -137,7 +138,7 @@ export function readLegacyPlayback(
       inspectedTitleNumber: selection.titleNumber, observedChapterCount: title.chapters,
       playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
         proofId: original.originalJobId },
-      path: catalogDigest(["full-copy", title]),
+      path: "original_full_copy",
     };
   }
   if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;

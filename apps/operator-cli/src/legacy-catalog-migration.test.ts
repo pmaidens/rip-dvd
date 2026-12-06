@@ -94,6 +94,31 @@ function legacyEvidence(path: string) {
   });
 }
 
+it("does not use an unrelated inspection scan to construct a historical layout", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const { access, movie, saveArchive } = seedArchivePlayback(cli);
+  try {
+    const archive = await saveArchive();
+    const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
+      sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
+    inspectSql(cli.databasePath, (db) => {
+      db.prepare("UPDATE disc_inspections SET disc_record_id=NULL, media_capacity_bytes=NULL WHERE id=?")
+        .run(movie.inspection.id);
+      expect(db.prepare(`UPDATE disc_inspection_scans SET scan_data=json_set(scan_data,'$.contentId',?) WHERE disc_inspection_id=?`)
+        .run(`dvdmeta-sha256:${"e".repeat(64)}`, movie.inspection.id).changes).toBe(1);
+      db.prepare("UPDATE detected_discs SET scan_data=NULL WHERE id=?").run(archive.detectedDiscId);
+    });
+    const [unit] = await planFrom(cli);
+    expect(unit).toMatchObject({ association: "comparable_fingerprint", unresolvedTitleIds: [],
+      selections: [{ selectionId: selection.id, status: "unresolved", reason: "layout_unavailable" }] });
+    expect((await applyUnit(cli, unit!)).exitCode).toBe(0);
+    expect(access.discCatalog.read(movie.id)).toMatchObject({ layout: null, draft: null });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
 it("rehearses interruption and resume on copied legacy evidence with conflicted, proved and incomparable selections", async () => {
   const original = createOperatorWorkflowFixture();
   const uninterrupted = createOperatorWorkflowFixture();
