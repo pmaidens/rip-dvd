@@ -123,16 +123,21 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
         .get() ?? null;
     },
     findDefaultFallbacks(slot, width, languageScope = "preferred") {
-      const { minimumWidth, maximumWidth, versionId, checkedAt, preferredLanguage } = artworkDefaultDiscoveries;
+      const { minimumWidth, maximumWidth, versionId, checkedAt, preferredLanguage, result } = artworkDefaultDiscoveries;
       const matchesLanguage = eq(preferredLanguage, slot.preferredLanguage);
       const languageFilter = languageScope === "preferred" ? matchesLanguage
         : languageScope === "other" ? ne(preferredLanguage, slot.preferredLanguage) : undefined;
+      // Retention records the width of the request, which may exceed the cached rendition.
+      const renditionWidth = sql`CASE WHEN ${artworkVersions.rendition} = 'original' THEN ${artworkVersions.width}
+        ELSE CAST(substr(${artworkVersions.rendition}, 2) AS INTEGER) END`;
+      const fallbackWidth = sql`CASE WHEN ${result} = 'retained' THEN ${renditionWidth} ELSE ${maximumWidth} END`;
       return database.select({ version: artworkVersions }).from(artworkDefaultDiscoveries)
         .innerJoin(artworkVersions, eq(versionId, artworkVersions.versionId))
         .where(and(defaultSlotMatch(slot), languageFilter))
         // Prefer a matching range, the smallest larger rendition, then the largest smaller one.
-        .orderBy(desc(sql`${width} BETWEEN ${minimumWidth} AND ${maximumWidth}`), desc(gte(maximumWidth, width)),
-          asc(sql`CASE WHEN ${maximumWidth} >= ${width} THEN ${maximumWidth} ELSE -${maximumWidth} END`),
+        .orderBy(desc(sql`${result} != 'retained' AND ${width} BETWEEN ${minimumWidth} AND ${maximumWidth}`),
+          desc(gte(fallbackWidth, width)),
+          asc(sql`CASE WHEN ${fallbackWidth} >= ${width} THEN ${fallbackWidth} ELSE -${fallbackWidth} END`),
           desc(matchesLanguage), desc(checkedAt), asc(versionId))
         .all().map(({ version }) => version);
     },
