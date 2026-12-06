@@ -1,4 +1,5 @@
-import { executeDiscSelectionCommand, previewDiscSelectionChange } from "@rip-dvd/application";
+import { applyMappingProposal, executeDiscSelectionCommand, previewDiscSelectionChange } from "@rip-dvd/application";
+import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 import { saveFreshSource, seedArchiveDamageReview, seedArchivePlayback, seedReviewedMovieEncoding } from "../../../../operator-cli/src/archive-playback.test-support";
 import { seedLegacySourceCorrection } from "../../../../operator-cli/src/archive-review-completion.test-support";
 import { expect, it } from "vitest";
@@ -66,6 +67,74 @@ it("resolves migrated selection, job and committed outcome IDs with the same sco
     }
   } finally {
     access.close();
+    fixture.dispose();
+  }
+});
+
+it("recovers committed Movie and episodic Mapping Proposals through HTTP and the JSON CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const writer = createLegacySidecarDataAccess({ databasePath: fixture.databasePath });
+  function seedArchive(variant: "movie" | "tv", fingerprintDigit: string) {
+    const drive = writer.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-proposal-${variant}`, isPresent: true });
+    const fingerprint = `sha256:${fingerprintDigit.repeat(64)}`;
+    const disc = writer.catalog.registerDetectedDisc({
+      opticalDriveId: drive.id, discKind: "dvd", fingerprint, volumeLabel: `Synthetic proposal ${variant}`,
+      scanData: { schemaVersion: 2, contentId: fingerprint, titles: [1, 2].map((number) => ({
+        number, durationSeconds: 3_600, chapters: 8, audioStreams: [], subtitles: [],
+      })) },
+    });
+    writer.catalog.updateDetectedDiscStatus(disc.id, "scanned");
+    writer.catalog.updateDetectedDiscStatus(disc.id, "approved");
+    return writer.catalog.createOriginalDiscArchive({
+      detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso", fingerprint,
+      archivePath: `${fixture.originalsLibraryPath}/synthetic-proposal-${variant}.iso`,
+    });
+  }
+  let movieArchive;
+  let tvArchive;
+  let movie;
+  let tv;
+  const movieKey = "synthetic-committed-movie-proposal";
+  const tvKey = "synthetic-committed-episodic-proposal";
+  try {
+    movieArchive = seedArchive("movie", "c");
+    tvArchive = seedArchive("tv", "d");
+    movie = applyMappingProposal(writer, movieArchive.id, {
+      action: "create_mapping_proposal", catalogRevision: movieArchive.updatedAt.toISOString(),
+      target: { choice: "create_new", mediaItem: { kind: "movie", title: "Synthetic feature" } },
+      discSelection: { sourceIdentity: { kind: "dvd_title", titleNumber: 1 } },
+    }, movieKey);
+    tv = applyMappingProposal(writer, tvArchive.id, {
+      action: "create_episodic_mapping_proposal", catalogRevision: tvArchive.updatedAt.toISOString(),
+      tvShow: { choice: "create_new", title: "Synthetic series" },
+      season: { choice: "create_new", title: "Season 1", seasonNumber: 1 },
+      episodes: [{ titleNumber: 1, episodeNumber: 1, title: "First arrival" },
+        { titleNumber: 2, episodeNumber: 2, title: "Second arrival" }],
+    }, tvKey);
+  } finally {
+    writer.close();
+  }
+  const reader = fixture.openAccess();
+  try {
+    if (!movie.discSelection || !tv.episodes) throw new Error("Expected the persisted Movie and TV mappings");
+    const collection = "committed-outcomes";
+    for (const [archiveId, historyId, key, operation, outcome] of [
+      [movieArchive.id, movieKey, movieKey, "mapping_proposal.movie", { discSelection: { id: movie.discSelection.id } }],
+      [movieArchive.id, movie.discSelection.id, movieKey, "mapping_proposal.movie", { discSelection: { id: movie.discSelection.id } }],
+      [tvArchive.id, tvKey, tvKey, "mapping_proposal.episodic", { episodes: tv.episodes }],
+      [tvArchive.id, tv.episodes[1]!.discSelection.id, tvKey, "mapping_proposal.episodic", { episodes: tv.episodes }],
+      [movieArchive.id, tvKey, null, null, null],
+    ] as const) {
+      const response = await readArchiveReviewRoute(new Request(`${base}/${archiveId}/history?${new URLSearchParams({ collection, historyId })}`),
+        { view: "history", id: archiveId }, () => reader);
+      const cli = await fixture.run(["archive-review", "history", archiveId, "--collection", collection, "--history-id", historyId]);
+      expect(response.status).toBe(key ? 200 : 404);
+      expect(cli.exitCode).toBe(key ? 0 : 2);
+      expect(await response.json()).toEqual(cli.result);
+      if (key) expect(cli.result).toMatchObject({ items: [{ id: key, operation, outcome }] });
+    }
+  } finally {
+    reader.close();
     fixture.dispose();
   }
 });

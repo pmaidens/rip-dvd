@@ -11,6 +11,7 @@ const archiveOperations = [
   "archive_review.confirm_legacy_review", "archive_review.queue_replacements",
   "catalog_review.archive_only", "catalog_review.reopen", "disc_selection.create",
   "disc_selection.update", "disc_selection.repair", "disc_selection.correct", "disc_selection.delete",
+  "mapping_proposal.movie", "mapping_proposal.episodic",
   "dvd_title_damage_acceptance.accept", "dvd_title_damage_acceptance.withdraw", "rearchive_mapping_proposal.save",
 ];
 
@@ -44,6 +45,10 @@ export function createLegacyCatalogHistory(reader: Reader) {
           sql`json_extract(${outcome}, '$.choiceId') = ${historyId}`,
           sql`json_extract(${outcome}, '$.decision.id') = ${historyId}`,
           sql`json_extract(${outcome}, '$.discSelection.id') = ${historyId}`,
+          and(eq(operation, "mapping_proposal.episodic"), sql`exists (
+            select 1 from json_each(${outcome}, '$.episodes') as episode
+            where json_extract(episode.value, '$.discSelection.id') = ${historyId}
+          )`),
           sql`json_extract(${semanticInput}, '$.mutation.discSelectionId') = ${historyId}`),
         or(
           and(inArray(operation, archiveOperations), sql`json_extract(${semanticInput}, '$.originalDiscArchiveId') = ${id}`),

@@ -1,22 +1,44 @@
+import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 
 import { inspectDvd } from "./disc-inspection-fixture";
 
 test("finds the separate workflows and rejects old requests after refreshing a browser tab", async ({ page }, info) => {
   const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
+  const { createRawDvdContentIdHasher } = await import("@rip-dvd/data-access/dvd-content-id");
   const root = resolve("test-results/catalog-review-browser-data");
-  const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  const databasePath = resolve(root, "rip-dvd.sqlite");
+  const access = createLegacySidecarDataAccess({ databasePath });
   const suffix = `synthetic-cutover-${info.project.name}`;
   const label = `Synthetic Cutover Feature ${info.project.name}`;
   try {
-    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/${suffix}`, isPresent: true, isEnabled: true });
+    const devicePath = `/dev/${suffix}`;
+    const drive = access.catalog.upsertOpticalDrive({ devicePath, isPresent: true, isEnabled: true });
     const { disc, inspection } = await inspectDvd(access, drive.id, suffix, 2600);
     access.catalog.updateDetectedDiscStatus(disc.id, "approved");
+    const archivePath = resolve(root, "originals", `${suffix}.iso`);
+    const image = Buffer.alloc(4096);
+    image.write(suffix);
+    writeFileSync(archivePath, image);
     const archive = access.catalog.createOriginalDiscArchive({
       detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
-      archivePath: resolve(root, "originals", `${suffix}.iso`), fingerprint: disc.fingerprint,
+      archivePath, fingerprint: disc.fingerprint, sizeBytes: image.length,
     });
+    // Pair the metadata fingerprint with the saved image's content identity so
+    // subsequent Archiving tests do not inherit an unresolved legacy archive.
+    const content = createRawDvdContentIdHasher(image.length);
+    content.update(image);
+    const fixture = new DatabaseSync(databasePath);
+    try {
+      fixture.prepare("INSERT INTO original_disc_archive_content_ids (original_disc_archive_id, content_id) VALUES (?, ?)")
+        .run(archive.id, content.digest());
+    } finally {
+      fixture.close();
+    }
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    access.catalog.upsertOpticalDrive({ devicePath, isPresent: false, isEnabled: false });
     const record = inspection.discRecordId!;
     const movie = access.catalog.createMediaItem({ kind: "movie", title: label });
     access.discIdentification.save({ discRecordId: record, mutationKey: `${suffix}-identification`,

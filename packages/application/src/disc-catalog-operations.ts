@@ -53,16 +53,26 @@ export function listDiscCatalogs(access: ConsistentReadAccess, parameters: URLSe
   if ((state !== null && !listStates.includes(state)) || query.length > 256) {
     throw new InvalidDiscCatalogInputError("Provide a valid Disc Catalog state and a query of at most 256 characters.");
   }
-  const matches = access.discCatalog.listCatalogHeads().flatMap(({ id, updatedAt }) => {
-    const identification = access.discIdentification.find(id)?.identity ?? null;
-    const observedLabel = observedDiscCatalogLabel(access, id);
-    if (query && ![identification?.title, observedLabel].some((label) => label?.toLowerCase().includes(query))) return [];
+  const filter = { state, query };
+  const heads = access.discCatalog.listCatalogHeads();
+  function readItem({ id, updatedAt }: typeof heads[number], observedLabel = observedDiscCatalogLabel(access, id)) {
     const record = access.discCatalog.read(id);
-    const lifecycle = describeCataloging(record);
-    if (lifecycle.state === "not_started" || (state && state !== lifecycle.state)) return [];
-    return [{ ...lifecycle, identification, observedLabel, updatedAt: updatedAt.toISOString() }];
+    return { ...describeCataloging(record), identification: record.identification.identity, observedLabel, updatedAt: updatedAt.toISOString() };
+  }
+  if (state === null && !query) {
+    return catalogPage(page, null, "list", filter, heads.map(({ id }) => id),
+      (offset, end) => heads.slice(offset, end).map((head) => readItem(head)));
+  }
+  const matches = heads.flatMap((head) => {
+    const observedLabel = observedDiscCatalogLabel(access, head.id);
+    if (query) {
+      const identification = access.discIdentification.find(head.id)?.identity;
+      if (![identification?.title, observedLabel].some((label) => label?.toLowerCase().includes(query))) return [];
+    }
+    const item = readItem(head, observedLabel);
+    return item.state === "not_started" || (state && state !== item.state) ? [] : [item];
   });
-  return catalogPage(page, null, "list", { state, query }, matches.map(({ discRecordId }) => discRecordId),
+  return catalogPage(page, null, "list", filter, matches.map(({ discRecordId }) => discRecordId),
     (offset, end) => matches.slice(offset, end));
 }
 
