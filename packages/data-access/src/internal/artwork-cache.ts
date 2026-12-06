@@ -189,7 +189,8 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
           target: [artworkDefaultDiscoveries.mediaType, artworkDefaultDiscoveries.tmdbId,
             artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind, artworkDefaultDiscoveries.preferredLanguage,
             artworkDefaultDiscoveries.minimumWidth, artworkDefaultDiscoveries.maximumWidth],
-          set: { checkedAt, result, versionId: versionId ?? sql`${artworkDefaultDiscoveries.versionId}` },
+          set: { checkedAt, result, versionId: result === "no_matching_language" ? null
+            : versionId ?? sql`${artworkDefaultDiscoveries.versionId}` },
           setWhere: lt(artworkDefaultDiscoveries.checkedAt, checkedAt),
         }).run();
     },

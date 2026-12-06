@@ -66,7 +66,8 @@ async function resolveAtWidth(
         return await cache.hasFile(published.versionId) ? availableArtwork(published) : { state: "missing_file" };
       }
       cache.recordDefaultDiscovery(slot, { ...discovery.range, checkedAt, result: "available", versionId: published.versionId });
-    } else if (!refreshFailure && (discovery.state === "no_asset" || discovery.state === "withdrawn" || discovery.state === "unsuitable")) {
+    } else if (!refreshFailure && (discovery.state === "no_asset" || discovery.state === "no_matching_language" ||
+        discovery.state === "withdrawn" || discovery.state === "unsuitable")) {
       const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
       cache.recordDefaultDiscovery(slot, { minimumWidth, maximumWidth, checkedAt, result: discovery.state, versionId: null });
     } else {
@@ -87,7 +88,7 @@ async function resolveDefault(
   refreshFailure?: OptionsRefreshFailure,
 ): Promise<ArtworkAvailability> {
   const preferred = await resolveAtWidth(cache, slot, width, discover, refreshFailure);
-  if (preferred.state === "available") return preferred;
+  if (preferred.state === "available" || preferred.state === "no_matching_language") return preferred;
   return await findUsableDefault(cache, slot, width, (version) => cache.hasFile(version.versionId)) ?? preferred;
 }
 
@@ -211,7 +212,8 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
   async function resolveLogo() {
     const width = Math.ceil(posterWidth * 0.68);
     const logo = await resolveSlot(logoSlot, width);
-    return logo.state === "available" ? logo : await readPrior(logoSlot, width) ?? logo;
+    if (logo.state === "available" || logo.state === "no_matching_language") return logo;
+    return await readPrior(logoSlot, width) ?? logo;
   }
   if (choice.kind === "poster") {
     const { poster, restoration } = await resolvePinnedPoster(cache, context, choice.versionId, refreshFailure);
@@ -225,12 +227,9 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
         (slot) => resolveDefault(cache, { ...slot, preferredLanguage: language }, posterWidth));
       if (previous.state === "available") return previous;
     }
-    const current = await resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth));
-    if (current.state === "available") return current;
     // Keep a usable prior discovery without caching it as a result for the selected language.
-    const prior = await resolvePoster(showPoster, seasonNumber, async (slot) =>
-      await readPrior(slot, posterWidth) ?? { state: "no_asset" });
-    return prior.state === "available" ? prior : current;
+    return resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth),
+      (slot) => readPrior(slot, posterWidth));
   }
   const [poster, logo] = await Promise.all([resolveAutomaticPoster(), resolveLogo()]);
   return response(poster, logo);
@@ -326,14 +325,24 @@ export function changeDiscArtwork(
 async function resolvePoster(
   showPoster: ArtworkDefaultSlot, seasonNumber: number | null,
   resolve: (slot: ArtworkDefaultSlot) => Promise<ArtworkAvailability>,
+  readPrior?: (slot: ArtworkDefaultSlot) => Promise<AvailableArtwork | null>,
 ): Promise<ArtworkAvailability> {
-  if (seasonNumber !== null) {
-    const season = await resolve({ ...showPoster, seasonNumber });
-    if (season.state === "available") return season;
-    const show = await resolve(showPoster);
-    return show.state === "available" || season.state === "no_asset" ? show : season;
+  const seasonSlot = seasonNumber === null ? null : { ...showPoster, seasonNumber };
+  const season = seasonSlot && await resolve(seasonSlot);
+  if (season?.state === "available") return season;
+  const show = await resolve(showPoster);
+  if (show.state === "available") return show;
+  if (readPrior) {
+    if (seasonSlot && season?.state !== "no_matching_language") {
+      const cached = await readPrior(seasonSlot);
+      if (cached) return cached;
+    }
+    if (show.state !== "no_matching_language") {
+      const cached = await readPrior(showPoster);
+      if (cached) return cached;
+    }
   }
-  return resolve(showPoster);
+  return season && season.state !== "no_asset" ? season : show;
 }
 
 export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecordId: DiscRecordId, preferredLanguage: string) {

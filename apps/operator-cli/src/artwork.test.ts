@@ -125,8 +125,15 @@ it("reevaluates cached automatic art for the shared language and keeps pinned an
     posters = posters.filter(({ iso_639_1 }) => iso_639_1 !== "ja");
     await changeLanguage(3, "es");
     expect(await show()).toMatchObject({ result: { poster: { provenance: { language: "en" } } } });
+    posters = [image("/french.png", "fr")];
+    await changeLanguage(4, "ko");
+    for (let read = 0; read < 2; read += 1) {
+      expect(await show()).toMatchObject({ exitCode: 0, result: {
+        poster: { state: "no_matching_language" }, rendered: { posterVersionId: null },
+      } });
+    }
     posters = [];
-    await changeLanguage(4, "sv");
+    await changeLanguage(5, "sv");
     expect(await show()).toMatchObject({ result: { poster: { media: { versionId } } } });
   } finally {
     access.close();

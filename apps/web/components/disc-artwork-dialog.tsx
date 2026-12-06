@@ -24,6 +24,7 @@ const explanations: Record<NonNullable<ArtworkOptions["fallbackReason"]> | Artwo
   permission_unavailable: "Provider artwork permission is unavailable.",
   unconfigured: "The artwork provider is unconfigured.",
   no_asset: "No suitable poster is available.",
+  no_matching_language: "No poster matches the artwork language preferences.",
   unsuitable: "No suitable poster is available.",
   withdrawn: "The poster was withdrawn.",
   missing_file: "The exact poster file is unavailable.",

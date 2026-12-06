@@ -47,9 +47,10 @@ function artworkWidth(element: HTMLSpanElement) {
   return pixels > 0 ? Math.min(pixels, 2048) : undefined;
 }
 
-function DiscArtwork({ discRecordId, subjectRevision, title, surfaceRef }: {
+function DiscArtwork({ discRecordId, subjectRevision, artworkLanguageRevision, title, surfaceRef }: {
   discRecordId: string;
   subjectRevision: number;
+  artworkLanguageRevision: number | undefined;
   title: string;
   surfaceRef?: RefObject<HTMLSpanElement | null>;
 }) {
@@ -92,7 +93,7 @@ function DiscArtwork({ discRecordId, subjectRevision, title, surfaceRef }: {
       }
     }).catch(() => { /* The local disc remains visible. */ });
     return () => request.abort();
-  }, [discRecordId, subjectRevision, width]);
+  }, [discRecordId, subjectRevision, artworkLanguageRevision, width]);
 
   const poster = artwork?.poster.state === "available" ? artwork.poster.media : null;
   const logo = poster && artwork?.logo.state === "available" ? artwork.logo.media : null;
@@ -149,9 +150,10 @@ function DiscFace({ drive, artworkRefresh, artworkLanguageRevision, savedRevisio
       <span className={styles.discSurface}>
         {showArtwork && title ? (
           <DiscArtwork key={JSON.stringify([
-            insertion.inspection.id, recordId, revision, artworkRefresh, artworkLanguageRevision, savedArtworkRevisions.get(recordId),
+            insertion.inspection.id, recordId, revision, artworkRefresh, savedArtworkRevisions.get(recordId),
           ])}
-            discRecordId={recordId} subjectRevision={revision} title={title} surfaceRef={artworkSurface} />
+            discRecordId={recordId} subjectRevision={revision} artworkLanguageRevision={artworkLanguageRevision}
+            title={title} surfaceRef={artworkSurface} />
         ) : title && <span className={styles.discTitle}>{title}</span>}
         <span className={styles.discHub} />
       </span>

@@ -771,6 +771,14 @@ test("changes automatic artwork from Settings while retaining the local title an
     await expect(page.getByText(title, { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await capture(page, `artwork-language-${variant}-english-intake`);
 
+    const artworkPath = `/api/artwork/${inspection.discRecordId}`;
+    const holdArtwork = Promise.withResolvers<void>();
+    const artworkRequested = page.waitForRequest((request) => new URL(request.url()).pathname === artworkPath);
+    await page.route((url) => url.pathname === artworkPath, async (route) => {
+      await holdArtwork.promise;
+      await route.continue();
+    });
+
     await settings.goto(new URL("/settings", identificationBaseURL).href);
     const sectionLink = settings.getByRole("navigation", { name: "Settings sections" })
       .getByRole("link", { name: "Artwork language", exact: true });
@@ -786,6 +794,13 @@ test("changes automatic artwork from Settings while retaining the local title an
     await language.selectOption({ label: "French" });
     await save.click();
     await expect(section.getByRole("status")).toHaveText("Artwork language saved.");
+    await artworkRequested;
+    try {
+      await expect(poster).toHaveAttribute("src", englishPoster!);
+      await expect(poster).toBeVisible();
+    } finally {
+      holdArtwork.resolve();
+    }
     await capture(settings, `artwork-language-${variant}-settings`);
     await settings.reload();
     await expect(language).toHaveValue("fr");

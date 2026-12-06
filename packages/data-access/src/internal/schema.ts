@@ -2,7 +2,7 @@ import type { DiscCatalogProposal, DiscCatalogKind, DiscCatalogLayout, LegacyCat
 import type { DiscIdentificationLookup, DiscIdentificationLookupReason, DiscIdentificationMatchEvidence } from "../disc-identification-lookup.js";
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
-import type { ArchiveCopyExtent, ArtworkChoice, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
+import type { ArchiveCopyExtent, ArtworkChoice, ArtworkDiscoveryResult, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
@@ -1028,7 +1028,7 @@ export const artworkDefaultDiscoveries = sqliteTable("artwork_default_discoverie
   maximumWidth: integer("maximum_width").notNull(),
   versionId: text("version_id").references(() => artworkVersions.versionId, { onDelete: "set null" }),
   checkedAt: integer("checked_at").notNull(),
-  result: text("result", { enum: ["available", "no_asset", "unsuitable", "withdrawn"] }).notNull(),
+  result: text("result").$type<ArtworkDiscoveryResult>().notNull(),
 }, (table) => [primaryKey({
   columns: [table.mediaType, table.tmdbId, table.seasonNumber, table.kind, table.preferredLanguage,
     table.minimumWidth, table.maximumWidth],
