@@ -1,4 +1,3 @@
-import { assessmentHasUnknownSourceImpact } from "./source-damage-impact.js";
 import {
   archiveRecoveryWorkIdentity,
   dvdRecoveryEvidenceFormatForArchive,
@@ -9,6 +8,7 @@ import {
   type ConsistentReadAccess,
   type DataAccess,
   type OriginalDiscArchiveId,
+  assessmentHasUnknownSourceImpact,
 } from "@rip-dvd/data-access";
 import {
   defaultArchiveImageOwnership,

@@ -1,3 +1,4 @@
+import type { ArchivePlaybackHistoryItem } from "../archive-playback.js";
 import type { DiscCatalogProposal, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
 import type { DiscIdentificationLookup, DiscIdentificationLookupReason, DiscIdentificationMatchEvidence } from "../disc-identification-lookup.js";
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
@@ -1153,6 +1154,22 @@ export const discSelections = sqliteTable(
     ),
   ],
 );
+
+export const archivePlaybackHistory = sqliteTable("archive_playback_history", {
+  sequence: integer("sequence").primaryKey({ autoIncrement: true }),
+  id: text("id").notNull().unique(),
+  archiveId: text("archive_id").$type<OriginalDiscArchiveId>().notNull()
+    .references(() => originalDiscArchives.id, { onDelete: "restrict" }),
+  mappingId: text("mapping_id").notNull(),
+  sourceRevision: text("source_revision").notNull(),
+  checkpointRevision: integer("checkpoint_revision"),
+  // Only explicit writes are selectable when restoring a reviewed path.
+  reviewed: integer("reviewed", { mode: "boolean" }).notNull(),
+  value: text("value", { mode: "json" }).$type<ArchivePlaybackHistoryItem>().notNull(),
+}, (table) => [
+  index("archive_playback_history_archive_idx").on(table.archiveId, table.sequence),
+  index("archive_playback_history_reviewed_idx").on(table.archiveId, table.sourceRevision, table.mappingId, table.reviewed, table.sequence),
+]);
 
 export const legacyCatalogLayouts = sqliteTable("legacy_catalog_layouts", {
   discRecordId: text("disc_record_id").$type<DiscRecordId>().notNull().primaryKey()

@@ -247,6 +247,22 @@ indeterminate evidence or change how the source was authorized. Changing the
 desired content returns to Cataloging. Checking one source never authorizes a
 different saved source.
 
+Archive Review exposes playback proof and source decision evidence through
+the same archive playback read available to migration. For a checkpointed
+source, a path must trace to the original copy's Title Identity evidence. A verified corrected extent uses
+the same proof within its retained sectors.
+When the original copy has unrecovered sectors, a valid initial Structural
+Assessment must establish that filesystem, navigation and title enumeration
+were readable. The review preview can select among exact paths the saved
+source can address individually. Source decisions and prior binding evidence
+remain available in `archive-review history --collection bindings`.
+
+The correction completion preview compares the prior binding evidence with
+the proposed paths on each saved archive. It also shows outstanding Encode
+Jobs and suggested output names relative to the Media library. The preview
+flags duplicate names for source qualification before scheduling. Output
+reservation and collision checks still apply when requesting an Encode Job.
+
 A source mutation guards `archiveReviewRevision`, `sourceRevision`,
 `completedRevisionId` where applicable, and the checkpoint identity
 `{ manifestId, revision, manifestDigest }` where applicable. For historical

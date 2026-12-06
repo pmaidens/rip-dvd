@@ -2579,6 +2579,17 @@ it("generates a key without submitting work and rejects a missing key before ope
   expect(JSON.parse(stdout.join(""))).toMatchObject({ error: { code: "INVALID_MUTATION_KEY" } });
 });
 
+it.each(["reopen", "save-tv"])("rejects %s without a mutation key before reading input or opening SQLite", async (action) => {
+  const stdout: string[] = [];
+  const openAccess = vi.fn(() => { throw new Error("unexpected open"); });
+  const exitCode = await runCommand(["disc-catalog", action, "synthetic-record", "--file", "/synthetic-missing-input.json"], {
+    openAccess, stdout: (text) => stdout.push(text), stderr: () => {},
+  });
+  expect(exitCode).toBe(2);
+  expect(openAccess).not.toHaveBeenCalled();
+  expect(JSON.parse(stdout.join(""))).toMatchObject({ error: { code: "INVALID_MUTATION_KEY" } });
+});
+
 it("rejects missing Encoding Profile mutation keys before opening SQLite", async () => {
   for (const args of [
     ["create-encoding-profile", "--profile-key", "synthetic", "--display-name", "Synthetic", "--preset", "Fast 480p30"],

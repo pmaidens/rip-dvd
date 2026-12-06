@@ -11,6 +11,7 @@ import {
   sameEncodeOutputInode,
   sameEncodeOutputMutationSnapshot,
   canonicalPublicationJson,
+  assessmentHasUnknownSourceImpact,
 } from "@rip-dvd/data-access";
 import type {
   ConsistentReadAccess,
@@ -32,7 +33,6 @@ import type {
   ValidationFailedEncodeOutputId,
 } from "@rip-dvd/data-access";
 import { parseMutationKey } from "./mutation-key.js";
-import { assessmentHasUnknownSourceImpact } from "./source-damage-impact.js";
 
 const ENCODE_OUTPUT_ARTIFACT_PATTERN =
   /^encode-output-v1\.(published|retained|failed)\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;

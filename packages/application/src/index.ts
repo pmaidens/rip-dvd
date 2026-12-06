@@ -55,7 +55,7 @@ export {
 import { parseSeasonWorkspaceQuery } from "./season-workspace-query.js";
 import { listDiscCatalogs, readDiscCatalogHistory, reopenDiscCatalog } from "./disc-catalog-operations.js";
 import { readSeasonWorkspace } from "./season-workspace.js";
-import { saveTvCatalog } from "./tv-catalog-write.js";
+import { previewDiscCatalogCorrection, saveTvCatalog } from "./tv-catalog-write.js";
 import { suggestTvCatalog } from "./tv-catalog-suggestion.js";
 import type { TvSeasonProvider } from "./tv-season-provider.js";
 import { readDiscIntakeOverview, readPreviousDiscs } from "./disc-intake.js";
@@ -445,6 +445,7 @@ export function createApplicationOperations(
     readDiscCatalogHistory: (id: string | undefined, parameters: URLSearchParams) =>
       access.readConsistentSnapshot((snapshot) => readDiscCatalogHistory(snapshot, id, parameters)),
     reopenDiscCatalog: (id: string | undefined, input: unknown) => reopenDiscCatalog(access, id, input),
+    previewDiscCatalogCorrection: (id: string | undefined, input: unknown) => previewDiscCatalogCorrection(access, id, input),
     saveTvCatalog: (id: string | undefined, input: unknown) => saveTvCatalog(access, id, input),
     suggestTvCatalog: (id: string | undefined, parameters: URLSearchParams, getProvider: () => Partial<TvSeasonProvider> | null) =>
       suggestTvCatalog(access, id, parameters, getProvider),

@@ -1,3 +1,5 @@
+import { suggestedMediaOutputRelativePath } from "../media-output-name.js";
+import type { ArchivePlaybackSnapshot, CatalogMapping } from "../archive-playback.js";
 import { and, asc, desc, eq, exists, inArray, lte, sql, type SQLWrapper } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 import { alias } from "drizzle-orm/sqlite-core";
@@ -9,10 +11,11 @@ import type {
   DiscCatalogAccess, DiscCatalogChanges, DiscCatalogCompletionPreview, DiscCatalogExpected, DiscCatalogLayout, DiscCatalogReadAccess,
   DiscCatalogRevision, DiscCatalogState, EpisodeSourceCoverage, LegacyCatalogMigrationUnit, PreviewDiscCatalogInput, TitleDisposition,
 } from "../disc-catalog.js";
-import { decodeDvdTitleMap, type DvdTitle } from "../dvd-scan.js";
-import { DiscCatalogError, MutationKeyConflictError, RecordNotFoundError } from "../errors.js";
-import type { DiscIdentificationDecision, DiscRecordId, MediaItem, MediaItemId, TmdbIdentity } from "../types.js";
+import { decodeDvdTitleMap } from "../dvd-scan.js";
+import { DiscCatalogError, RecordNotFoundError } from "../errors.js";
+import type { DiscIdentificationDecision, DiscRecordId, MediaItem, MediaItemId, OriginalDiscArchiveId, TmdbIdentity } from "../types.js";
 import { carryArtworkPreference } from "./artwork-preferences.js";
+import { catalogLayout } from "./disc-catalog-layout.js";
 import { readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
 import { applyDispositions, dispositionTitleId, reviewAlternateSources, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { adoptSeasonRoster, catalogDigest, readSeasonRoster, saveRosterSnapshot, type InsertCatalogItem } from "./disc-catalog-roster.js";
@@ -25,7 +28,7 @@ import {
   legacyCatalogAssociation, legacyCatalogLayouts, legacyCatalogMigrationReceipts, legacyCatalogSelectionLinks, mediaItemTmdbIdentities, mutationInvocations,
   originalDiscArchives, tmdbRosterSnapshots,
 } from "./schema.js";
-import { requireNonEmpty } from "./validation.js";
+import { runKeyedWrite } from "./keyed-write.js";
 
 type Database = ReturnType<typeof drizzle>;
 type Reader = Pick<Database, "select">;
@@ -33,16 +36,6 @@ type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 function catalogItem(reader: Reader, id: MediaItemId): MediaItem {
   return requireRow(reader.select().from(mediaItems).where(eq(mediaItems.id, id)).get(), "Media Item", id);
-}
-
-export function catalogLayout(id: DiscRecordId, fingerprint: string, titles: readonly DvdTitle[]): DiscCatalogLayout {
-  const ordered = titles.map((title) => ({
-    ...title,
-    audioStreams: [...title.audioStreams].sort((a, b) => a.id - b.id),
-    subtitles: [...title.subtitles].sort((a, b) => a.id - b.id),
-  })).sort((left, right) => left.number - right.number);
-  const revision = catalogDigest(["dvd-catalog-layout-v1", id, fingerprint, ordered]);
-  return { revision, titles: ordered.map((title) => ({ ...title, layoutTitleId: catalogDigest([revision, title.number]) })) };
 }
 
 export function readDiscCatalogLayout(reader: Reader, id: DiscRecordId): DiscCatalogLayout | null {
@@ -112,26 +105,6 @@ function requireExpected(current: DiscCatalogState, expected: DiscCatalogExpecte
   }
 }
 
-function runKeyedCatalogWrite<T>(
-  database: Database, key: string, operation: string, input: object,
-  write: (transaction: Transaction, timestamp: Date) => T,
-): T {
-  requireNonEmpty(key, "Mutation key");
-  const semanticInput = canonicalJson(input);
-  return database.transaction((transaction) => {
-    const prior = transaction.select().from(mutationInvocations).where(eq(mutationInvocations.key, key)).get();
-    if (prior) {
-      if (prior.operation !== operation || prior.semanticInput !== semanticInput) throw new MutationKeyConflictError();
-      return { outcome: JSON.parse(prior.outcome) as T };
-    }
-    const timestamp = new Date();
-    const outcome = write(transaction, timestamp);
-    transaction.insert(mutationInvocations).values({
-      key, operation, semanticInput, outcome: JSON.stringify(outcome), createdAt: timestamp,
-    }).run();
-    return { outcome };
-  }, { behavior: "immediate" }).outcome;
-}
 
 export interface DiscCatalogProposalScope {
   discRecordId: DiscRecordId;
@@ -217,7 +190,7 @@ function resolveProposal(reader: Reader, input: PreviewDiscCatalogInput) {
 function completionEffects(
   reader: Reader, current: DiscCatalogState, changes: DiscCatalogChanges,
   edits: ReturnType<typeof resolveProposal>["edits"],
-): Omit<DiscCatalogCompletionPreview, "previewToken"> {
+): Omit<DiscCatalogCompletionPreview, "previewToken" | "affectedBindings" | "futureOutputs"> {
   const completed = requireRow(current.completed ?? undefined, "completed Disc Catalog", current.discRecordId);
   const retained = [...completed.dispositions, ...(current.draft?.dispositions ?? [])];
   const targets = new Set(retained.flatMap((item) => item.action === "map" ? [item.mediaItemId] : []));
@@ -336,7 +309,10 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
   insertItem: InsertCatalogItem;
   checkStagedSources: (reader: Reader, receipt: LegacyCatalogMigrationUnit) => boolean;
   ensureTmdbIdentity: (transaction: Transaction, item: MediaItem, identity: TmdbIdentity, timestamp: Date) => void;
+  readArchivePlayback: (id: OriginalDiscArchiveId, reader: Reader) => ArchivePlaybackSnapshot;
+  retainArchivePlayback: (transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, previous: ArchivePlaybackSnapshot) => void;
 }): DiscCatalogAccess & {
+  readFrom(id: DiscRecordId, reader: Reader): DiscCatalogState;
   snapshot: DiscCatalogReadAccess & {
     readWithCarry(id: DiscRecordId): { state: DiscCatalogState; carry: TitleDisposition[] };
   };
@@ -454,6 +430,142 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       join lineage on ${ancestor.id} = lineage.id where ${ancestor.previousRevisionId} is not null
     ) select id from lineage`;
   }
+  function writeRevision(transaction: Transaction, state: DiscCatalogState, changes: ReturnType<typeof resolveProposal>["changes"],
+    edits: ReturnType<typeof resolveProposal>["edits"], timestamp: Date) {
+    if (edits.length > 512) throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "Submit at most 512 disposition edits per pass.");
+    if (!state.layout) throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "This Disc Record needs a completed DVD inspection with title evidence.");
+    const layout = state.layout;
+    if (state.completed && !state.draft) {
+      throw new DiscCatalogError("STALE_CATALOG_REVISION", "Open a correction draft before editing the completed Disc Catalog.",
+        { completedRevisionId: state.completed.id });
+    }
+    const complete = changes.intent === "complete";
+    const subject = resolveSubject(state, changes, transaction, timestamp);
+    if (changes.kind === "tv_show" && "placementEvidence" in changes && changes.placementEvidence?.snapshotRef) {
+      const snapshot = transaction.select().from(tmdbRosterSnapshots)
+        .where(eq(tmdbRosterSnapshots.id, changes.placementEvidence.snapshotRef)).get()?.value;
+      const provider = transaction.select().from(mediaItemTmdbIdentities)
+        .where(eq(mediaItemTmdbIdentities.mediaItemId, subject.id)).get();
+      const seasonNumber = "seasonNumber" in changes.season ? changes.season.seasonNumber
+        : catalogItem(transaction, changes.season.seasonId).seasonNumber;
+      if (!snapshot || provider?.mediaType !== "tv_show" || provider.tmdbId !== snapshot.tvShowTmdbId ||
+        seasonNumber !== snapshot.seasonNumber) {
+        throw new DiscCatalogError("STALE_CATALOG_REVISION", "The TV Show or Season of the Episode placement evidence changed.", {
+          showId: subject.id, seasonId: "seasonId" in changes.season ? changes.season.seasonId : null,
+          seasonNumber, snapshotRef: changes.placementEvidence.snapshotRef, current: state.expected,
+        });
+      }
+    }
+    const season = changes.kind === "tv_show" ? adoptSeasonRoster({
+      transaction, showId: subject.id, selection: changes.season, changes: changes.rosterChanges,
+      timestamp, insertItem: dependencies.insertItem, newItemId: newId<MediaItemId>,
+    }) : null;
+    const seasonId = season?.seasonId ?? null;
+    const { carry, review } = state.draft
+      ? reviewContext(transaction, state.draft, layout, subject.id, state.identification, dependencies.checkStagedSources)
+      : { carry: [], review: [] };
+    const dispositions = applyDispositions({
+      kind: changes.kind, layout, previous: carry, edits, seasonId, reviewedMovieOverlaps: changes.reviewedMovieOverlaps,
+      resolveTarget(edit) {
+        if (edit.role === "main_feature") {
+          if (changes.kind !== "movie" || edit.target.identifiedMovie !== true || edit.source.kind !== "whole_title") {
+            throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "The feature must target the identified Movie.");
+          }
+          return subject.id;
+        }
+        if (edit.role === "episode") {
+          const id = "episodeId" in edit.target ? edit.target.episodeId : season?.entries.get(edit.target.clientRef);
+          const episode = id ? catalogItem(transaction, id) : null;
+          if (!episode || episode.kind !== "episode" || episode.parentId !== seasonId ||
+            changes.kind !== "tv_show" || edit.source.kind !== "whole_title") {
+            throw new DiscCatalogError("TV_HIERARCHY_INVALID", "Map a whole title to an Episode in the selected Season.",
+              { seasonId, episodeId: id });
+          }
+          validateTvMediaItem(episode.id, episode, transaction);
+          return episode.id;
+        }
+        const extra = "mediaItemId" in edit.target ? catalogItem(transaction, edit.target.mediaItemId) :
+          dependencies.insertItem(transaction, {
+            ...edit.target.createExtra, id: newId<MediaItemId>(), kind: edit.role, parentId: seasonId ?? subject.id,
+          }, timestamp);
+        if (!isDiscCatalogExtraTarget(extra, edit.role, subject.id, seasonId)) {
+          throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Select an extra with the declared role under the identified work or selected Season.",
+            { mediaItemId: extra.id, subjectId: subject.id, seasonId });
+        }
+        return extra.id;
+      },
+    });
+    const unresolved = unresolvedTitles(layout, dispositions);
+    if (complete && unresolved.length) {
+      throw new DiscCatalogError("CATALOGING_INCOMPLETE", "Map or dismiss every unresolved Catalog Candidate before completing.",
+        { layoutTitleIds: unresolved });
+    }
+    const ids = dispositions.flatMap((item) =>
+      item.action === "map" && item.role === "episode" ? [item.mediaItemId] : []);
+    const reviewed = reviewAlternateSources({
+      dispositions, completed: state.completed?.dispositions ?? [], previousDraft: carry, complete,
+      coverage: episodeCoverage(transaction, ids).filter((other) => other.discRecordId !== state.discRecordId),
+      submitted: changes.reviewedOtherSources ?? [],
+    });
+    const resolved = new Set(reviewed.map(dispositionTitleId));
+    const reviewRequiredDispositions = complete ? [] : review.filter((item) => !resolved.has(dispositionTitleId(item)));
+    const latest = requireRow(dependencies.findIdentification(state.discRecordId, transaction) ?? undefined,
+      "Disc Record", state.discRecordId);
+    const revision: DiscCatalogRevision = {
+      id: newId(), previousRevisionId: state.draft?.id ?? null, kind: changes.kind, subjectId: subject.id,
+      identificationRevision: String(latest.subjectRevision), identifiedSeasonNumber: latest.identity?.seasonNumber ?? null,
+      layoutRevision: layout.revision, dispositions: reviewed, reviewRequiredDispositions,
+    };
+    insertCatalogRevision(transaction, state.discRecordId, revision, complete, timestamp);
+    const head = {
+      draftRevision: complete ? null : revision.id,
+      completedRevisionId: complete ? revision.id : state.completed?.id ?? null,
+    };
+    transaction.insert(discCatalogs).values({ discRecordId: state.discRecordId, ...head })
+      .onConflictDoUpdate({ target: discCatalogs.discRecordId, set: head }).run();
+    return { ...read(state.discRecordId, transaction), seasonId };
+  }
+
+  function previewEffects(reader: Reader, state: DiscCatalogState, changes: DiscCatalogChanges, edits: ReturnType<typeof resolveProposal>["edits"]) {
+    return {
+      ...completionEffects(reader, state, changes, edits),
+      priorBindings: state.archiveIds.map((archiveId) => ({ archiveId, before: dependencies.readArchivePlayback(archiveId, reader) })),
+    };
+  }
+
+  function proposedEffects(reader: Reader, next: DiscCatalogState, plan: ReturnType<typeof previewEffects>) {
+    const { priorBindings, ...effects } = plan;
+    const mappings = (next.completed?.dispositions ?? []).filter((item): item is CatalogMapping => item.action === "map");
+    const media = new Map<MediaItemId, MediaItem>();
+    for (const mapping of mappings) {
+      let id: MediaItemId | null = mapping.mediaItemId;
+      while (id && !media.has(id)) {
+        const item = catalogItem(reader, id);
+        media.set(id, item);
+        id = item.parentId;
+      }
+    }
+    const outputs = mappings.map(({ source, role, mediaItemId }) => ({
+      source, role, relativePath: suggestedMediaOutputRelativePath({
+        item: media.get(mediaItemId)!, mediaItemsById: media, selectionQualifier: null,
+      }),
+    }));
+    const paths = new Map<string, number>();
+    for (const { relativePath } of outputs) {
+      if (relativePath) paths.set(relativePath, (paths.get(relativePath) ?? 0) + 1);
+    }
+    return { ...effects,
+      affectedBindings: priorBindings.map(({ archiveId, before }) => ({
+        archiveId, before,
+        after: dependencies.readArchivePlayback(archiveId, reader).items.map(({ state, playback, proof, reasons, readinessReasons, mapping }) => ({
+          state, playback, proof, reasons, readinessReasons, source: mapping.source, role: mapping.role,
+        })),
+      })),
+      futureOutputs: outputs.map((output) => ({ ...output, requiresDistinctName: output.relativePath !== null &&
+        (paths.get(output.relativePath) ?? 0) > 1 })),
+    };
+  }
+
   const listCompletedRevisions: DiscCatalogReadAccess["listCompletedRevisions"] = (id, { revisionId, legacySelectionId }) => {
     const matchingSelection = legacySelectionId === undefined ? undefined : exists(database.select({ ordinal: discCatalogDispositions.ordinal })
       .from(discCatalogDispositions)
@@ -480,6 +592,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
   };
   return {
     readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory,
+    readFrom: read,
     snapshot: {
       readLegacySelection, listCatalogHeads, listCompletedRevisions, readMigrationHistory,
       read: (id) => read(id, database),
@@ -499,7 +612,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
     },
     recordTmdbRosterSnapshot: (snapshot) => saveRosterSnapshot(database, snapshot),
     reopen({ mutationKey, ...input }) {
-      return runKeyedCatalogWrite(database, mutationKey, "disc_catalog.reopen", input, (transaction, timestamp) => {
+      return runKeyedWrite(database, mutationKey, "disc_catalog.reopen", input, (transaction, timestamp) => {
         const state = read(input.discRecordId, transaction);
         requireExpected(state, input.expected);
         if (!state.completed || state.completed.id !== input.completedRevisionId || state.draft) {
@@ -521,124 +634,56 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
           throw new DiscCatalogError("STALE_CATALOG_REVISION", "Open a correction draft before reviewing completion.");
         }
         const { changes, edits } = resolveProposal(transaction, input);
-        const effects = completionEffects(transaction, state, changes, edits);
+        const prior = previewEffects(transaction, state, changes, edits);
+        // Use the same Cataloging transaction logic to resolve newly created
+        // targets and Episode numbers, then discard its provisional writes.
+        const rollback = Symbol("preview rollback");
+        let effects: DiscCatalogCompletionPreview | undefined;
         const previewToken = newId();
+        try {
+          transaction.transaction((savepoint) => {
+            const next = writeRevision(savepoint, state, changes, edits, new Date());
+            effects = { ...proposedEffects(savepoint, next, prior), previewToken };
+            throw rollback;
+          });
+        } catch (error) {
+          if (error !== rollback) throw error;
+        }
+        if (!effects) throw new Error("The correction preview did not resolve.");
+        const { previewToken: token, ...reviewedEffects } = effects;
         transaction.insert(mutationInvocations).values({
-          key: previewToken, operation: completionPreviewOperation, semanticInput: canonicalJson(input),
-          outcome: catalogDigest(effects), createdAt: new Date(),
+          key: token, operation: completionPreviewOperation, semanticInput: canonicalJson(input),
+          outcome: catalogDigest(reviewedEffects), createdAt: new Date(),
         }).run();
-        return { ...effects, previewToken };
+        return effects;
       }, { behavior: "immediate" });
     },
     save(input) {
       const { mutationKey, previewToken, acknowledge, ...write } = input;
-      return runKeyedCatalogWrite(database, mutationKey, "disc_catalog.save", input, (transaction, timestamp) => {
+      return runKeyedWrite(database, mutationKey, "disc_catalog.save", input, (transaction, timestamp) => {
         const state = read(input.discRecordId, transaction);
         requireExpected(state, input.expected);
         const { changes, edits } = resolveProposal(transaction, write);
-        if (edits.length > 512) throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "Submit at most 512 disposition edits per pass.");
-        if (!state.layout) throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "This Disc Record needs a completed DVD inspection with title evidence.");
-        const layout = state.layout;
-        if (state.completed && !state.draft) {
-          throw new DiscCatalogError("STALE_CATALOG_REVISION", "Open a correction draft before editing the completed Disc Catalog.",
-            { completedRevisionId: state.completed.id });
-        }
         const complete = changes.intent === "complete";
-        if (complete && state.completed) {
-          const preview = previewToken && transaction.select().from(mutationInvocations)
-            .where(eq(mutationInvocations.key, previewToken)).get();
-          const currentEffects = completionEffects(transaction, state, changes, edits);
+        const prior = complete && state.completed ? previewEffects(transaction, state, changes, edits) : null;
+        const preview = prior && previewToken ? transaction.select().from(mutationInvocations)
+          .where(eq(mutationInvocations.key, previewToken)).get() : undefined;
+        const stalePreview = () => new DiscCatalogError("STALE_CATALOG_REVISION",
+          "Preview and acknowledge the current correction before completing Cataloging.",
+          { completedRevisionId: state.completed?.id ?? null, draftRevision: state.draft?.id ?? null });
+        if (prior) {
           if (!preview || acknowledge !== true || preview.operation !== completionPreviewOperation ||
-            preview.semanticInput !== canonicalJson(write) || preview.outcome !== catalogDigest(currentEffects)) {
-            throw new DiscCatalogError("STALE_CATALOG_REVISION", "Preview and acknowledge the current correction before completing Cataloging.",
-              { completedRevisionId: state.completed.id, draftRevision: state.draft?.id ?? null });
+            preview.semanticInput !== canonicalJson(write)) throw stalePreview();
+          for (const { archiveId, before } of prior.priorBindings) {
+            dependencies.retainArchivePlayback(transaction, archiveId, timestamp, before);
           }
+        }
+        const next = writeRevision(transaction, state, changes, edits, timestamp);
+        if (prior && preview) {
+          if (preview.outcome !== catalogDigest(proposedEffects(transaction, next, prior))) throw stalePreview();
           transaction.delete(mutationInvocations).where(eq(mutationInvocations.key, preview.key)).run();
         }
-        const subject = resolveSubject(state, changes, transaction, timestamp);
-        if (changes.kind === "tv_show" && "placementEvidence" in changes && changes.placementEvidence?.snapshotRef) {
-          const snapshot = transaction.select().from(tmdbRosterSnapshots)
-            .where(eq(tmdbRosterSnapshots.id, changes.placementEvidence.snapshotRef)).get()?.value;
-          const provider = transaction.select().from(mediaItemTmdbIdentities)
-            .where(eq(mediaItemTmdbIdentities.mediaItemId, subject.id)).get();
-          const seasonNumber = "seasonNumber" in changes.season ? changes.season.seasonNumber
-            : catalogItem(transaction, changes.season.seasonId).seasonNumber;
-          if (!snapshot || provider?.mediaType !== "tv_show" || provider.tmdbId !== snapshot.tvShowTmdbId ||
-            seasonNumber !== snapshot.seasonNumber) {
-            throw new DiscCatalogError("STALE_CATALOG_REVISION", "The TV Show or Season of the Episode placement evidence changed.", {
-              showId: subject.id, seasonId: "seasonId" in changes.season ? changes.season.seasonId : null,
-              seasonNumber, snapshotRef: changes.placementEvidence.snapshotRef, current: state.expected,
-            });
-          }
-        }
-        const season = changes.kind === "tv_show" ? adoptSeasonRoster({
-          transaction, showId: subject.id, selection: changes.season, changes: changes.rosterChanges,
-          timestamp, insertItem: dependencies.insertItem, newItemId: newId<MediaItemId>,
-        }) : null;
-        const seasonId = season?.seasonId ?? null;
-        const { carry, review } = state.draft
-          ? reviewContext(transaction, state.draft, layout, subject.id, state.identification, dependencies.checkStagedSources)
-          : { carry: [], review: [] };
-        const dispositions = applyDispositions({
-          kind: changes.kind, layout, previous: carry, edits, seasonId, reviewedMovieOverlaps: changes.reviewedMovieOverlaps,
-          resolveTarget(edit) {
-            if (edit.role === "main_feature") {
-              if (changes.kind !== "movie" || edit.target.identifiedMovie !== true || edit.source.kind !== "whole_title") {
-                throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "The feature must target the identified Movie.");
-              }
-              return subject.id;
-            }
-            if (edit.role === "episode") {
-              const id = "episodeId" in edit.target ? edit.target.episodeId : season?.entries.get(edit.target.clientRef);
-              const episode = id ? catalogItem(transaction, id) : null;
-              if (!episode || episode.kind !== "episode" || episode.parentId !== seasonId ||
-                changes.kind !== "tv_show" || edit.source.kind !== "whole_title") {
-                throw new DiscCatalogError("TV_HIERARCHY_INVALID", "Map a whole title to an Episode in the selected Season.",
-                  { seasonId, episodeId: id });
-              }
-              validateTvMediaItem(episode.id, episode, transaction);
-              return episode.id;
-            }
-            const extra = "mediaItemId" in edit.target ? catalogItem(transaction, edit.target.mediaItemId) :
-              dependencies.insertItem(transaction, {
-                ...edit.target.createExtra, id: newId<MediaItemId>(), kind: edit.role, parentId: seasonId ?? subject.id,
-              }, timestamp);
-            if (!isDiscCatalogExtraTarget(extra, edit.role, subject.id, seasonId)) {
-              throw new DiscCatalogError("CATALOG_IDENTITY_CONFLICT", "Select an extra with the declared role under the identified work or selected Season.",
-                { mediaItemId: extra.id, subjectId: subject.id, seasonId });
-            }
-            return extra.id;
-          },
-        });
-        const unresolved = unresolvedTitles(layout, dispositions);
-        if (complete && unresolved.length) {
-          throw new DiscCatalogError("CATALOGING_INCOMPLETE", "Map or dismiss every unresolved Catalog Candidate before completing.",
-            { layoutTitleIds: unresolved });
-        }
-        const ids = dispositions.flatMap((item) =>
-          item.action === "map" && item.role === "episode" ? [item.mediaItemId] : []);
-        const reviewed = reviewAlternateSources({
-          dispositions, completed: state.completed?.dispositions ?? [], previousDraft: carry, complete,
-          coverage: episodeCoverage(transaction, ids).filter((other) => other.discRecordId !== state.discRecordId),
-          submitted: changes.reviewedOtherSources ?? [],
-        });
-        const resolved = new Set(reviewed.map(dispositionTitleId));
-        const reviewRequiredDispositions = complete ? [] : review.filter((item) => !resolved.has(dispositionTitleId(item)));
-        const latest = requireRow(dependencies.findIdentification(state.discRecordId, transaction) ?? undefined,
-          "Disc Record", state.discRecordId);
-        const revision: DiscCatalogRevision = {
-          id: newId(), previousRevisionId: state.draft?.id ?? null, kind: changes.kind, subjectId: subject.id,
-          identificationRevision: String(latest.subjectRevision), identifiedSeasonNumber: latest.identity?.seasonNumber ?? null,
-          layoutRevision: layout.revision, dispositions: reviewed, reviewRequiredDispositions,
-        };
-        insertCatalogRevision(transaction, state.discRecordId, revision, complete, timestamp);
-        const head = {
-          draftRevision: complete ? null : revision.id,
-          completedRevisionId: complete ? revision.id : state.completed?.id ?? null,
-        };
-        transaction.insert(discCatalogs).values({ discRecordId: state.discRecordId, ...head })
-          .onConflictDoUpdate({ target: discCatalogs.discRecordId, set: head }).run();
-        return { ...read(input.discRecordId, transaction), seasonId };
+        return next;
       });
     },
   };
