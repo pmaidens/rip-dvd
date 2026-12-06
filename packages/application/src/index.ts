@@ -1293,7 +1293,6 @@ export { executeDiscSelectionCommand, previewDiscSelection, previewDiscSelection
 export { mediaOutputPath, suggestedMediaOutputPath } from "./media-output-path.js";
 export {
   cancelEncodeJob,
-  encodeJobRejectionCode,
   enqueueEncodeJob,
   EncodeBindingRejectedError,
   InvalidEncodeJobInputError,

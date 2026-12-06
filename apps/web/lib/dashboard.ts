@@ -781,14 +781,16 @@ function encodeFailureEvidencePresentation(
   };
 }
 
+type EncodeRetryAvailability = { eligible: boolean; reason: string | null };
+
 function encodeFailureRetryGuidance(
   job: EncodeJob,
-  canRetry: boolean,
+  availability: EncodeRetryAvailability,
   reportRetryability: EncodeJobFailureReport["retryability"] = "appropriate",
 ) {
   switch (job.status) {
     case "failed":
-      return canRetry
+      return availability.eligible
         ? {
             retryability: reportRetryability,
             detail: reportRetryability === "appropriate"
@@ -799,8 +801,7 @@ function encodeFailureRetryGuidance(
           }
         : {
             retryability: "not_appropriate" as const,
-            detail:
-              "Retry requires an active Disc Selection with completed Catalog Review.",
+            detail: availability.reason ?? "Retry requires an eligible playback binding.",
           };
     case "queued":
     case "running":
@@ -916,18 +917,18 @@ function encodeFailureSuggestedAction(
     case "cancellation_requested":
       return "Let the current Encode Job transition finish before deciding whether any further action is needed.";
     case "failed":
-      return "Review the current Encode Job and Disc Selection state. This report does not recommend retrying unchanged.";
+      return "Review the current playback binding and the Encode Job's retry requirements.";
   }
 }
 
 function encodeJobFailureReportInvestigation(
   job: EncodeJob,
   report: EncodeJobFailureReport,
-  canRetry: boolean,
+  availability: EncodeRetryAvailability,
 ): DashboardInvestigation {
   const retry = encodeFailureRetryGuidance(
     job,
-    canRetry,
+    availability,
     report.retryability,
   );
   const presentation = encodeFailureEvidencePresentation(report);
@@ -1074,9 +1075,9 @@ function workerIncidentInvestigation(
 
 function legacyEncodeJobInvestigation(
   job: EncodeJob,
-  canRetry: boolean,
+  availability: EncodeRetryAvailability,
 ): DashboardInvestigation {
-  const retry = encodeFailureRetryGuidance(job, canRetry);
+  const retry = encodeFailureRetryGuidance(job, availability);
   return {
     incidentId: `encode-job-failure:legacy:${job.id}`,
     worker: "Encode Worker",
@@ -1865,7 +1866,7 @@ function readDashboardSnapshotRecords(
               const requeue = readRequeueAvailability(job, selection, profile);
               const canRequeue = requeue.eligible;
               const structuredInvestigations = failureReports.map((report) =>
-                encodeJobFailureReportInvestigation(job, report, canRequeue)
+                encodeJobFailureReportInvestigation(job, report, requeue)
               );
               const primaryFailureIsUnclassified = job.status === "failed" &&
                 includeInvestigations &&
@@ -1877,7 +1878,7 @@ function readDashboardSnapshotRecords(
               const investigations = [
                 ...structuredInvestigations,
                 ...(primaryFailureIsUnclassified
-                  ? [legacyEncodeJobInvestigation(job, canRequeue)]
+                  ? [legacyEncodeJobInvestigation(job, requeue)]
                   : []),
               ];
               const failedOutputPage = access.encodeJobs.listValidationFailedOutputSummaries(job.id, { limit: DASHBOARD_ENCODE_OUTPUT_ARTIFACT_LIMIT + 1 });

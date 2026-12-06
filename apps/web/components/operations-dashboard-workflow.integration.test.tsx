@@ -448,6 +448,7 @@ describe("end-to-end operations dashboard workflow", () => {
       reasonCode: "encode.command_failed",
       failedPhase: "Encoding",
       retryability: "not_appropriate",
+      retryabilityDetail: "Playback binding requires a completed Disc Catalog.",
       explanation: "HandBrake exited without completing the Encode Job.",
       technicalEvidence: [{ label: "Exit status", value: "17" }],
     });
@@ -605,7 +606,7 @@ describe("end-to-end operations dashboard workflow", () => {
     expect(classifiedInvestigations.slice(0, 5)).toEqual([
       expect.objectContaining({
         failedPhase: "Recovery",
-        retryability: "after_action",
+        retryability: "not_appropriate",
         explanation:
           "The Encode Worker could not reconcile output state left by an interrupted publication.",
         technicalEvidence: [{
@@ -615,13 +616,13 @@ describe("end-to-end operations dashboard workflow", () => {
       }),
       expect.objectContaining({
         failedPhase: "Validation",
-        retryability: "after_action",
+        retryability: "not_appropriate",
         explanation:
           "The Encode Worker stopped before the active phase reached a durable terminal state.",
       }),
       expect.objectContaining({
         failedPhase: "Previewing",
-        retryability: "after_action",
+        retryability: "not_appropriate",
         technicalEvidence: [{
           label: "Expired lease",
           value: "Encode Job claim",
@@ -629,7 +630,7 @@ describe("end-to-end operations dashboard workflow", () => {
       }),
       expect.objectContaining({
         failedPhase: "Publication",
-        retryability: "after_action",
+        retryability: "not_appropriate",
         technicalEvidence: [{
           label: "Publication stage",
           value: "Completion commit",
@@ -637,7 +638,7 @@ describe("end-to-end operations dashboard workflow", () => {
       }),
       expect.objectContaining({
         failedPhase: "Cleanup",
-        retryability: "after_action",
+        retryability: "not_appropriate",
         technicalEvidence: [{
           label: "Cleanup operation",
           value: "Partial output",

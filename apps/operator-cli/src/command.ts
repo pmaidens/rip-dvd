@@ -62,7 +62,6 @@ import {
   InvalidEncodeJobInputError,
   InvalidLegacyCatalogMigrationInputError,
   EncodeBindingRejectedError,
-  encodeJobRejectionCode,
   parseEncodeBindingPairs,
   InvalidEncodeSourceDecisionError,
   serializeJob,
@@ -85,6 +84,7 @@ import {
   ArtworkLanguageRevisionChangedError,
   OpticalDriveOrderSaveError,
   RecordNotFoundError,
+  StaleEncodeRequeuePreviewError,
   StaleDvdDiscVerificationError,
   StaleDvdDiscConfirmationError,
   StaleArchiveRecoveryAttemptError,
@@ -2698,7 +2698,9 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
     if (error instanceof EncodeBindingRejectedError) {
-      throw new CommandFailure(error.code, error.message, 2, error.blockingReasons, { current: error.current });
+      throw new CommandFailure(error.code, error.message, 2, error.blockingReasons, {
+        current: error.current, affectedIds: error.affectedIds,
+      });
     }
     if (error instanceof InvalidEncodeSourceDecisionError) throw new CommandFailure("INVALID_ARGUMENTS", "Invalid expected source decision.", 2);
     if (error instanceof EncodeWorkConflictError) {
@@ -2727,8 +2729,13 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
     if (error instanceof RecordNotFoundError) {
       throw new CommandFailure("NOT_FOUND", error.message, 2);
     }
+    if (error instanceof StaleEncodeRequeuePreviewError) {
+      throw new CommandFailure(error.code, error.message, 2, undefined, {
+        current: error.current, affectedIds: error.affectedIds,
+      });
+    }
     if (error instanceof DomainInvariantError || error instanceof InvalidStatusTransitionError) {
-      throw new CommandFailure(encodeJobRejectionCode(error), error.message, 2);
+      throw new CommandFailure("ENCODE_JOB_REJECTED", error.message, 2);
     }
     throw new CommandFailure("ENCODE_JOB_UNAVAILABLE", "Encode Job operation is unavailable.", 1);
   }

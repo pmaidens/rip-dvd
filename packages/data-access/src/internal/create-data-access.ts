@@ -4,7 +4,7 @@ import type { CatalogAccess } from "../types.js";
 import type { ArchiveReviewHistoryCollection, ArchiveReviewHistoryFilter } from "../types.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { findArchiveDiscRecordIds, readDiscCatalogArchiveLinks } from "./disc-catalog-archive-links.js";
-import { StaleArchivingReviewError } from "../errors.js";
+import { StaleArchivingReviewError, StaleEncodeRequeuePreviewError } from "../errors.js";
 import type { ArchiveIntakeSource, ArchiveRequestReview, ArchiveSourceReview } from "../types.js";
 import { createLegacyCatalogMigrationAccess } from "./disc-catalog-legacy-migration.js";
 import { createLegacyCatalogHistory } from "./legacy-catalog-history.js";
@@ -6203,7 +6203,10 @@ export function createDataAccessInternal(
             throw new DomainInvariantError("Encode Job replacement consequences must be acknowledged");
           }
           if (current.updatedAt.toISOString() !== options.expectedRevision) {
-            throw new DomainInvariantError("Encode Job replacement preview is stale");
+            throw new StaleEncodeRequeuePreviewError(
+              { encodeJobId: id, ...options.catalogBinding },
+              { revision: current.updatedAt.toISOString(), status: current.status },
+            );
           }
           if (options.outputPath !== undefined && options.outputPath !== targetOutputPath) {
             throw new DomainInvariantError("This Encode Job must retain its output path when requeued");

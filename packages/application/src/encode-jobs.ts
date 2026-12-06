@@ -1,6 +1,5 @@
 import {
   createEncodeWorkConflictCurrent,
-  DomainInvariantError,
   discSelectionSourceDescription,
   encodingProfileQueueBlockingReasons,
   ENCODE_WORK_CONFLICT,
@@ -62,11 +61,6 @@ function requireSchedulingProfile(snapshot: ConsistentReadAccess, id: EncodingPr
 }
 
 export { EncodeBindingRejectedError, InvalidEncodeJobInputError, parseEncodeBindingPairs } from "./encode-binding.js";
-
-export function encodeJobRejectionCode(error: Error) {
-  return error instanceof DomainInvariantError && error.message.includes("preview is stale")
-    ? "STALE_ENCODE_PREVIEW" : "ENCODE_JOB_REJECTED";
-}
 
 interface FreshEncodeInput {
   bindingId: unknown;
@@ -176,7 +170,7 @@ export async function requeueEncodeJob(
   return access.encodeJobs.requeue(encodeJobId, { ...options, assertSourceDecision: () => {
     access.readConsistentSnapshot((snapshot) => {
       const { job, binding } = read(snapshot, verified);
-      requireEligibleEncodingBinding(binding, options.expectedSourceDecision, job.discSelectionId);
+      requireEligibleEncodingBinding(binding, options.expectedSourceDecision, job.discSelectionId, job.id);
       requireSchedulingProfile(snapshot, job.encodingProfileId);
     });
   } });

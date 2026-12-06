@@ -3739,7 +3739,10 @@ it("shares Encode Job validation and keyed outcomes across web and CLI", async (
       ...pairArgs, "--revision", expectedRevision, "--acknowledge"]);
     expect(staleWeb.status).toBe(409);
     expect(await staleWeb.json()).toEqual(staleCli.result);
-    expect(staleCli).toMatchObject({ exitCode: 2, result: { error: { code: "STALE_ENCODE_PREVIEW" } } });
+    expect(staleCli).toMatchObject({ exitCode: 2, result: { error: {
+      code: "STALE_ENCODE_PREVIEW", affectedIds: { encodeJobId: jobId, ...pair },
+      current: { revision: expect.any(String), status: "completed" },
+    } } });
 
     const alternate = access.encodingProfiles.create({
       key: "synthetic-encoding-parity-alternate", displayName: "Synthetic alternate",

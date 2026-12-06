@@ -3,7 +3,6 @@ import {
   createApplicationOperations,
   InvalidEncodeJobInputError,
   EncodeBindingRejectedError,
-  encodeJobRejectionCode,
   parseEncodeBindingPairs,
   parseEncodeEnqueueInput,
   InvalidEncodeSourceDecisionError,
@@ -17,6 +16,7 @@ import {
   InvalidStatusTransitionError,
   MutationKeyConflictError,
   RecordNotFoundError,
+  StaleEncodeRequeuePreviewError,
   validateEncodeQueueSearchQuery,
   type DataAccess,
   type EncodeQueueHistoryGroup,
@@ -160,7 +160,7 @@ export async function createEncodeJobsRoute(
         encodingProfileValues.length > 1 ||
         (encodingProfileValue !== undefined && encodingProfileId === null)
       ) {
-        return response({ error: "Invalid Encoding Profile" }, 400);
+        throw new InvalidEncodeJobInputError("Invalid Encoding Profile.");
       }
       const bindingIds = parameters.getAll("resolveBindingId");
       const revisionIds = parameters.getAll("resolveCompletedRevisionId");
@@ -170,7 +170,7 @@ export async function createEncodeJobsRoute(
         throw new InvalidEncodeJobInputError("Resolution cannot be combined with queue filters.");
       }
       if (resolve && encodingProfileId === undefined) {
-        return response({ error: "Encoding Profile is required" }, 400);
+        throw new InvalidEncodeJobInputError("Encoding Profile is required.");
       }
       let config: EncodeJobsRuntimeConfig;
       try {
@@ -272,7 +272,8 @@ export async function createEncodeJobsRoute(
     return response({ job: serializeJob(job) });
   } catch (error) {
     if (error instanceof EncodeBindingRejectedError) return response({ error: {
-      code: error.code, message: error.message, current: error.current, blockingReasons: error.blockingReasons,
+      code: error.code, message: error.message, current: error.current,
+      affectedIds: error.affectedIds, blockingReasons: error.blockingReasons,
     } }, 409);
     if (error instanceof InvalidEncodeSourceDecisionError) {
       return response({ error: { code: "INVALID_ARGUMENTS", message: "Invalid expected source decision." } }, 400);
@@ -307,11 +308,15 @@ export async function createEncodeJobsRoute(
     if (error instanceof RecordNotFoundError) {
       return response({ error: { code: "NOT_FOUND", message: error.message } }, 404);
     }
+    if (error instanceof StaleEncodeRequeuePreviewError) {
+      return response({ error: { code: error.code, message: error.message,
+        current: error.current, affectedIds: error.affectedIds } }, 409);
+    }
     if (
       error instanceof DomainInvariantError ||
       error instanceof InvalidStatusTransitionError
     ) {
-      return response({ error: { code: encodeJobRejectionCode(error), message: error.message } }, 409);
+      return response({ error: { code: "ENCODE_JOB_REJECTED", message: error.message } }, 409);
     }
     return response({ error: "Encode Jobs are unavailable" }, 503);
   }

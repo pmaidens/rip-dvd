@@ -8,6 +8,7 @@ import {
   type DataAccess,
   type DiscSelectionId,
   type EncodeCatalogBinding,
+  type EncodeJobId,
   type EncodingProfileId,
   type EncodeSourceDecision,
   type OriginalDiscArchiveId,
@@ -197,7 +198,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
       if (!current) continue;
       const binding = current.playback.items.find(({ id }) => id === pair.bindingId);
       if (binding && current.playback.expected.completedRevisionId === pair.completedRevisionId) {
-        return { ...readiness(current, binding), matches: true };
+        return { ...readiness(current, binding), matches: true, affectedIds: pair };
       }
     }
     const historical = snapshot.archivePlayback.findBindingHistory(pair.bindingId);
@@ -219,6 +220,7 @@ export function createEncodingBindingReader(snapshot: ConsistentReadAccess, cont
     }] : [];
     return {
       matches: false,
+      affectedIds: pair,
       current: currentReadiness?.current ?? null,
       discSelectionId: null,
       blockingReasons: orderEncodingReadinessReasons([projectionFault ? unreadableEncodingBinding : {
@@ -238,6 +240,7 @@ export class EncodeBindingRejectedError extends Error {
   constructor(
     readonly current: EncodingBindingResolution["current"],
     readonly blockingReasons: EncodingBindingResolution["blockingReasons"],
+    readonly affectedIds?: EncodeCatalogBinding & { encodeJobId?: EncodeJobId },
   ) {
     const primary = blockingReasons.find(({ code }) => code === ENCODE_WORK_CONFLICT.code) ??
       blockingReasons.find(({ code }) => code === "STALE_ENCODE_BINDING" || code === "STALE_ENCODE_SOURCE_DECISION") ??
@@ -251,6 +254,7 @@ export function requireEligibleEncodingBinding(
   result: EncodingBindingResolution,
   expectedSourceDecision: EncodeSourceDecision | undefined,
   expectedSelectionId?: DiscSelectionId,
+  encodeJobId?: EncodeJobId,
 ): DiscSelectionId {
   const { blockingReasons, current, discSelectionId, matches } = result;
   const reasons = [...blockingReasons];
@@ -279,7 +283,10 @@ export function requireEligibleEncodingBinding(
     }
   }
   if (discSelectionId === null || reasons.length > 0) {
-    throw new EncodeBindingRejectedError(current, reasons);
+    throw new EncodeBindingRejectedError(current, reasons, {
+      ...result.affectedIds,
+      ...(encodeJobId === undefined ? {} : { encodeJobId }),
+    });
   }
   return discSelectionId;
 }

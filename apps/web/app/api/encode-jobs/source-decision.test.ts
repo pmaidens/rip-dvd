@@ -71,7 +71,7 @@ it("matches requeue preview and stale correction rejection across both adapters"
     expect(rejected.status).toBe(409);
     expect(cli.exitCode).toBe(2);
     expect(await rejected.json()).toEqual(cli.result);
-    expect(cli.result).toMatchObject({ error: { code: "STALE_ENCODE_BINDING" } });
+    expect(cli.result).toMatchObject({ error: { code: "STALE_ENCODE_BINDING", affectedIds: { ...pair, encodeJobId: job.id } } });
     expect(access.encodeJobs.find(job.id)).toMatchObject({ status: "cancelled" });
   } finally {
     access.close();
@@ -133,6 +133,28 @@ it("rejects a paired HTTP write carrying a conflicting legacy selection target",
     expect(await response.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
     expect(cli).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
     expect(access.encodeJobs.list()).toEqual([]);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("reports malformed paired resolution profile inputs as structured errors", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, pairArgs, profile } = await seedReviewedMovieEncoding(fixture);
+  try {
+    const url = new URL(`${origin}/api/encode-jobs`);
+    url.searchParams.set("resolveBindingId", pair.bindingId);
+    url.searchParams.set("resolveCompletedRevisionId", pair.completedRevisionId);
+    for (const profileIds of [[], [" "], [profile.id, profile.id]]) {
+      url.searchParams.delete("encodingProfileId");
+      for (const id of profileIds) url.searchParams.append("encodingProfileId", id);
+      const response = await createEncodeJobsRoute(new Request(url), () => access, () => ({ ...fixture, webTrustedOrigin: origin }));
+      const cli = await fixture.run(["encode-resolve", ...pairArgs, ...profileIds.flatMap((id) => ["--encoding-profile-id", id])]);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: "INVALID_ARGUMENTS" } });
+      expect(cli).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
+    }
   } finally {
     access.close();
     fixture.dispose();
