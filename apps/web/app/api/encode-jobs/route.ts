@@ -230,7 +230,11 @@ export async function createEncodeJobsRoute(
       const operations = createApplicationOperations(getAccess());
       if (action === "preview_requeue") {
         return response({
-          preview: await operations.previewEncodeRequeue({ encodeJobId, originalsLibraryPath: config.originalsLibraryPath }),
+          preview: await operations.previewEncodeRequeue({
+            encodeJobId,
+            mediaLibraryPath: config.mediaLibraryPath,
+            originalsLibraryPath: config.originalsLibraryPath,
+          }),
         });
       }
       const job = action === "cancel"

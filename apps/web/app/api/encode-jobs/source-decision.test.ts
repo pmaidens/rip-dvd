@@ -84,6 +84,7 @@ it("rejects an obsolete replacement preview after another retry changes the job"
   const { access, pair, pairArgs, profile, selection } = await seedReviewedMovieEncoding(fixture);
   const config = () => ({ ...fixture, webTrustedOrigin: origin });
   try {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
       outputPath: join(fixture.mediaLibraryPath, "synthetic-replacement.mkv") });
     const first = access.encodeJobs.claimNext("synthetic-first-encode")!;
@@ -99,34 +100,36 @@ it("rejects an obsolete replacement preview after another retry changes the job"
         ...pair, action: "requeue", encodeJobId: job.id, mutationKey, ...fields,
       }), () => access, config);
 
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(Date.parse(revision) + 1000);
     const retryKey = "synthetic-newer-replacement";
     expect((await fixture.run([...replacementArgs, "--key", retryKey])).exitCode).toBe(0);
-    async function expectStalePreview(status: "queued" | "failed") {
+    async function expectStalePreview(status: "queued" | "failed", priorRevision = revision) {
       const current = access.encodeJobs.find(job.id)!;
       expect(current.status).toBe(status);
-      const mutationKey = `synthetic-previous-preview-${status}`;
-      const http = await requeue(mutationKey, { expectedRevision: revision, acknowledgeReplacement: true });
-      const cli = await fixture.run([...replacementArgs, "--key", mutationKey]);
+      expect(current.updatedAt).toEqual(job.updatedAt);
+      const { result: currentPreview } = await fixture.run(["encode-requeue-preview", "--encode-job-id", job.id]);
+      const currentRevision = (currentPreview as { revision: string }).revision;
+      expect(currentRevision).not.toBe(priorRevision);
+      const mutationKey = `synthetic-previous-preview-${status}-${priorRevision.slice(0, 8)}`;
+      const http = await requeue(mutationKey, { expectedRevision: priorRevision, acknowledgeReplacement: true });
+      const cli = await fixture.run([...requeueArgs, "--revision", priorRevision, "--acknowledge", "--key", mutationKey]);
       expect(http.status).toBe(409);
       expect(cli.exitCode).toBe(2);
       expect(await http.json()).toEqual(cli.result);
       expect(cli.result).toMatchObject({ error: {
         code: "STALE_ENCODE_PREVIEW",
         affectedIds: { ...pair, encodeJobId: job.id },
-        current: { status, revision: current.updatedAt.toISOString() },
+        current: { status, revision: currentRevision },
       } });
       expect(access.encodeJobs.find(job.id)).toEqual(current);
+      return currentRevision;
     }
     await expectStalePreview("queued");
 
-    vi.setSystemTime(Date.parse(revision) + 2000);
     const replacement = access.encodeJobs.claimNext("synthetic-failing-replacement")!;
     access.encodeJobs.fail(replacement, "Synthetic replacement failure");
     const failed = access.encodeJobs.find(job.id)!;
     expect(failed.replaceExistingOutput).toBe(false);
-    await expectStalePreview("failed");
+    const failedRevision = await expectStalePreview("failed");
     for (const fields of [{ expectedRevision: 42 }, { acknowledgeReplacement: "false" }]) {
       for (const key of ["synthetic-malformed-preview", retryKey]) {
         const http = await requeue(key, fields);
@@ -135,8 +138,46 @@ it("rejects an obsolete replacement preview after another retry changes the job"
       }
     }
     expect(access.encodeJobs.find(job.id)).toEqual(failed);
+
+    expect((await fixture.run([...requeueArgs, "--key", "synthetic-retry-failed-encode"])).exitCode).toBe(0);
+    access.encodeJobs.fail(access.encodeJobs.claimNext("synthetic-failing-encode")!, "Synthetic retry failure");
+    await expectStalePreview("failed", failedRevision);
   } finally {
     vi.useRealTimers();
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("rejects replacing a stored output outside the current media library", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, pair, pairArgs, profile, selection } = await seedReviewedMovieEncoding(fixture);
+  const config = () => ({ ...fixture, webTrustedOrigin: origin });
+  try {
+    const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
+      outputPath: join(fixture.originalsLibraryPath, "synthetic-former-library.mkv") });
+    access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-former-library-encode")!);
+    const completed = access.encodeJobs.find(job.id)!;
+    const httpPreview = await createEncodeJobsRoute(mutation("PATCH", { action: "preview_requeue", encodeJobId: job.id }),
+      () => access, config);
+    const preview = await fixture.run(["encode-requeue-preview", "--encode-job-id", job.id]);
+    expect(httpPreview.status).toBe(200);
+    expect(await httpPreview.json()).toEqual({ preview: preview.result });
+    expect(preview.result).toMatchObject({ available: false, acknowledgementRequired: true,
+      blockingReasons: [expect.objectContaining({ code: "ENCODE_OUTPUT_PATH_UNAVAILABLE" })] });
+    const { revision } = preview.result as { revision: string };
+    const mutationKey = "synthetic-former-library-requeue";
+    const http = await createEncodeJobsRoute(mutation("PATCH", { ...pair, action: "requeue", encodeJobId: job.id,
+      mutationKey, expectedRevision: revision, acknowledgeReplacement: true }), () => access, config);
+    const cli = await fixture.run(["encode-requeue", "--encode-job-id", job.id, ...pairArgs, "--key", mutationKey,
+      "--revision", revision, "--acknowledge"]);
+    expect(http.status).toBe(409);
+    expect(await http.json()).toEqual(cli.result);
+    expect(cli).toMatchObject({ exitCode: 2, result: { error: {
+      code: "ENCODE_OUTPUT_PATH_UNAVAILABLE", affectedIds: { ...pair, encodeJobId: job.id },
+    } } });
+    expect(access.encodeJobs.find(job.id)).toEqual(completed);
+  } finally {
     access.close();
     fixture.dispose();
   }

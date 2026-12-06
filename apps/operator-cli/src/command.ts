@@ -2618,8 +2618,7 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
   if (["encode-enqueue", "encode-requeue", "encode-cancel"].includes(name)) {
     mutationKey = encodeKey(options);
   }
-  const mediaLibraryPath = name === "encode-cancel" || name === "encode-resolve" ||
-    name === "encode-requeue-preview"
+  const mediaLibraryPath = name === "encode-cancel" || name === "encode-resolve"
     ? undefined : encodeMediaLibraryPath(io);
   const priority = encodePriority(options);
   const rawQuery = options.get("--query")?.[0];
@@ -2659,6 +2658,7 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
       if (name === "encode-requeue-preview") {
         return await operations.previewEncodeRequeue({
           encodeJobId: encodeId(options, "--encode-job-id"),
+          mediaLibraryPath: mediaLibraryPath!,
           originalsLibraryPath: io.originalsLibraryPath?.() ?? "",
         });
       }

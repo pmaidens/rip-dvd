@@ -2736,6 +2736,7 @@ export const encodeJobs = sqliteTable(
       .references(() => encodingProfiles.id, { onDelete: "restrict" }),
     expectedSourceDecision: text("expected_source_decision", { mode: "json" }).$type<EncodeSourceDecision>(),
     catalogBinding: text("catalog_binding", { mode: "json" }).$type<import("../archive-playback.js").EncodeCatalogBinding>(),
+    requeueGeneration: integer("requeue_generation").notNull().default(0),
     outputPath: text("output_path").notNull(),
     reservesOutputPath: integer("reserves_output_path", { mode: "boolean" })
       .notNull()

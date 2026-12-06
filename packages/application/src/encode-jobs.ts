@@ -1,6 +1,7 @@
 import {
   createEncodeWorkConflictCurrent,
   discSelectionSourceDescription,
+  encodeRequeueRevision,
   encodingProfileQueueBlockingReasons,
   ENCODE_WORK_CONFLICT,
   type ConsistentReadAccess,
@@ -31,6 +32,12 @@ import { encodeRequeueAvailability } from "./operations.js";
 
 const ENCODE_SELECTION_PAGE_SIZE = 100;
 const ENCODE_PROFILE_PAGE_SIZE = 100;
+
+const unavailableRequeueOutput = {
+  code: "ENCODE_OUTPUT_PATH_UNAVAILABLE",
+  message: "The Encode Job's output must be an MKV path inside the current media library.",
+  details: {},
+};
 
 function isQueueEligibleProfile(profile: EncodingProfile): boolean {
   return encodingProfileQueueBlockingReasons(profile).length === 0;
@@ -173,18 +180,24 @@ export async function requeueEncodeJob(
     if (committed) return committed;
     throw error;
   }
-  return access.encodeJobs.requeue(encodeJobId, { ...options, assertSourceDecision: () => {
-    access.readConsistentSnapshot((snapshot) => {
+  return access.encodeJobs.requeue(encodeJobId, {
+    ...options,
+    assertSourceDecision: () => access.readConsistentSnapshot((snapshot) => {
       const { job, binding } = read(snapshot, verified);
       requireEligibleEncodingBinding(binding, options.expectedSourceDecision, job.discSelectionId, job.id);
       requireSchedulingProfile(snapshot, job.encodingProfileId);
-    });
-  } });
+    }),
+    assertOutputPath: (target) => {
+      if (mediaOutputPath(target, mediaLibraryPath) === null) {
+        throw new EncodeBindingRejectedError(null, [unavailableRequeueOutput], { ...catalogBinding, encodeJobId });
+      }
+    },
+  });
 }
 
 export async function previewEncodeRequeue(
   access: DataAccess,
-  input: { encodeJobId: unknown; originalsLibraryPath?: string },
+  input: { encodeJobId: unknown; mediaLibraryPath: string; originalsLibraryPath?: string },
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
 ) {
   const encodeJobId = requiredEncodeId(input.encodeJobId) as EncodeJobId;
@@ -208,12 +221,15 @@ export async function previewEncodeRequeue(
     }
     const availability = encodeRequeueAvailability(snapshot, job, true);
     reasons.push(...availability.blockingReasons.map((reason) => ({ ...reason, details: {} })));
+    if (mediaOutputPath(job.outputPath, input.mediaLibraryPath) === null) {
+      reasons.push(unavailableRequeueOutput);
+    }
     const replacesOutput = job.status === "completed" || job.replaceExistingOutput;
     return {
       schemaVersion: 1,
       encodeJobId: job.id,
       status: job.status,
-      revision: job.updatedAt.toISOString(),
+      revision: encodeRequeueRevision(job),
       replacesOutput,
       outputPath: replacesOutput ? job.outputPath : null,
       acknowledgementRequired: replacesOutput,

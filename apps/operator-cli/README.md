@@ -896,11 +896,11 @@ Profile, including after completion. Use `encode-requeue` for a terminal job.
 If another job reserves its output path, supply `--output-path` with a safe
 path inside the configured media library when requeueing a failed or cancelled
 job. Queue and detail results expose this as an alternate action requiring
-`outputPath`. A completed job keeps its output path; a different `--output-path` is
-rejected so the worker can apply its existing replacement checks. Requeueing a
-completed job or a failed replacement first requires `encode-requeue-preview`.
-Pass its `revision` with `--acknowledge`; a later job change returns
-`STALE_ENCODE_PREVIEW`. Queue and detail actions list these required inputs and
+`outputPath`. A replacement keeps its stored output path and requires that path
+to be inside the current media library. Requeueing a completed job or a failed
+replacement first requires `encode-requeue-preview`. Pass its opaque `revision`
+with `--acknowledge`. An obsolete revision returns `STALE_ENCODE_PREVIEW`.
+Queue and detail actions list these required inputs and
 the preview action. Running cancellation remains cooperative; the worker
 settles it after observing the request. Malformed inputs return exit 2 with a
 JSON error. Database or configuration failures return exit 1.

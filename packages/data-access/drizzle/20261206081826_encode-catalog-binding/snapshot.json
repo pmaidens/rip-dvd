@@ -5775,6 +5775,16 @@
       "table": "encode_jobs"
     },
     {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "name": "requeue_generation",
+      "entityType": "columns",
+      "table": "encode_jobs"
+    },
+    {
       "type": "text",
       "notNull": true,
       "autoincrement": false,

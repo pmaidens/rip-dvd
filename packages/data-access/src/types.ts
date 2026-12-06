@@ -1597,6 +1597,7 @@ export interface ArchiveReadFailureEvidence {
 
 export interface EncodeJob {
   catalogBinding?: import("./archive-playback.js").EncodeCatalogBinding | null;
+  requeueGeneration?: number;
   expectedSourceDecision?: EncodeSourceDecision | null;
   id: EncodeJobId;
   predecessorEncodeJobId: EncodeJobId | null;
@@ -2158,6 +2159,7 @@ export interface EncodeJobRequeueOptions {
   catalogBinding?: import("./archive-playback.js").EncodeCatalogBinding;
   expectedSourceDecision?: EncodeSourceDecision;
   assertSourceDecision?: () => void;
+  assertOutputPath?: (path: string) => void;
   outputPath?: string;
   priority?: number;
   mutationKey?: string;

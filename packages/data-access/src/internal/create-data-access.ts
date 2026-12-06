@@ -46,6 +46,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { encodeRequeueRevision } from "../encode-requeue-preview.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -1822,11 +1823,11 @@ export function createDataAccessInternal(
   }
 
   function requireCurrentEncodeRequeueRevision(
-    current: Pick<EncodeJob, "id" | "status" | "updatedAt">,
+    current: EncodeJob,
     options?: EncodeJobRequeueOptions,
   ) {
     if (options?.expectedRevision === undefined) return;
-    const revision = current.updatedAt.toISOString();
+    const revision = encodeRequeueRevision(current);
     if (options.expectedRevision !== revision) {
       throw new StaleEncodeRequeuePreviewError(
         { encodeJobId: current.id, ...options.catalogBinding },
@@ -6221,6 +6222,7 @@ export function createDataAccessInternal(
             throw new DomainInvariantError("This Encode Job must retain its output path when requeued");
           }
         }
+        options?.assertOutputPath?.(targetOutputPath);
         const outputOwner = transaction
           .select({ id: encodeJobs.id })
           .from(encodeJobs)
@@ -6240,6 +6242,7 @@ export function createDataAccessInternal(
           .update(encodeJobs)
           .set({
             ...update,
+            requeueGeneration: current.requeueGeneration + 1,
             completedAt: current.completedAt,
             expectedSourceDecision: options?.expectedSourceDecision ?? null,
             outputPath: effectiveOutputPath,
@@ -27391,6 +27394,7 @@ export function createDataAccessInternal(
             acknowledgeReplacement: options?.acknowledgeReplacement,
             expectedSourceDecision: options?.expectedSourceDecision,
             assertSourceDecision: options?.assertSourceDecision,
+            assertOutputPath: options?.assertOutputPath,
           });
         } catch (error) {
           const racedReplay = database.transaction(
