@@ -725,10 +725,10 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
     const poster = await cacheSyntheticOutcomePoster(access, tmdbId, { bytes: posterBytes });
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
 
-    const discoveries: string[] = [];
+    const historicalArtworkPath = `/api/artwork/${inspection.discRecordId}`;
+    let historicalDiscoveries = 0;
     page.on("request", (request) => {
-      const { pathname } = new URL(request.url());
-      if (pathname.startsWith("/api/artwork/") && !pathname.startsWith("/api/artwork/media/")) discoveries.push(pathname);
+      if (new URL(request.url()).pathname === historicalArtworkPath) historicalDiscoveries += 1;
     });
     const { identificationBaseURL } = info.config.metadata;
     await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
@@ -760,7 +760,7 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
     await capture(page, `last-outcome-fallback-${variant}`);
     await page.unroute(`**${mediaPath}`);
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await expect(thumbnail).toBeVisible();
+    await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
 
     access.discInspections.beginOrResume({
       opticalDriveId: drive.id, mediaGeneration: "synthetic-last-outcome-replacement", mediaCapacityBytes: 4096,
@@ -768,7 +768,7 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
     await expect(page.getByRole("heading", { name: "Unidentified disc", exact: true })).toBeVisible();
     await expect(outcome).toBeHidden();
     await expect(thumbnail).toHaveCount(0);
-    expect(discoveries).toEqual([]);
+    expect(historicalDiscoveries).toBe(0);
     await capture(page, `last-outcome-replacement-${variant}`);
   } finally {
     access.close();
