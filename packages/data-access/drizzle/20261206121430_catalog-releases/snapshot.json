@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "b3e58d4c-2179-4ebc-b776-22e3fc2f2ad5",
+  "id": "53fcf894-940c-4511-b68a-fecc99fa882e",
   "prevIds": [
-    "cf005a40-7bff-44b5-b22e-61345ed2e8c7"
+    "1e070de4-90db-4a94-8e9a-932c21566bd8"
   ],
   "ddl": [
     {
@@ -5788,6 +5788,26 @@
     },
     {
       "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "catalog_binding",
+      "entityType": "columns",
+      "table": "encode_jobs"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "name": "requeue_generation",
+      "entityType": "columns",
+      "table": "encode_jobs"
+    },
+    {
+      "type": "text",
       "notNull": true,
       "autoincrement": false,
       "default": null,
@@ -11066,6 +11086,24 @@
       "where": null,
       "origin": "manual",
       "name": "archive_playback_history_reviewed_idx",
+      "entityType": "indexes",
+      "table": "archive_playback_history"
+    },
+    {
+      "columns": [
+        {
+          "value": "json_extract(\"value\", '$.binding.id')",
+          "isExpression": true
+        },
+        {
+          "value": "sequence",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "archive_playback_history_binding_idx",
       "entityType": "indexes",
       "table": "archive_playback_history"
     },

@@ -1412,7 +1412,7 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(85);
+    expect(identifierTables).toHaveLength(86);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
       ["archive_playback_history", "`id` text NOT NULL UNIQUE"],
@@ -10115,10 +10115,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 38",
+          "select name from __drizzle_migrations order by id desc limit 39",
         )
         .all(),
       ).toEqual([
+        { name: "20261206121430_catalog-releases" },
         { name: "20261206121549_archive-review-rearchive" },
         { name: "20261206081826_encode-catalog-binding" },
         { name: "20261206081651_revive-tv-catalog-titles" },
