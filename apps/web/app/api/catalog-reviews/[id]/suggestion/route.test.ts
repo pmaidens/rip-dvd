@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -8,6 +9,28 @@ import { useDataAccessFixture } from "../../../../../test/data-access-fixture";
 import { createCatalogSuggestionRoute } from "./route";
 
 const dataAccessFixture = useDataAccessFixture();
+
+function addLegacyNumberConflict(databasePath: string, itemId: string, title: string) {
+  // Existing databases can contain duplicates that the current write path rejects.
+  const database = new DatabaseSync(databasePath);
+  try {
+    database.exec("BEGIN");
+    const guard = database.prepare(`
+      SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'media_items_tv_insert'
+    `).get()?.sql;
+    if (typeof guard !== "string") throw new Error("Expected the TV Media Item insert guard");
+    database.exec("DROP TRIGGER media_items_tv_insert");
+    database.prepare(`
+      INSERT INTO media_items (id, parent_id, kind, title, year, season_number, episode_number, created_at, updated_at)
+      SELECT ?, parent_id, kind, ?, year, season_number, episode_number, created_at, updated_at
+      FROM media_items WHERE id = ?
+    `).run("synthetic-legacy-number-conflict", title, itemId);
+    database.exec(guard);
+    database.exec("COMMIT");
+  } finally {
+    database.close();
+  }
+}
 
 function createArchive(
   access: ReturnType<typeof dataAccessFixture.create>,
@@ -339,7 +362,7 @@ describe("Catalog automatic suggestion API", () => {
   });
 
   it("requires manual review when a show has duplicate numbered seasons", async () => {
-    const access = dataAccessFixture.create();
+    const { access, databasePath } = dataAccessFixture.createWithDatabasePath();
     const archive = createArchive(
       access,
       "EXAMPLE_SHOW_S01_DISC_1",
@@ -351,14 +374,13 @@ describe("Catalog automatic suggestion API", () => {
       year: 2020,
       tmdbIdentity: { mediaType: "tv_show", tmdbId: 99 },
     });
-    for (const title of ["Season One", "Series One"]) {
-      access.catalog.createMediaItem({
-        parentId: show.id,
-        kind: "season",
-        title,
-        seasonNumber: 1,
-      });
-    }
+    const season = access.catalog.createMediaItem({
+      parentId: show.id,
+      kind: "season",
+      title: "Season One",
+      seasonNumber: 1,
+    });
+    addLegacyNumberConflict(databasePath, season.id, "Series One");
 
     const result = await createCatalogSuggestionRoute(
       new Request(
@@ -377,7 +399,7 @@ describe("Catalog automatic suggestion API", () => {
   });
 
   it("requires manual review when a season has duplicate numbered episodes", async () => {
-    const access = dataAccessFixture.create();
+    const { access, databasePath } = dataAccessFixture.createWithDatabasePath();
     const archive = createArchive(
       access,
       "EXAMPLE_SHOW_S01_DISC_1",
@@ -395,14 +417,13 @@ describe("Catalog automatic suggestion API", () => {
       title: "Season 1",
       seasonNumber: 1,
     });
-    for (const title of ["First", "Alternate First"]) {
-      access.catalog.createMediaItem({
-        parentId: season.id,
-        kind: "episode",
-        title,
-        episodeNumber: 1,
-      });
-    }
+    const episode = access.catalog.createMediaItem({
+      parentId: season.id,
+      kind: "episode",
+      title: "First",
+      episodeNumber: 1,
+    });
+    addLegacyNumberConflict(databasePath, episode.id, "Alternate First");
 
     const result = await createCatalogSuggestionRoute(
       new Request(
