@@ -456,8 +456,10 @@ test("confirms a legacy source with only the reviewed corrected replacement", as
       const profile = access.encodingProfiles.create({ key: `${seed}-profile-${version}`, displayName: `Synthetic DVD Profile ${version}`,
         mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
       const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,
-        outputPath: resolve(root, "media", `${seed}-${version}.mkv`), priority: 999_999 });
-      const encode = access.encodeJobs.claimNext("synthetic-replacement-encode");
+        outputPath: resolve(root, "media", `${seed}-${version}.mkv`) });
+      const encode = access.encodeJobs.claimNext("synthetic-replacement-encode", { jobId: job.id,
+        snapshotSource() { throw new Error("The synthetic legacy source should not require a checkpoint snapshot."); },
+      });
       expect(encode?.id).toBe(job.id);
       access.encodeJobs.complete(encode!);
       predecessors.push(job);
