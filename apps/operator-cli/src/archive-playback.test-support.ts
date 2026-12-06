@@ -1,0 +1,74 @@
+import { join } from "node:path";
+
+import { createCleanReadArchiveIntegrityEvidence, DVD_STRUCTURAL_CHECK_KINDS, type DvdTitleIdentityObservationInput } from "@rip-dvd/data-access";
+import { createArchiveImageOwnership } from "@rip-dvd/worker-runtime";
+import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
+
+import { withEvidenceGuardsDisabled, writeCommittedArchiveEvidence } from "./archive-evidence.test-support.js";
+import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
+import type { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
+
+export function seedArchivePlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
+  const access = cli.openAccess();
+  const movie = seedMovie(access, "Synthetic Playback Feature");
+  async function saveArchive() {
+    const submitted = await cli.run(["submit-archive-request", "--key", "synthetic-playback-archive",
+      "--detected-disc-id", movie.disc.id]);
+    if (submitted.exitCode !== 0) throw new Error(JSON.stringify(submitted.result));
+    const claim = access.archiveJobs.startForInspection(movie.inspection.id, "synthetic-worker")!;
+    const job = access.archiveJobs.publish(claim, {
+      archivePath: join(cli.originalsLibraryPath, "synthetic-playback.iso"),
+      sizeBytes: 4096,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-policy-v1"),
+    });
+    return access.catalog.listOriginalDiscArchives({ ids: [job.originalDiscArchiveId!] })[0]!;
+  }
+  return { access, movie, saveArchive };
+}
+
+export async function seedCheckpointPlayback(cli: ReturnType<typeof createOperatorWorkflowFixture>) {
+  const { access, movie, saveArchive } = seedArchivePlayback(cli);
+  try {
+    const archive = await saveArchive();
+    const completed = movie.complete("complete", "synthetic-checkpoint-catalog").completed!;
+    const ownership = createArchiveImageOwnership({ authorityRootPath: cli.originalsLibraryPath });
+    const { manifest } = await writeCommittedArchiveEvidence(cli, {
+      archive, ownership, corrected: false, ranges: [{ startLba: 1, sectorCount: 1, classification: "skipped_untested" }],
+      existingPublication: { fixtureId: "synthetic-playback-checkpoint", marker: { archiveRecovery: { id: "synthetic-playback-recovery" } } },
+    });
+    // The synthetic publication fixture creates a stand-in inspection. Attach
+    // the saved source job to the actual inspected layout used by this fixture.
+    withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+      db.prepare("UPDATE archive_jobs SET disc_inspection_id = ? WHERE id = ?")
+        .run(movie.inspection.id, manifest.sourceArchiveJobId);
+    });
+    const recordObservations = (observations: DvdTitleIdentityObservationInput[]) => {
+      const header = access.catalog.findDvdArchiveEvidenceHeader(archive.id)!;
+      return access.catalog.recordDvdTitleIdentityObservations({
+        originalDiscArchiveId: archive.id,
+        checkpoint: {
+          manifestId: header.currentManifestId, manifestRevision: header.currentManifestRevision,
+          manifestDigest: header.currentManifestDigest,
+        }, observations,
+      });
+    };
+    const observation = (displayTitleNumber: number, cellId = 1): DvdTitleIdentityObservationInput => ({
+      displayTitleNumber, selectedPath: [{ programNumber: 1, cellNumber: 1, vobId: 1, cellId }],
+      navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: 1, programChainNumber: 1 },
+      angleNumber: 1, angleCount: 1, chapterStart: 1, chapterEnd: 2, chapterCount: 2,
+      sourceExtents: [{ startLba: 0, sectorCount: 1 }],
+    });
+    const recordInitialStructure = () => access.assessDvdStructure(archive.id, ownership, async () => ({
+      outcome: "completed",
+      findings: DVD_STRUCTURAL_CHECK_KINDS.map((checkKind) => ({
+        checkKind, policyVersion: "synthetic-structure-v1", testedExtent: { startLba: 0, endLbaExclusive: 1, observedSectorCount: 1 },
+        outcome: "valid", reason: null, evidenceReference: "synthetic-navigation-sector",
+      })),
+    }));
+    return { access, archive, completed, manifest, recordInitialStructure, recordObservations, observation };
+  } catch (error) {
+    access.close();
+    throw error;
+  }
+}

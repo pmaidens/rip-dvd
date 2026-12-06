@@ -136,3 +136,66 @@ test("opens the linked Disc Catalog from a saved archive", async ({ page }, info
     access.close();
   }
 });
+
+test("reviews a proved path and can reopen its recorded binding evidence", async ({ page }, info) => {
+  const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
+  const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
+  const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
+  try {
+    const label = `Synthetic Playback Review ${info.project.name}`;
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-playback-review-${info.project.name}`, isEnabled: true, isPresent: true,
+    });
+    const { disc, inspection } = await inspectDvd(access, drive.id, label, 2300);
+    const id = inspection.discRecordId!;
+    const movie = access.catalog.createMediaItem({ kind: "movie", title: label });
+    access.discIdentification.save({ discRecordId: id, mutationKey: `playback-identify-${id}`, expectedDecisionRevision: 0,
+      identity: { kind: "movie", title: label, seasonNumber: null },
+    });
+    const { expected, layout } = access.discCatalog.read(id);
+    access.discCatalog.save({
+      discRecordId: id, expected, mutationKey: `playback-complete-${id}`, kind: "movie", intent: "complete",
+      subject: { mediaItemId: movie.id },
+      edits: [{ action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: layout!.titles[0]!.layoutTitleId },
+        target: { identifiedMovie: true } }],
+    });
+    access.archiveRequests.submit({ mutationKey: `playback-archive-${id}`, detectedDiscId: disc.id });
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-playback-worker")!;
+    const job = access.archiveJobs.publish(claim, {
+      archivePath: resolve(root, "originals", `synthetic-playback-review-${info.project.name}.iso`),
+      sizeBytes: inspection.mediaCapacityBytes!,
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(inspection.mediaCapacityBytes!),
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-clean-v1"),
+    });
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    await page.goto(`/discs/archives/${job.originalDiscArchiveId}/review`);
+    const button = page.getByRole("button", { name: "Review binding for Title 1, angle 1" });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Confirm playback binding" });
+    await expect(dialog.getByText("Title 1, angle 1", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+
+    await button.click();
+    await dialog.getByRole("button", { name: "Confirm binding" }).click();
+    await expect(page.getByText("Binding reviewed", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByText("Binding reviewed", { exact: true })).toBeVisible();
+    await page.getByText("Playback binding history", { exact: true }).click();
+    const history = page.getByRole("group", { name: "Playback binding history", exact: true });
+    await expect(history.getByText("Title 1, angle 1", { exact: true })).toBeVisible();
+    await expect(history.getByText("Current", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+
+    const capture = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+    if (capture) {
+      mkdirSync(capture, { recursive: true });
+      await page.screenshot({ path: resolve(capture, `playback-binding-${info.project.name}.png`), fullPage: true, animations: "disabled" });
+    }
+  } finally {
+    access.close();
+  }
+});

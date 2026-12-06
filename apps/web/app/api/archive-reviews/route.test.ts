@@ -1,3 +1,4 @@
+import { seedArchivePlayback } from "../../../../operator-cli/src/archive-playback.test-support";
 import { expect, it } from "vitest";
 
 import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "../../../../operator-cli/src/archive-evidence.test-support";
@@ -86,6 +87,53 @@ it("uses trusted HTTP admission and the same transactional decision, replay and 
     const stale = await post("commit", { ...reopen, mutationKey: "synthetic-http-stale" });
     expect(stale.status).toBe(409);
     expect(await stale.json()).toEqual((await run("commit", reopen, ["--key", "synthetic-http-stale"])).result);
+  } finally {
+    access.close();
+    fixture.dispose();
+  }
+});
+
+it("shares proved paths, guarded binding previews and keyed receipts with the CLI", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  const { access, movie, saveArchive } = seedArchivePlayback(fixture);
+  try {
+    movie.complete("complete", "synthetic-http-playback-catalog");
+    const archive = await saveArchive();
+    const path = `${base}/${archive.id}`;
+    const show = await readArchiveReviewRoute(new Request(path), { view: "show", id: archive.id }, () => access);
+    const { expected, binding } = await show.json();
+    expect(binding.state).toBe("compatible");
+    const [item] = binding.items;
+    const post = (operation: "preview" | "commit", input: unknown) => archiveReviewDecisionRoute(
+      new Request(`${path}/${operation === "commit" ? "decisions" : operation}`, {
+        method: "POST", headers: { Origin: origin, Host: "operator.example", "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      }),
+      archive.id, operation, () => access, () => origin,
+    );
+    const command = (action: string, input: unknown, ...flags: string[]) =>
+      fixture.run(["archive-review", action, archive.id, "--json", JSON.stringify(input), ...flags]);
+    const input = { action: "bind_playback", expected, mappingId: item.mapping.mappingId, playback: item.playback };
+    const badPath = { ...input, playback: { ...input.playback, effectiveAngle: 2 } };
+    const blocked = await post("preview", badPath);
+    expect(blocked.status).toBe(200);
+    const blockedBody = await blocked.json();
+    expect(blockedBody).toMatchObject({ previewToken: null, blockingReasons: [{ code: "PLAYBACK_PROPOSAL_UNPROVED" }] });
+    expect(blockedBody).toEqual((await command("preview", badPath)).result);
+    const preview = await post("preview", input);
+    const body = await preview.json();
+    expect(body).toEqual((await command("preview", input)).result);
+    const mutationKey = "synthetic-http-playback";
+    const plan = { ...input, previewToken: body.previewToken, acknowledge: true };
+    const committed = await post("commit", { ...plan, mutationKey });
+    expect(committed.status).toBe(200);
+    const receipt = await committed.json();
+    expect(receipt).toMatchObject({ decision: { id: expect.any(String), binding: { reviewed: true } } });
+    expect(receipt).toEqual((await command("commit", plan, "--key", mutationKey)).result);
+    const history = await readArchiveReviewRoute(new Request(`${path}/history?collection=bindings&historyId=${receipt.decision.id}`),
+      { view: "history", id: archive.id }, () => access);
+    expect(await history.json()).toEqual((await fixture.run(["archive-review", "history", archive.id, "--collection", "bindings",
+      "--history-id", receipt.decision.id])).result);
   } finally {
     access.close();
     fixture.dispose();

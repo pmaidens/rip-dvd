@@ -1,3 +1,5 @@
+import type { ArchivePlaybackReviewEvidence } from "../archive-playback.js";
+import { createArchivePlaybackAccess } from "./archive-playback-store.js";
 import type { CatalogAccess } from "../types.js";
 import type { ArchiveReviewHistoryCollection } from "../types.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
@@ -11580,6 +11582,7 @@ export function createDataAccessInternal(
         current.archive.updatedAt.getTime() + 1,
         current.recovery.updatedAt.getTime() + 1,
       ));
+      archivePlayback.retain(transaction, archiveId, timestamp);
       transaction.insert(dvdArchiveRecoveryReads).values({
         ...recoveryRead,
         originalDiscArchiveId: archiveId,
@@ -12425,12 +12428,59 @@ export function createDataAccessInternal(
     insertItem: insertValidatedMediaItem,
     checkStagedSources: legacyCatalogMigration.stagedSourcesCurrent,
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
+    readArchivePlayback: (id, reader) => archivePlayback.read(id, reader),
+    retainArchivePlayback: (transaction, id, timestamp) => archivePlayback.retain(transaction, id, timestamp),
+  });
+  const archivePlayback = createArchivePlaybackAccess(database, {
+    readCatalog: discCatalog.readFrom,
+    readEvidence(id, hasMappings) {
+      const header = access.catalog.findDvdArchiveEvidenceHeader(id);
+      let review: DvdTitleIdentityReviewSet | null = null;
+      let titleEvidenceInvalid = false;
+      try {
+        if (header && hasMappings) review = readDvdTitleIdentityReviewSet(id);
+      } catch (error) {
+        if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
+        titleEvidenceInvalid = true;
+      }
+      let titleDamage: ArchivePlaybackReviewEvidence["titleDamage"] = null;
+      if (review) {
+        try {
+          const decision = inspectDvdTitleDamageDecision(id);
+          titleDamage = {
+            state: decision.state, currentDecisionId: decision.current?.id ?? null, latestDecisionId: decision.latest?.id ?? null,
+            assessmentId: decision.currentIdentities.assessmentIdentity, reviewSetId: decision.currentIdentities.reviewSetIdentity,
+          };
+        } catch (error) {
+          if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
+          titleDamage = { state: "unavailable", currentDecisionId: null, latestDecisionId: null, assessmentId: null, reviewSetId: null };
+        }
+      }
+      return { header, observations: review?.items.filter((item) => item.presentAtCurrentCheckpoint)
+        .map((item) => item.observation) ?? [], titleDamage, titleEvidenceInvalid };
+    },
+    readInitialStructure(checkpoint) {
+      try {
+        const attempt = findLatestDvdStructuralAttempt(checkpoint.originalDiscArchiveId, checkpoint, "completed");
+        if (attempt?.outcome !== "completed") return null;
+        const assessment = findDvdStructuralAssessment(attempt.assessmentIdentity);
+        const source = assessment.checkpoint;
+        return assessment.validity === "valid" && source.originalDiscArchiveId === checkpoint.originalDiscArchiveId &&
+          source.manifestId === checkpoint.manifestId && source.manifestRevision === checkpoint.manifestRevision &&
+          source.manifestDigest === checkpoint.manifestDigest && source.acceptedEndLbaExclusive === checkpoint.acceptedEndLbaExclusive
+          ? assessment.id : null;
+      } catch (error) {
+        if (!(error instanceof DomainInvariantError) && !(error instanceof TypeError)) throw error;
+        return null;
+      }
+    },
   });
   const seasonWorkspace = createSeasonWorkspaceReads(
     database, discCatalog.snapshot.readWithCarry, legacyCatalogMigration.stagedSourcesCurrent,
   );
   const artworkCache = createArtworkCache(database, normalizedDatabasePath);
   const access: LegacySidecarDataAccess = {
+    archivePlayback: archivePlayback.access,
     browserRenditions: createBrowserRenditionAccess(sqlite, now),
     damagePreviews: createDamagePreviewAccess(sqlite, now),
     encodeOutputInspectionReceipts: createEncodeOutputInspectionReceiptAccess(sqlite, now),
@@ -16092,6 +16142,7 @@ export function createDataAccessInternal(
         seasonWorkspace,
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },
         discCatalog: discCatalog.snapshot,
+        archivePlayback: archivePlayback.snapshot,
         discIdentification: {
           find: findDiscIdentification,
           findLookup: access.discIdentification.findLookup,

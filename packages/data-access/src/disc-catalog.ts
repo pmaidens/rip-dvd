@@ -1,3 +1,4 @@
+import type { ArchivePlaybackSnapshot, ArchivePlaybackBinding } from "./archive-playback.js";
 import { canonicalJson } from "./canonical-json.js";
 import type { DvdTitle } from "./dvd-scan.js";
 import type {
@@ -176,6 +177,17 @@ export interface DiscCatalogCompletionPreview {
     chapterEnd: number | null;
     effectiveAngle: number | null;
     legacyLink: LegacyCatalogSelectionOutcome | null;
+  }[];
+  affectedBindings: readonly {
+    archiveId: OriginalDiscArchiveId;
+    before: ArchivePlaybackSnapshot;
+    after: readonly (Pick<ArchivePlaybackBinding, "state" | "playback" | "proof" | "reasons" | "readinessReasons"> &
+      { source: DiscCatalogSource; role: Extract<TitleDisposition, { action: "map" }>["role"] })[];
+  }[];
+  futureOutputs: readonly {
+    source: DiscCatalogSource;
+    role: Extract<TitleDisposition, { action: "map" }>["role"];
+    relativePath: string | null;
   }[];
   proposedRosterEntries: TmdbRosterSnapshot["entries"];
   affectedWork: readonly {

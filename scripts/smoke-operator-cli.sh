@@ -235,6 +235,11 @@ if reopen_result="$(invoke disc-catalog reopen "$record_id" --key synthetic-unav
   exit 1
 fi
 printf '%s\n' "$reopen_result" | assert_json_fields 'error.code=STALE_CATALOG_REVISION' 'error.completedRevisionId=null'
+if correction_preview="$(invoke disc-catalog preview "$record_id" --json \
+  '{"kind":"movie","intent":"complete","expected":{"identificationRevision":"3","layoutRevision":null,"draftRevision":null},"edits":[]}')"; then
+  exit 1
+fi
+printf '%s\n' "$correction_preview" | assert_json_fields 'error.code=STALE_CATALOG_REVISION'
 printf '%s\n' "$(invoke disc-catalog suggest "$record_id")" | assert_json_fields \
   'schemaVersion=1' "discRecordId=$record_id" 'status=unavailable' 'questions.0.code=MOVIE_CATALOG' 'acceptance=null'
 

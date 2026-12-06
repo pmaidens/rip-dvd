@@ -1,0 +1,110 @@
+import type { TitleDisposition } from "./disc-catalog.js";
+import type { CatalogReviewOutcome, DvdTitleDamageDecisionInspection, DvdTitleIdentityId, OriginalDiscArchiveId } from "./types.js";
+
+export type CatalogMapping = Extract<TitleDisposition, { action: "map" }>;
+
+export interface ArchivePlaybackPath {
+  titleNumber: number;
+  titleIdentityId: DvdTitleIdentityId | null;
+  chapterStart: number | null;
+  chapterEnd: number | null;
+  effectiveAngle: number;
+}
+
+export interface ArchivePlaybackExpected {
+  archiveReviewRevision: string;
+  sourceRevision: string;
+  completedRevisionId: string | null;
+  checkpoint: { manifestId: string; revision: number; manifestDigest: string } | null;
+}
+
+export interface ArchivePlaybackRequest {
+  action: "bind_playback";
+  expected: ArchivePlaybackExpected;
+  mappingId: string;
+  playback: ArchivePlaybackPath;
+}
+
+export interface ArchivePlaybackReason {
+  code: string;
+  message: string;
+}
+
+export interface ArchivePlaybackCandidate {
+  playback: ArchivePlaybackPath;
+  proof: { kind: "original_full_copy"; id: string } | {
+    kind: "title_identity"; id: string; originalObservationId: string; originalStructuralAssessmentId: string | null;
+  };
+}
+
+export interface ArchivePlaybackBinding {
+  id: string;
+  mapping: CatalogMapping;
+  candidates: readonly ArchivePlaybackCandidate[];
+  reasons: readonly ArchivePlaybackReason[];
+  state: "compatible" | "unresolved";
+  playback: ArchivePlaybackPath | null;
+  proof: ArchivePlaybackCandidate["proof"] | null;
+  reviewed: boolean;
+  readinessReasons: readonly ArchivePlaybackReason[];
+}
+
+export interface ArchivePlaybackReviewEvidence {
+  outcome: CatalogReviewOutcome;
+  titleDamage: {
+    state: DvdTitleDamageDecisionInspection["state"] | "unavailable";
+    currentDecisionId: string | null;
+    latestDecisionId: string | null;
+    assessmentId: string | null;
+    reviewSetId: string | null;
+  } | null;
+}
+
+export interface ArchivePlaybackSnapshot {
+  expected: ArchivePlaybackExpected;
+  items: readonly ArchivePlaybackBinding[];
+  readinessReasons: readonly ArchivePlaybackReason[];
+  decisionRevision: string;
+  reviewEvidence: ArchivePlaybackReviewEvidence;
+}
+
+export interface ArchivePlaybackHistoryItem {
+  id: string;
+  recordedAt: string;
+  expected: ArchivePlaybackExpected;
+  binding: ArchivePlaybackBinding;
+  readinessReasons: readonly ArchivePlaybackReason[];
+  decisionRevision: string;
+  reviewEvidence: ArchivePlaybackReviewEvidence;
+}
+
+export interface ArchivePlaybackReadAccess {
+  read(id: OriginalDiscArchiveId): ArchivePlaybackSnapshot;
+  history(id: OriginalDiscArchiveId, filter: { historyId?: string; revision?: number }, offset: number, limit: number):
+    { count: number; items: ArchivePlaybackHistoryItem[] };
+}
+
+export interface ArchivePlaybackAccess extends ArchivePlaybackReadAccess {
+  preview(id: OriginalDiscArchiveId, request: ArchivePlaybackRequest): {
+    schemaVersion: 1;
+    originalDiscArchiveId: OriginalDiscArchiveId;
+    action: "bind_playback";
+    expected: ArchivePlaybackExpected;
+    mappingId: string;
+    playback: ArchivePlaybackPath;
+    previewToken: string | null;
+    requiresAcknowledgement: boolean;
+    blockingReasons: readonly ArchivePlaybackReason[];
+    affectedIds: { originalDiscArchiveId: OriginalDiscArchiveId; mappingId: string };
+  };
+  commit(id: OriginalDiscArchiveId, request: ArchivePlaybackRequest, mutationKey: string, previewToken: string):
+    { schemaVersion: 1; originalDiscArchiveId: OriginalDiscArchiveId; decision: ArchivePlaybackHistoryItem };
+}
+
+export class ArchivePlaybackError extends Error {
+  constructor(
+    readonly code: "STALE_ARCHIVE_REVIEW" | "STALE_CATALOG_REVISION" | "PLAYBACK_BINDING_UNRESOLVED",
+    message: string,
+    readonly details: { current: ArchivePlaybackExpected; affectedIds: { originalDiscArchiveId: OriginalDiscArchiveId; mappingId: string }; reasons: readonly ArchivePlaybackReason[] },
+  ) { super(message); }
+}

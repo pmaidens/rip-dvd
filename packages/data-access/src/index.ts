@@ -1,3 +1,4 @@
+export * from "./archive-playback.js";
 export { archiveReviewSourceRevision } from "./archive-review-source.js";
 export type * from "./disc-identification-lookup.js";
 export { matchesArtworkPoster } from "./artwork-identity.js";
@@ -234,3 +235,5 @@ export type * from "./encode-claim-snapshot.js";
 export type * from "./browser-rendition.js";
 
 export { discInspectionAttemptId } from "./disc-inspection-attempt.js";
+
+export { suggestedMediaOutputRelativePath } from "./media-output-name.js";

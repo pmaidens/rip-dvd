@@ -1,5 +1,8 @@
 import {
   archiveReviewSourceRevision,
+  ArchivePlaybackError,
+  type ArchivePlaybackRequest,
+  type DvdTitleIdentityId,
   DomainInvariantError,
   dvdRecoveryEvidenceFormatForArchive,
   normalizeMediaItemSearchTitle,
@@ -129,15 +132,7 @@ function readCataloging(snapshot: ConsistentReadAccess, id: OriginalDiscArchiveI
           ? "The saved source references multiple Disc Records. Resolve the conflicting association before using Cataloging."
           : "The saved source has no proved Disc Record association.",
       }] };
-  const binding = { state: "unresolved" as const, reasons: [{
-    code: "PLAYBACK_BINDING_UNRESOLVED",
-    message: catalog?.reviewRequired
-      ? "Resolve the Disc Catalog mapping review before assessing this source's playback binding."
-      : completedRevisionId
-      ? "No compatible playback binding has been proved for this source."
-      : "Playback binding requires a completed Disc Catalog.",
-  }] };
-  return { association, cataloging, binding };
+  return { association, cataloging };
 }
 
 function readAssessment<T>(read: () => T): T | null {
@@ -160,6 +155,17 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
     const { job } = source;
     const label = snapshot.catalog.listDetectedDiscVolumeLabels([archive.detectedDiscId]).get(archive.detectedDiscId) ?? null;
     const catalog = readCataloging(snapshot, id);
+    const playback = snapshot.archivePlayback.read(id);
+    const compatible = playback.items.filter((item) => item.state === "compatible").length;
+    const binding = {
+      state: compatible === 0 ? "unresolved" as const : compatible === playback.items.length ? "compatible" as const : "partial" as const,
+      items: playback.items,
+      reasons: playback.items.length ? [] : [{
+        code: "PLAYBACK_BINDING_UNRESOLVED",
+        message: playback.expected.completedRevisionId ? "This completed Disc Catalog has no mapped selections."
+          : "Playback binding requires a completed Disc Catalog.",
+      }],
+    };
     const evidenceUnavailable = checkpointAvailability === "unavailable";
     const physical = withAuthoritativeDvdArchiveIntegrity(archive, header);
     const unavailable = [{ code: "SAVED_EVIDENCE_INVALID", message: "This saved assessment failed consistency checks. Inspect the archive details and check for a newer assessment." }];
@@ -179,6 +185,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
         continuityRisk: recovery && checkpoint ? snapshot.catalog.hasDvdSourceContinuityRisk(recovery, checkpoint.revision) : null,
       },
       ...catalog,
+      binding: { ...binding, reviewEvidence: playback.reviewEvidence },
       evidence: {
         format: source.evidenceFormat,
         checkpoint,
@@ -197,13 +204,11 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
         pauseReason: recovery.pauseReason, faultCode: recovery.faultCode },
       review: { outcome: archive.catalogReviewOutcome, reviewedAt: archive.catalogReviewedAt?.toISOString() ?? null },
       actions: source.actions,
-      expected,
-      encodingReadiness: { state: "blocked" as const, reasons: [
-        ...catalog.cataloging.reasons, ...catalog.binding.reasons,
-        ...(archive.catalogReviewOutcome === "archive_only" ? [{
-          code: "CATALOG_REVIEW_ARCHIVE_ONLY", message: "Reopen Archive Review before using this saved source for Encoding.",
-        }] : []),
-      ] },
+      expected: { ...expected, completedRevisionId: playback.expected.completedRevisionId },
+      encodingReadiness: {
+        state: playback.readinessReasons.length === 0 ? "ready" as const : "blocked" as const,
+        reasons: playback.readinessReasons,
+      },
     };
   });
 }
@@ -267,6 +272,28 @@ export function readArchiveReviewHistory(access: DataAccess, archiveId: string, 
     if (filter.revision !== undefined || filter.historyId !== undefined) invalid();
     return readRecoveryHistory(access, { kind: "original-disc-archives", id, collection,
       limit: String(limitFor(params)), cursor: params.get("cursor") ?? undefined });
+  }
+  if (collection === "bindings") {
+    const query = { id, collection: `archive-review:bindings:${filter.historyId ?? ""}`,
+      title: filter.revision ?? null, limit: limitFor(params), cursor: params.get("cursor") ?? undefined };
+    const cursor = readCursor(query, "INVALID_ARGUMENTS");
+    return access.readConsistentSnapshot((snapshot) => {
+      requireArchive(snapshot, id);
+      const current = snapshot.archivePlayback.read(id);
+      const { count, items: [head] } = snapshot.archivePlayback.history(id, filter, 0, 1);
+      if (filter.historyId !== undefined && count === 0) throw new RecordNotFoundError("Playback binding history", filter.historyId);
+      const binding = evidenceBinding([query.collection, count, head?.id, current.expected, current.items, current.decisionRevision]);
+      const page = pageBoundEvidence(query, cursor, {
+        binding, count,
+        page: (offset, end) => snapshot.archivePlayback.history(id, filter, offset, end - offset || 1).items.map((item) => ({
+          ...item, revision: item.expected.checkpoint?.revision ?? null, decision: undefined,
+          current: evidenceBinding(item.expected) === evidenceBinding(current.expected) &&
+            item.decisionRevision === current.decisionRevision &&
+            current.items.some((binding) => evidenceBinding(binding) === evidenceBinding(item.binding)),
+        })),
+      }, "ARCHIVE_REVIEW_HISTORY_UNAVAILABLE");
+      return { schemaVersion: 1, originalDiscArchiveId: id, collection, count, assessment: null, ...page };
+    });
   }
   const kind = historyCollection(collection);
   const query = { id, collection: `archive-review:${kind}:${filter.historyId ?? ""}`,
@@ -368,7 +395,11 @@ function record(value: unknown, fields: readonly string[]) {
 function parseChoice(raw: unknown, commit: boolean) {
   const input = record(raw, commit ? ["action", "expected", "mutationKey", "previewToken", "acknowledge"] : ["action", "expected"]);
   if (input.action !== "archive_only" && input.action !== "reopen") invalid("Choose archive_only or reopen.");
-  const expected = record(input.expected, ["archiveReviewRevision", "sourceRevision", "checkpoint"]);
+  return { action: input.action, expected: parseSourceExpected(input.expected) } as const;
+}
+
+function parseSourceExpected(value: unknown) {
+  const expected = record(value, ["archiveReviewRevision", "sourceRevision", "checkpoint", "completedRevisionId"]);
   const { archiveReviewRevision, sourceRevision } = expected;
   if (typeof archiveReviewRevision !== "string" ||
     !Number.isFinite(Date.parse(archiveReviewRevision)) ||
@@ -379,12 +410,35 @@ function parseChoice(raw: unknown, commit: boolean) {
     typeof checkpoint.revision !== "number" || !Number.isSafeInteger(checkpoint.revision) || checkpoint.revision < 1 ||
     typeof checkpoint.manifestDigest !== "string" || !/^[a-f0-9]{64}$/.test(checkpoint.manifestDigest))) invalid("Invalid reviewed checkpoint.");
   return {
-    action: input.action,
-    expected: {
-      archiveReviewRevision, sourceRevision,
-      checkpoint: checkpoint && { manifestId: String(checkpoint.manifestId), revision: Number(checkpoint.revision), manifestDigest: String(checkpoint.manifestDigest) },
-    },
-  } as const;
+    archiveReviewRevision, sourceRevision,
+    checkpoint: checkpoint && { manifestId: String(checkpoint.manifestId), revision: Number(checkpoint.revision), manifestDigest: String(checkpoint.manifestDigest) },
+  };
+}
+
+function parsePlayback(input: unknown, committing: boolean): ArchivePlaybackRequest | null {
+  if (!input || typeof input !== "object" || !("action" in input) || input.action !== "bind_playback") return null;
+  const body = record(input, ["action", "expected", "mappingId", "playback", ...(committing ? ["mutationKey", "acknowledge", "previewToken"] : [])]);
+  const expected = parseSourceExpected(body.expected);
+  const { completedRevisionId } = body.expected as Record<string, unknown>;
+  const validReference = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_:-]{1,256}$/.test(value);
+  if (!validReference(completedRevisionId) || !validReference(body.mappingId)) invalid("Select a mapping from a completed Catalog revision.");
+  const path = record(body.playback, ["titleNumber", "titleIdentityId", "chapterStart", "chapterEnd", "effectiveAngle"]);
+  const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+  const { titleNumber, effectiveAngle } = path;
+  const titleIdentityId = path.titleIdentityId ?? null;
+  const chapterStart = path.chapterStart ?? null;
+  const chapterEnd = path.chapterEnd ?? null;
+  if (!positiveInteger(titleNumber) || !positiveInteger(effectiveAngle) ||
+    (titleIdentityId !== null && !validReference(titleIdentityId)) ||
+    ((chapterStart !== null || chapterEnd !== null) &&
+      (!positiveInteger(chapterStart) || !positiveInteger(chapterEnd) || chapterEnd < chapterStart))) {
+    invalid("Provide a valid title, inclusive chapter range and effective angle.");
+  }
+  return {
+    action: "bind_playback", expected: { ...expected, completedRevisionId }, mappingId: body.mappingId,
+    playback: { titleNumber, titleIdentityId: titleIdentityId as DvdTitleIdentityId | null, effectiveAngle,
+      chapterStart: chapterStart as number | null, chapterEnd: chapterEnd as number | null },
+  };
 }
 
 function stale(id: OriginalDiscArchiveId, current: ReturnType<typeof readSource>["expected"]) {
@@ -399,6 +453,8 @@ function previewToken(id: OriginalDiscArchiveId, choice: ReturnType<typeof parse
 
 export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown) {
   const id = validateArchiveId(archiveId);
+  const playback = parsePlayback(input, false);
+  if (playback) return access.archivePlayback.preview(id, playback);
   const choice = parseChoice(input, false);
   return access.readConsistentSnapshot((snapshot) => {
     const source = readSource(snapshot, requireArchive(snapshot, id));
@@ -417,8 +473,16 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
 
 export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown) {
   const id = validateArchiveId(archiveId);
-  const choice = parseChoice(input, true);
+  const playback = parsePlayback(input, true);
   const body = input as Record<string, unknown>;
+  if (playback) {
+    const mutationKey = parseMutationKey(body.mutationKey);
+    if (body.acknowledge !== true || typeof body.previewToken !== "string" || !/^[a-f0-9]{64}$/.test(body.previewToken)) {
+      invalid("Confirm the preview for this playback binding.");
+    }
+    return access.archivePlayback.commit(id, playback, mutationKey, body.previewToken);
+  }
+  const choice = parseChoice(input, true);
   const mutationKey = parseMutationKey(body.mutationKey);
   if (body.acknowledge !== true || body.previewToken !== previewToken(id, choice)) invalid("Confirm the preview for this Archive Review decision.");
   const { checkpoint, sourceRevision, archiveReviewRevision } = choice.expected;
@@ -451,7 +515,7 @@ export function commitArchiveReview(access: DataAccess, archiveId: string, input
 }
 
 export function describeArchiveReviewError(error: unknown) {
-  if (error instanceof ArchiveReviewError) return { code: error.code, message: error.message, ...error.details };
+  if (error instanceof ArchiveReviewError || error instanceof ArchivePlaybackError) return { code: error.code, message: error.message, ...error.details };
   if (error instanceof DiscIntakeEvidenceError) return { code: error.code, message: error.message };
   if (error instanceof InvalidMutationKeyError) return { code: "INVALID_MUTATION_KEY", message: error.message };
   if (error instanceof MutationKeyConflictError) return { code: "MUTATION_KEY_CONFLICT", message: error.message };

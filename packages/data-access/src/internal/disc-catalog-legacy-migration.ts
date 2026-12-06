@@ -1,3 +1,4 @@
+import { catalogLayout } from "./disc-catalog-layout.js";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
@@ -11,7 +12,7 @@ import type { DiscRecordId, DvdTitleDamageDecisionInspection, MediaItem, MediaIt
 import { sourcesOverlap, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { legacyArchiveLayout, legacyCatalogSourceRevision, readLegacyPlayback, readLegacyTitleEvidence } from "./disc-catalog-legacy-evidence.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
-import { catalogLayout, insertCatalogRevision, readDiscCatalogLayout } from "./disc-catalog-store.js";
+import { insertCatalogRevision, readDiscCatalogLayout } from "./disc-catalog-store.js";
 import { readRetainedMediaHierarchy } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {

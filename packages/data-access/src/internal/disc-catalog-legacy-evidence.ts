@@ -41,7 +41,7 @@ export function legacyCatalogSourceRevision(reader: Reader, archiveIds: readonly
   return catalogDigest(rows);
 }
 
-export function legacyArchiveLayout(reader: Reader, archive: Archive) {
+export function legacyArchiveLayout(reader: Reader, archive: Archive, sourceJobId?: typeof archiveJobs.$inferSelect["id"]) {
   if (archive.discKind !== "dvd" || archive.archiveFormat !== "iso") return null;
   const original = reader.select({ jobId: archiveJobs.id, inspection: discInspections, scan: discInspectionScans.scanData })
     .from(archiveJobs)
@@ -49,7 +49,8 @@ export function legacyArchiveLayout(reader: Reader, archive: Archive) {
     .leftJoin(discInspectionScans, eq(discInspectionScans.discInspectionId, discInspections.id))
     .where(and(eq(archiveJobs.originalDiscArchiveId, archive.id), eq(archiveJobs.status, "completed"),
       eq(archiveJobs.detectedDiscId, archive.detectedDiscId),
-      eq(discInspections.detectedDiscId, archive.detectedDiscId)))
+      eq(discInspections.detectedDiscId, archive.detectedDiscId),
+      sourceJobId ? eq(archiveJobs.id, sourceJobId) : undefined))
     .orderBy(asc(archiveJobs.createdAt), asc(archiveJobs.id)).limit(1).get();
   const detected = reader.select().from(detectedDiscs).where(eq(detectedDiscs.id, archive.detectedDiscId)).get();
   const originalScan = original?.scan ?? (original?.inspection.completedAt && detected?.discKind === "dvd" &&
@@ -72,6 +73,7 @@ export function legacyArchiveLayout(reader: Reader, archive: Archive) {
     titles: originalMap?.titles ?? (recordedMap?.contentId === fingerprint ? recordedMap.titles : []),
     originalInspection: originalMap ? original?.inspection.id : undefined,
     originalJobId: original?.jobId,
+    inspectionCapacity: original?.inspection.mediaCapacityBytes ?? null,
     cleanOriginalCopy: archive.integrity === "clean_read" &&
       archive.boundaryPolicyVersion === "dvd-archive-boundary-v2" &&
       archive.boundaryExcludedSectorCount === 0 &&

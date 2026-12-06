@@ -1,5 +1,6 @@
 import type {
-  DataAccess, DiscCatalogChanges, DiscCatalogSource, DiscRecordId, EpisodeOverlapReview, MediaItemId, TvCatalogEdit,
+  DataAccess, DiscCatalogChanges, DiscCatalogSource, DiscRecordId, EpisodeOverlapReview, MediaItemId, MovieCatalogEdit,
+  PreviewDiscCatalogInput, ReviewedMovieOverlap, TvCatalogEdit,
 } from "@rip-dvd/data-access";
 
 import { positiveInteger, validId } from "./disc-intake-pagination.js";
@@ -8,8 +9,8 @@ import { parseMutationKey } from "./mutation-key.js";
 type TvChanges = Extract<DiscCatalogChanges, { kind: "tv_show" }>;
 
 export class InvalidTvCatalogInputError extends Error {
-  constructor() {
-    super("Submit a TV Catalog draft, completion or acceptance for this Disc Record with valid Season and revision fields.");
+  constructor(message = "Submit a TV Catalog draft, completion or acceptance for this Disc Record with valid Season and revision fields.") {
+    super(message);
   }
 }
 
@@ -43,7 +44,7 @@ function parseSeason(input: unknown): TvChanges["season"] {
   throw new InvalidTvCatalogInputError();
 }
 
-function parseSubject(input: unknown): TvChanges["subject"] {
+function parseSubject(input: unknown): DiscCatalogChanges["subject"] {
   if (input === undefined) return undefined;
   const subject = objectWithFields(input, ["mediaItemId", "create"]);
   if (identifier(subject.mediaItemId) && subject.create === undefined) return { mediaItemId: subject.mediaItemId as MediaItemId };
@@ -64,7 +65,9 @@ function parseSource(input: unknown): DiscCatalogSource {
   throw new InvalidTvCatalogInputError();
 }
 
-function parseEdit(input: unknown): TvCatalogEdit {
+function parseEdit(input: unknown, kind: "tv_show"): TvCatalogEdit;
+function parseEdit(input: unknown, kind: "movie"): MovieCatalogEdit;
+function parseEdit(input: unknown, kind: DiscCatalogChanges["kind"]): TvCatalogEdit | MovieCatalogEdit {
   const { action, role, source, target, label, layoutTitleId, mappingId, reason } = objectWithFields(input, [
     "action", "role", "source", "target", "label", "layoutTitleId", "mappingId", "reason",
   ]);
@@ -81,7 +84,11 @@ function parseEdit(input: unknown): TvCatalogEdit {
   if (layoutTitleId !== undefined || mappingId !== undefined || reason !== undefined) throw new InvalidTvCatalogInputError();
   const inspected = parseSource(source);
   const fields = label === undefined ? {} : { label: text(label) };
-  if (role === "episode" && inspected.kind === "whole_title") {
+  if (kind === "movie" && role === "main_feature" && inspected.kind === "whole_title" &&
+    objectWithFields(target, ["identifiedMovie"]).identifiedMovie === true) {
+    return { action, role, source: inspected, target: { identifiedMovie: true }, ...fields };
+  }
+  if (kind === "tv_show" && role === "episode" && inspected.kind === "whole_title") {
     const { episodeId, clientRef } = objectWithFields(target, ["episodeId", "clientRef"]);
     if (identifier(episodeId) && clientRef === undefined) {
       return { action, role, source: inspected, target: { episodeId: episodeId as MediaItemId }, ...fields };
@@ -137,14 +144,35 @@ function parseReviewedSources(input: unknown): EpisodeOverlapReview[] | undefine
   });
 }
 
-export function saveTvCatalog(access: DataAccess, id: string | undefined, input: unknown) {
+function parseReviewedMovieOverlaps(input: unknown): ReviewedMovieOverlap[] | undefined {
+  if (input === undefined) return undefined;
+  return list(input, 512).map((item) => {
+    const { source, target } = objectWithFields(item, ["source", "target"]);
+    const overlap = objectWithFields(target, ["mediaItemId", "identifiedMovie", "createExtra", "role"]);
+    const layout = parseSource(source);
+    if (Object.keys(overlap).length === 1 && identifier(overlap.mediaItemId)) {
+      return { source: layout, target: { mediaItemId: overlap.mediaItemId as MediaItemId } };
+    }
+    if (Object.keys(overlap).length === 1 && overlap.identifiedMovie === true) {
+      return { source: layout, target: { identifiedMovie: true } };
+    }
+    const { role } = overlap;
+    if (Object.keys(overlap).length === 2 && (role === "trailer" || role === "bonus_feature" || role === "other")) {
+      return { source: layout, target: { role, createExtra: { title: text(objectWithFields(overlap.createExtra, ["title"]).title) } } };
+    }
+    throw new InvalidTvCatalogInputError();
+  });
+}
+
+function parseCatalogChanges(id: string | undefined, input: unknown, preview: boolean): PreviewDiscCatalogInput {
   const fields = objectWithFields(input, [
     "kind", "discRecordId", "intent", "expected", "subject", "season", "rosterChanges", "edits", "reviewedOtherSources",
-    "proposalRef", "previewToken", "acknowledge", "mutationKey",
+    "reviewedMovieOverlaps", "proposalRef", ...(preview ? [] : ["previewToken", "acknowledge", "mutationKey"]),
   ]);
   const { kind, discRecordId, intent, proposalRef, previewToken, acknowledge } = fields;
-  if (!validId(id) || (discRecordId !== undefined && discRecordId !== id) || kind !== "tv_show" ||
-    (intent !== "complete" && intent !== "save_draft") || (proposalRef !== undefined && !identifier(proposalRef)) ||
+  if (!validId(id) || (discRecordId !== undefined && discRecordId !== id) ||
+    (kind !== "tv_show" && !(preview && kind === "movie")) ||
+    (intent !== "complete" && (preview || intent !== "save_draft")) || (proposalRef !== undefined && !identifier(proposalRef)) ||
     (previewToken !== undefined && !identifier(previewToken)) || (acknowledge !== undefined && acknowledge !== true)) {
     throw new InvalidTvCatalogInputError();
   }
@@ -154,15 +182,43 @@ export function saveTvCatalog(access: DataAccess, id: string | undefined, input:
   if (!identifier(identificationRevision) || (layoutRevision !== null && !identifier(layoutRevision)) ||
     (draftRevision !== null && !identifier(draftRevision))) throw new InvalidTvCatalogInputError();
   const subject = parseSubject(fields.subject);
+  const common = {
+    discRecordId: id as DiscRecordId, intent: intent as DiscCatalogChanges["intent"],
+    expected: { identificationRevision, layoutRevision, draftRevision },
+    ...(proposalRef ? { proposalRef } : {}), ...(subject ? { subject } : {}),
+  };
+  const edits = list(fields.edits, 512);
+  if (kind === "movie") {
+    if (fields.season !== undefined || fields.rosterChanges !== undefined || fields.reviewedOtherSources !== undefined) {
+      throw new InvalidTvCatalogInputError();
+    }
+    const reviewedMovieOverlaps = parseReviewedMovieOverlaps(fields.reviewedMovieOverlaps);
+    return { ...common, kind, edits: edits.map((edit) => parseEdit(edit, kind)), ...(reviewedMovieOverlaps ? { reviewedMovieOverlaps } : {}) };
+  }
+  if (fields.reviewedMovieOverlaps !== undefined) throw new InvalidTvCatalogInputError();
   const rosterChanges = parseRosterChanges(fields.rosterChanges);
   const reviewedOtherSources = parseReviewedSources(fields.reviewedOtherSources);
-  const result = access.discCatalog.save({
-    discRecordId: id as DiscRecordId, kind, intent, season: parseSeason(fields.season),
-    mutationKey: parseMutationKey(fields.mutationKey), edits: list(fields.edits, 512).map(parseEdit),
-    expected: { identificationRevision, layoutRevision, draftRevision },
-    ...(proposalRef ? { proposalRef } : {}), ...(previewToken ? { previewToken } : {}),
-    ...(acknowledge ? { acknowledge } : {}), ...(subject ? { subject } : {}),
+  return {
+    ...common, kind, season: parseSeason(fields.season), edits: edits.map((edit) => parseEdit(edit, kind)),
     ...(rosterChanges ? { rosterChanges } : {}), ...(reviewedOtherSources ? { reviewedOtherSources } : {}),
+  };
+}
+
+export function previewDiscCatalogCorrection(access: DataAccess, id: string | undefined, input: unknown) {
+  try {
+    return { schemaVersion: 1 as const, ...access.discCatalog.previewCompletion(parseCatalogChanges(id, input, true)) };
+  } catch (error) {
+    if (!(error instanceof InvalidTvCatalogInputError)) throw error;
+    throw new InvalidTvCatalogInputError("Submit a Movie or TV correction completion with its current draft and review fields.");
+  }
+}
+
+export function saveTvCatalog(access: DataAccess, id: string | undefined, input: unknown) {
+  const changes = parseCatalogChanges(id, input, false);
+  const { mutationKey, previewToken, acknowledge } = input as { mutationKey?: string; previewToken?: string; acknowledge?: true };
+  const result = access.discCatalog.save({
+    ...changes, mutationKey: parseMutationKey(mutationKey),
+    ...(previewToken ? { previewToken } : {}), ...(acknowledge ? { acknowledge } : {}),
   });
   return { schemaVersion: 1 as const, ...result };
 }

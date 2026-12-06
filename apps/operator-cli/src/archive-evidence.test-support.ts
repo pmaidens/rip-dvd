@@ -20,6 +20,7 @@ import {
   createDvdRecoveryCheckpointPublicationDigest,
   dvdEvidenceRangesAfterRecoveryRead,
   type CommittedDvdCheckpointEvidence,
+  type DataAccess,
   type DvdUnrecoveredSourceRange,
   type OriginalDiscArchive,
 } from "@rip-dvd/data-access";
@@ -156,6 +157,7 @@ export function advanceCommittedArchiveEvidence(
     createdAtMs?: number;
     verificationId?: string;
     discConfirmationId?: string;
+    projectCheckpoint?: DataAccess["dvdRecovery"]["reconcileCheckpoint"];
   } = {},
 ) {
   const startLba = options.startLba ??
@@ -301,7 +303,9 @@ export function advanceCommittedArchiveEvidence(
     ...publicationPayload,
     publicationDigest: createDvdRecoveryCheckpointPublicationDigest(publicationPayload),
   };
-  withEvidenceGuardsDisabled(fixture.databasePath, (db) => {
+  if (options.projectCheckpoint) {
+    options.projectCheckpoint({ manifest: next, recoveryRead });
+  } else withEvidenceGuardsDisabled(fixture.databasePath, (db) => {
     db.prepare(`
       INSERT INTO dvd_archive_recovery_reads (
         id, original_disc_archive_id, from_manifest_id,

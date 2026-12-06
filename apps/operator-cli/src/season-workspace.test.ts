@@ -255,10 +255,13 @@ it("shows exact cross-disc coverage and gaps before and after a correction compl
       expected: corrected.expected, season: { seasonId, expectedRosterRevision: rosterRevision },
       edits: [],
     } as const;
-    const { previewToken } = access.discCatalog.previewCompletion(completion);
-    const completed = access.discCatalog.save({
-      ...completion, mutationKey: "synthetic-correction-complete", previewToken, acknowledge: true,
-    });
+    const preview = await fixture.run(["disc-catalog", "preview", firstId, "--json", JSON.stringify(completion)]);
+    expect(preview).toMatchObject({ exitCode: 0, result: { futureOutputs: expect.any(Array), previewToken: expect.any(String) } });
+    const { previewToken } = preview.result as { previewToken: string };
+    const result = await fixture.run(["disc-catalog", "save-tv", firstId, "--key", "synthetic-correction-complete",
+      "--json", JSON.stringify({ ...completion, previewToken, acknowledge: true })]);
+    expect(result.exitCode).toBe(0);
+    const completed = access.discCatalog.read(firstId);
     expect(await run(laterId, "--limit", "1", "--cursor", legacyCursor)).toMatchObject({
       exitCode: 2, result: { error: { code: "STALE_CURSOR", current: { seasonId } } },
     });
