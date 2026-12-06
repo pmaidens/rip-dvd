@@ -13,3 +13,12 @@ for source in "$workspace"/node_modules/.pnpm/@img+sharp-libvips-"$platform"-*/n
   mkdir -p "$destination"
   cp -a "$source/." "$destination/"
 done
+
+# The native add-on looks for libvips next to its own @img package.
+for link in "$workspace"/node_modules/.pnpm/@img+sharp-"$platform"-*/node_modules/@img/sharp-libvips-"$platform"-*; do
+  test -L "$link"
+  destination="$standalone/${link#"$workspace"/}"
+  if [ ! -e "$destination" ]; then
+    ln -s "$(readlink "$link")" "$destination"
+  fi
+done
