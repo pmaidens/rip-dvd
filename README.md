@@ -958,6 +958,10 @@ run `scripts/compose-migrate.sh`, verify integrity again, then use
 is destructive; rehearse the host-specific volume recovery procedure before
 depending on it.
 
+For the Disc Catalog switch, run the
+[offline cutover rehearsal](docs/operations/offline-catalog-cutover-rehearsal.md)
+with matched releases and synthetic copies before the maintenance window.
+
 #### Worker resource priority
 
 The web service retains normal host scheduling. The archive worker defaults to
