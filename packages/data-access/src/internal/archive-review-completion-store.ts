@@ -165,7 +165,9 @@ function proveSource(archive: Archive, { playback, selectionIdsByBinding, ambigu
     return [{ bindingId: id, mapping, mediaTitle, playback: path, proof,
       replacementDiscSelectionId: selectionIdsByBinding.get(id) ?? null }];
   });
+  const retiredSource = playback.readinessReasons.find(({ code }) => code === "REARCHIVE_SOURCE_SUPERSEDED");
   const commonReasons = playback.admissionReasons.length > 0 ? [...playback.admissionReasons]
+    : retiredSource ? [retiredSource]
     : archive.legacyCutoverPending || archive.rearchiveSourceArchiveId !== null ? [unavailable]
     : expected.completedRevisionId === null ? [incomplete]
     : bindings.length === 0 ? [unproved] : [];

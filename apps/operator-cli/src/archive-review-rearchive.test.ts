@@ -6,7 +6,7 @@ import type { EncodeJobId, OriginalDiscArchiveId } from "@rip-dvd/data-access";
 import { expect, it } from "vitest";
 
 import { withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
-import { encodePairArgs, saveFreshSource, seedReviewedMovieEncoding } from "./archive-playback.test-support.js";
+import { correctMoviePlayback, encodePairArgs, saveFreshSource, seedReviewedMovieEncoding } from "./archive-playback.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
 async function workflow(cli: ReturnType<typeof createOperatorWorkflowFixture>, source: OriginalDiscArchiveId, fresh: OriginalDiscArchiveId) {
@@ -92,6 +92,40 @@ it("keeps the prior source eligible until the saved plan is explicitly accepted"
     expect(await cli.run(["encode-enqueue", "--key", "synthetic-block-retired-source", "--encoding-profile-id", profile.id,
       "--output-path", join(cli.mediaLibraryPath, "retired.mkv"), ...encodePairArgs(pair)]))
       .toMatchObject({ exitCode: 2, result: { error: { code: "REARCHIVE_SOURCE_SUPERSEDED" } } });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("blocks corrected replacements from a source retired by Re-archive Acceptance", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const seeded = await seedReviewedMovieEncoding(cli);
+  const { access, archive, pairArgs, profile } = seeded;
+  try {
+    const outputPath = join(cli.mediaLibraryPath, "synthetic-retired-source.mkv");
+    const queued = await cli.run(["encode-enqueue", "--key", "synthetic-retired-source-original", "--encoding-profile-id", profile.id,
+      "--output-path", outputPath, ...pairArgs]);
+    expect(queued).toMatchObject({ exitCode: 0 });
+    const predecessor = access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-retired-worker")!);
+    const freshId = await saveFreshSource(cli, access, archive.id);
+    const { decision, preview, savePlan, show } = await workflow(cli, archive.id, freshId);
+    const acceptance = await preview(await savePlan());
+    expect(await decision("commit", acceptance, "synthetic-retire-source")).toMatchObject({ exitCode: 0 });
+    const corrected = await correctMoviePlayback(cli, seeded);
+    const retired = await show(archive.id);
+    const replacement = { action: "queue_replacements", expected: retired.expected, replacementEncodes: [{
+      predecessorEncodeJobId: predecessor.id, bindingId: corrected.bindingId, encodingProfileId: profile.id, outputPath,
+    }] };
+    const retirementReasons = [expect.objectContaining({ code: "REARCHIVE_SOURCE_SUPERSEDED" })];
+    expect(await cli.run(["archive-review", "preview", archive.id, "--json", JSON.stringify(replacement)]))
+      .toMatchObject({ exitCode: 0, result: { previewToken: null, blockingReasons: retirementReasons } });
+    expect(retired).toMatchObject({ legacySourceReview: { replacementChoices: [] }, actions: expect.arrayContaining([
+      expect.objectContaining({ action: "confirm_legacy_review", available: false, reasons: retirementReasons }),
+      expect.objectContaining({ action: "queue_replacements", available: false, reasons: retirementReasons }),
+    ]) });
+    expect(await cli.run(["archive-review", "history", archive.id, "--collection", "encode-jobs"]))
+      .toMatchObject({ exitCode: 0, result: { count: 1, items: [{ id: predecessor.id }] } });
   } finally {
     access.close();
     cli.dispose();
