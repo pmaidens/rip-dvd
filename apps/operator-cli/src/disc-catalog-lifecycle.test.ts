@@ -3,6 +3,7 @@ import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-acc
 import { expect, it, vi } from "vitest";
 
 import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
+import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
 it("shows shared lifecycle actions on an unarchived Movie Disc Record and replays a guarded correction after reopening the database", async () => {
@@ -54,6 +55,34 @@ it("shows shared lifecycle actions on an unarchived Movie Disc Record and replay
     expect((await fixture.run(["disc-catalog", "history", id, "--revision-id", completed.id]))).toMatchObject({
       exitCode: 0, result: { count: 1, items: [{ ...completed, createdAt: expect.any(String) }] },
     });
+    const replacement = inspectSyntheticDvd(access, {
+      driveName: "synthetic-orchard", volumeLabel: "Replacement Film Disc",
+    });
+    const correction = await fixture.run(["disc-identification", "save", id, "--key", "synthetic-orchard-new-film", "--json",
+      JSON.stringify({ expectedDecisionRevision: saved.identification.decisionRevision, kind: "movie", title: "Synthetic Island" }),
+    ]);
+    expect(correction).toMatchObject({ exitCode: 0, result: {
+      discRecordId: id, subjectRevision: 3, identity: { kind: "movie", title: "Synthetic Island" },
+    } });
+    const cataloging = {
+      discRecordId: id, state: "needs_mapping_review", mappingReviewReason: "identification_changed",
+      identificationRevision: "3", layoutRevision: saved.expected.layoutRevision,
+      draftRevision: expect.any(String), completedRevisionId: completed.id,
+      actions: { start: false, resume: true, view: true, reviewMappings: true, reopen: false },
+    };
+    expect(await fixture.run(["disc-identification", "show", id])).toMatchObject({ exitCode: 0, result: {
+      archive: null, cataloging,
+    } });
+    expect(await show("--collection", "titles")).toMatchObject({ exitCode: 0, result: {
+      ...cataloging, identification: { kind: "movie", title: "Synthetic Island" }, savedArchives: [],
+      page: { items: [
+        { titleNumber: 1, durationSeconds: 2500, completedDispositions: [{ mediaItemId: movie.id }],
+          reviewRequiredDispositions: [{ mediaItemId: movie.id, mappingId: expect.any(String) }] },
+        { titleNumber: 2 },
+      ] },
+    } });
+    expect(await fixture.run(["disc-identification", "show", replacement.inspection.discRecordId!]))
+      .toMatchObject({ exitCode: 0, result: { identity: null, decisionRevision: 0 } });
   } finally {
     access.close();
     fixture.dispose();

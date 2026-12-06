@@ -59,7 +59,7 @@ test("reviews explainable proposals and completes a TV Disc Catalog with one con
   const access = await openAccess();
   try {
     const providerId = info.project.name === "desktop" ? 8101 : 8102;
-    const { id, disc, inspection } = await inspectDisc(access, "harbour", info.project.name, [2, 1440, 1500], 1, providerId);
+    const { id, drive, disc, inspection } = await inspectDisc(access, "harbour", info.project.name, [2, 1440, 1500], 1, providerId);
     access.archiveRequests.create({ detectedDiscId: disc.id });
     const job = access.archiveJobs.startForInspection(inspection.id, "synthetic-tv-cataloging")!;
     const baseUrl = info.config.metadata.identificationBaseURL;
@@ -159,6 +159,34 @@ test("reviews explainable proposals and completes a TV Disc Catalog with one con
     expect(access.discCatalog.read(later.id).completed?.dispositions[0]).toMatchObject({
       action: "map", reviewedOtherSources: [{ discRecordId: id }],
     });
+
+    await page.goto(`${baseUrl}/discs/candidate?drive=${drive.id}`);
+    await page.getByRole("button", { name: "Edit identification" }).click();
+    const identification = page.getByRole("dialog", { name: "Disc Identification" });
+    await identification.getByRole("button", { name: "Enter a title manually" }).click();
+    await identification.getByLabel(/Season/).fill("2");
+    await expect(identification.getByText(/requires reviewing prior title mappings/)).toBeVisible();
+    await capture(page, info, "identification-season-correction");
+    await identification.getByRole("button", { name: "Save and open Cataloging" }).click();
+    await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}\\?`));
+    await expect(page.getByText(/The identified Season changed/)).toBeVisible();
+    await expect(page.getByText("Correction draft open. The completed revision is still current.")).toBeVisible();
+    const prior = inbox.getByText("Prior dispositions to review", { exact: true }).locator("..")
+      .filter({ hasText: "The Harbour Lantern" });
+    await expect(prior.getByText(/The Harbour Lantern/)).toBeVisible();
+    expect(access.discCatalog.read(id)).toMatchObject({
+      identification: { identity: { seasonNumber: 2 } },
+      draft: { previousRevisionId: completedRevision },
+      completed: { id: completedRevision },
+    });
+    await capture(page, info, "identification-prior-mapping-review");
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(page.getByRole("button", { name: "Edit identification" })).toBeFocused();
+    await page.getByRole("link", { name: "Review title mappings" }).click();
+    await expect(page.getByText(/The identified Season changed/)).toBeVisible();
+    await page.getByRole("link", { name: "Review archive", exact: true }).click();
+    await expect(page).toHaveURL(`/discs/archives/${archived.originalDiscArchiveId}/review`);
+    await expect(page.getByRole("heading", { name: "Archive Review" })).toBeVisible();
   } finally { access.close(); }
 });
 

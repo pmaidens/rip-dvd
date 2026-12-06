@@ -35,10 +35,7 @@ test("opens one durable Cataloging destination and keeps the completed revision 
       audioStreamCount: 0, subtitleStreamCount: 0, totalBytes: 4096 });
     const { discRecordId: id } = access.discInspections.record(claim, { type: "complete", detectedDiscId: disc.id, publishScanned: true });
     if (!id) throw new Error("Missing synthetic Disc Record");
-    access.discIdentification.save({ discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,
-      identity: { kind: "movie", title, seasonNumber: null } });
     const media = access.catalog.createMediaItem({ kind: "movie", title });
-    const expected = access.discCatalog.read(id).expected;
     const [feature, menu] = access.discCatalog.read(id).layout!.titles;
     const changes = { discRecordId: id, kind: "movie", subject: { mediaItemId: media.id }, edits: [
       { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
@@ -47,6 +44,23 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     ] } as const;
 
     await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await page.getByRole("button", { name: "Identify disc" }).click();
+    const identification = page.getByRole("dialog", { name: "Disc Identification" });
+    await identification.getByRole("button", { name: "Enter a title manually" }).click();
+    await identification.getByLabel("Title", { exact: true }).fill(title);
+    const screenshots = process.env.RIP_DVD_CATALOG_REVIEW_DIR;
+    if (screenshots) {
+      mkdirSync(screenshots, { recursive: true });
+      await page.screenshot({ path: resolve(screenshots, `identification-handoff-movie-${info.project.name}.png`), animations: "disabled" });
+    }
+    await identification.getByRole("button", { name: "Save and open Cataloging" }).click();
+    await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}\\?`));
+    await expect(page.getByRole("heading", { name: "Inspected titles" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(page.getByText("No saved archive")).toBeVisible();
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(page.getByRole("button", { name: "Edit identification" })).toBeFocused();
+
     const start = page.getByRole("link", { name: "Start Cataloging" });
     await start.click();
     await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}`));
@@ -54,7 +68,8 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     await expect(page.getByText("No saved archive")).toBeVisible();
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
     await expect(start).toBeFocused();
-    const draft = access.discCatalog.save({ ...changes, expected, intent: "save_draft", mutationKey: `draft-${id}` });
+    const draft = access.discCatalog.save({ ...changes, expected: access.discCatalog.read(id).expected,
+      intent: "save_draft", mutationKey: `draft-${id}` });
     await page.getByRole("link", { name: "Resume Cataloging" }).click();
     await expect(page.getByRole("region", { name: "Draft dispositions" }).first()).toContainText(title);
     await page.getByRole("link", { name: "Back to Disc intake" }).click();
@@ -66,7 +81,6 @@ test("opens one durable Cataloging destination and keeps the completed revision 
     await expect(page).toHaveURL(new RegExp(`revisionId=${completed.completed!.id}`));
     await expect(page.getByText("Dismissed · Disc menu")).toBeVisible();
     await expect(page.getByText(`Current Catalog name · ${title}`)).toBeVisible();
-    const screenshots = process.env.RIP_DVD_CATALOG_REVIEW_DIR;
     if (screenshots && info.project.name === "desktop") {
       mkdirSync(screenshots, { recursive: true });
       await page.screenshot({ path: resolve(screenshots, "revision-history.png"), animations: "disabled" });

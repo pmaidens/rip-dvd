@@ -149,13 +149,19 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(dialog.getByRole("alert")).toContainText("The save could not be confirmed");
     await expect(title).toHaveValue("Lantern Harbour");
     await capture(page, `disc-identification-${info.project.name}-replacement`);
-    await save.click();
+    await dialog.getByRole("button", { name: "Save and open Cataloging" }).click();
     await expect(dialog).toBeHidden();
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
+    await expect(page).toHaveURL(new RegExp(`/catalog/discs/${original.inspection.discRecordId}\\?`));
+    await expect(page.getByRole("heading", { name: "Lantern Harbour" })).toBeVisible();
+    await expect(page.getByText("Identified Season")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Disc inbox" }).getByText("Title 1", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Review archive" })).toHaveCount(0);
+    await capture(page, `identification-handoff-tv-${info.project.name}`);
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
     await expect(selectedDriveHeading).toBeFocused();
     await expect(page.getByRole("heading", { name: replacementLabel })).toBeVisible();
-    await expect(page.getByText("Identification saved for Lantern Harbour.")).toBeVisible();
 
     await action.click();
     await expect(dialog.getByText("No identification saved", { exact: true })).toBeVisible();

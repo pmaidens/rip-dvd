@@ -60,8 +60,7 @@ export function listDiscCatalogs(access: ConsistentReadAccess, parameters: URLSe
     const record = access.discCatalog.read(id);
     const lifecycle = describeCataloging(record);
     if (lifecycle.state === "not_started" || (state && state !== lifecycle.state)) return [];
-    return [{ ...lifecycle, identification, observedLabel, updatedAt: updatedAt.toISOString(),
-      draftRevision: record.expected.draftRevision, completedRevisionId: record.completed?.id ?? null }];
+    return [{ ...lifecycle, identification, observedLabel, updatedAt: updatedAt.toISOString() }];
   });
   return catalogPage(page, null, "list", { state, query }, matches.map(({ discRecordId }) => discRecordId),
     (offset, end) => matches.slice(offset, end));

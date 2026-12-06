@@ -366,7 +366,8 @@ export function TvCatalogWorkspace({ catalog, initialRoster, archive, workspaceH
       </form>
     </section>
     {catalog.inspection.state === "unavailable" && <p role="status">Complete Disc Inspection to get the DVD title layout.</p>}
-    {catalog.state === "needs_mapping_review" && <p role="status">Review the affected prior dispositions before completing Cataloging.</p>}
+    {catalog.state === "needs_mapping_review" && !catalog.mappingReviewReason &&
+      <p role="status">Review the affected prior dispositions before completing Cataloging.</p>}
     {catalog.unresolvedLegacySelectionCount > 0 && <p>{catalog.unresolvedLegacySelectionCount} legacy selection(s) need review.
       {" "}<Link href={workspaceHref + (workspaceHref.includes("?") ? "&" : "?") + "view=dispositions"}>Inspect dispositions</Link>
     </p>}
