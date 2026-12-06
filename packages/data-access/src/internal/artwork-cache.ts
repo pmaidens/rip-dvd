@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync } f
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
 import type { ArtworkCacheAccess, ArtworkDefaultSlot, ArtworkVersion, TmdbIdentity } from "../types.js";
@@ -116,19 +116,29 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
         .from(artworkDefaultDiscoveries)
         .leftJoin(artworkVersions, eq(artworkDefaultDiscoveries.versionId, artworkVersions.versionId))
         .where(and(defaultSlotMatch(slot),
+          eq(artworkDefaultDiscoveries.preferredLanguage, slot.preferredLanguage),
           lte(artworkDefaultDiscoveries.minimumWidth, width), gte(artworkDefaultDiscoveries.maximumWidth, width)))
-        .orderBy(desc(isNotNull(artworkDefaultDiscoveries.versionId)), desc(artworkDefaultDiscoveries.checkedAt),
+        .orderBy(desc(artworkDefaultDiscoveries.checkedAt), desc(isNotNull(artworkDefaultDiscoveries.versionId)),
           desc(artworkDefaultDiscoveries.minimumWidth))
         .get() ?? null;
     },
-    findDefaultFallbacks(slot, width) {
-      const { minimumWidth, maximumWidth, versionId, checkedAt } = artworkDefaultDiscoveries;
+    findDefaultFallbacks(slot, width, languageScope = "preferred") {
+      const { minimumWidth, maximumWidth, versionId, checkedAt, preferredLanguage, result } = artworkDefaultDiscoveries;
+      const matchesLanguage = eq(preferredLanguage, slot.preferredLanguage);
+      const languageFilter = languageScope === "preferred" ? matchesLanguage
+        : languageScope === "other" ? ne(preferredLanguage, slot.preferredLanguage) : undefined;
+      // Retention records the width of the request, which may exceed the cached rendition.
+      const renditionWidth = sql`CASE WHEN ${artworkVersions.rendition} = 'original' THEN ${artworkVersions.width}
+        ELSE CAST(substr(${artworkVersions.rendition}, 2) AS INTEGER) END`;
+      const fallbackWidth = sql`CASE WHEN ${result} = 'retained' THEN ${renditionWidth} ELSE ${maximumWidth} END`;
       return database.select({ version: artworkVersions }).from(artworkDefaultDiscoveries)
         .innerJoin(artworkVersions, eq(versionId, artworkVersions.versionId))
-        .where(defaultSlotMatch(slot))
+        .where(and(defaultSlotMatch(slot), languageFilter))
         // Prefer a matching range, the smallest larger rendition, then the largest smaller one.
-        .orderBy(desc(sql`${width} BETWEEN ${minimumWidth} AND ${maximumWidth}`), desc(gte(maximumWidth, width)),
-          asc(sql`CASE WHEN ${maximumWidth} >= ${width} THEN ${maximumWidth} ELSE -${maximumWidth} END`), desc(checkedAt))
+        .orderBy(desc(sql`${result} != 'retained' AND ${width} BETWEEN ${minimumWidth} AND ${maximumWidth}`),
+          desc(gte(fallbackWidth, width)),
+          asc(sql`CASE WHEN ${fallbackWidth} >= ${width} THEN ${fallbackWidth} ELSE -${fallbackWidth} END`),
+          desc(matchesLanguage), desc(checkedAt), asc(versionId))
         .all().map(({ version }) => version);
     },
     findVersion,
@@ -177,16 +187,17 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
           setWhere: lte(artworkPreviewDiscoveries.checkedAt, checkedAt),
         }).run();
     },
-    recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind }, {
+    recordDefaultDiscovery({ mediaType, tmdbId, seasonNumber, kind, preferredLanguage }, {
       checkedAt, result, versionId, minimumWidth, maximumWidth,
     }) {
       database.insert(artworkDefaultDiscoveries)
-        .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, checkedAt, result, versionId, minimumWidth, maximumWidth })
+        .values({ mediaType, tmdbId, seasonNumber: seasonNumber ?? -1, kind, preferredLanguage,
+          checkedAt, result, versionId, minimumWidth, maximumWidth })
         .onConflictDoUpdate({
           target: [artworkDefaultDiscoveries.mediaType, artworkDefaultDiscoveries.tmdbId,
-            artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind,
+            artworkDefaultDiscoveries.seasonNumber, artworkDefaultDiscoveries.kind, artworkDefaultDiscoveries.preferredLanguage,
             artworkDefaultDiscoveries.minimumWidth, artworkDefaultDiscoveries.maximumWidth],
-          set: { checkedAt, result, versionId: versionId ?? sql`${artworkDefaultDiscoveries.versionId}` },
+          set: { checkedAt, result, versionId },
           setWhere: lt(artworkDefaultDiscoveries.checkedAt, checkedAt),
         }).run();
     },

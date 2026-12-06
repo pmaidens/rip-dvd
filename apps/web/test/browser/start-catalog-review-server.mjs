@@ -25,6 +25,8 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
     ["/t/p/w154/synthetic-observatory.png", poster],
     ...["w92", "w154", "w342", "w780"].map((rendition) => [`/t/p/${rendition}/synthetic-choice-show.png`, poster]),
     ...["w92", "w154", "w342", "w780"].map((rendition) => [`/t/p/${rendition}/synthetic-tern-season.png`, seasonPoster]),
+    ...["w92", "w154", "w342", "w780"].map((rendition) => [`/t/p/${rendition}/synthetic-language-en.png`, poster]),
+    ...["w92", "w154", "w342", "w780"].map((rendition) => [`/t/p/${rendition}/synthetic-language-fr.png`, seasonPoster]),
     ...["w185", "w500"].map((rendition) => [`/t/p/${rendition}/synthetic-tern-logo.png`, showLogo]),
   ]);
   const fetchUpstream = globalThis.fetch;
@@ -50,6 +52,12 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
       { file_path: "/synthetic-tern-season.png", iso_639_1: "en", width: 520, height: 780 },
     ] } }));
     if (url.pathname === "/3/movie/206") return Promise.resolve(Response.json({ poster_path: "/synthetic-observatory.png" }));
+    if (url.pathname === "/3/movie/207") return Promise.resolve(Response.json({
+      original_language: "en", images: { posters: [
+        { file_path: "/synthetic-language-en.png", iso_639_1: "en", width: 440, height: 660 },
+        { file_path: "/synthetic-language-fr.png", iso_639_1: "fr", width: 520, height: 780 },
+      ], logos: [] },
+    }));
     if (url.pathname !== "/3/search/multi") return Promise.resolve(new Response(null, { status: 404 }));
     const query = url.searchParams.get("query");
     if (query === "Silent Quay") return Promise.resolve(new Response(null, { status: 503 }));

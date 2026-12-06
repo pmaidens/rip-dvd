@@ -4,6 +4,7 @@ import {
   type ArtworkChoice,
   type ArtworkVersion,
   type ArtworkCacheAccess,
+  type ArtworkDefaultDiscoverySlot,
   type ArtworkDefaultSlot,
   type ArtworkDiscoveryResult,
   type DataAccess,
@@ -19,9 +20,10 @@ export class InvalidArtworkInputError extends Error {}
 type AvailableArtwork = ReturnType<typeof availableArtwork>;
 type OptionsRefreshFailure = ArtworkRefreshFailure | "cache_unavailable";
 type ArtworkAvailability = AvailableArtwork | {
-  state: Exclude<ArtworkDiscoveryResult, "available"> | ArtworkRefreshFailure | "missing_file" | "unconfigured" |
+  state: Exclude<ArtworkDiscoveryResult, "available" | "retained"> | ArtworkRefreshFailure | "missing_file" | "unconfigured" |
     "cache_unavailable" | "unidentified" | "unlinked_subject" | "permission_unavailable" | "generic";
 };
+type ArtworkWidthAvailability = ArtworkAvailability | { checked: ArtworkAvailability; approvedAsset?: string };
 
 async function readCachedArtwork(cache: ArtworkCacheAccess, discovery: ReturnType<ArtworkCacheAccess["findDefault"]>):
 Promise<ArtworkAvailability | null> {
@@ -31,29 +33,45 @@ Promise<ArtworkAvailability | null> {
     if (cache.isWithdrawn(version.providerAssetId)) return { state: "withdrawn" };
     return await cache.hasFile(version.versionId) ? availableArtwork(version) : { state: "missing_file" };
   }
-  return { state: result === "available" ? "missing_file" : result };
+  return { state: result === "available" || result === "retained" ? "missing_file" : result };
+}
+
+function cachedWidthAvailability(
+  discovery: ReturnType<ArtworkCacheAccess["findDefault"]>, artwork: ArtworkAvailability | null,
+): ArtworkWidthAvailability | null {
+  if (!discovery || !artwork || artwork.state === "available") return artwork;
+  return { checked: artwork, approvedAsset: discovery.version?.providerAssetId };
 }
 
 async function resolveAtWidth(
   cache: ArtworkCacheAccess,
-  slot: ArtworkDefaultSlot,
+  slot: ArtworkDefaultDiscoverySlot,
   width: number,
   discover: ReturnType<typeof createTmdbDefaultArtworkLookup>["download"] | undefined,
   refreshFailure: OptionsRefreshFailure | undefined,
-): Promise<ArtworkAvailability> {
+): Promise<ArtworkWidthAvailability> {
   let cached: ArtworkAvailability | null = null;
   try {
     const checkedAt = Date.now();
     const prior = cache.findDefault(slot, width);
     cached = await readCachedArtwork(cache, prior);
-    if (prior && cached && checkedAt - prior.checkedAt < artworkDiscoveryInterval) {
-      return cached;
-    }
+    const cachedResult = cachedWidthAvailability(prior, cached);
+    if (prior && cachedResult && checkedAt - prior.checkedAt < artworkDiscoveryInterval) return cachedResult;
     if (refreshFailure && cached?.state === "available") return cached;
-    if (!discover) return cached ?? { state: "unconfigured" };
+    if (!discover) return cachedResult ?? { state: "unconfigured" };
 
-    const discovery = await discover(slot, width, cache.isWithdrawn,
-      cached?.state === "available" ? prior?.version?.providerAssetId : undefined, refreshFailure !== undefined);
+    const rankedVersion = cached?.state === "available" && prior?.result !== "retained" ? prior?.version : null;
+    const discovery = await discover(slot, width, {
+      isWithdrawn: cache.isWithdrawn,
+      cachedAsset: rankedVersion?.providerAssetId,
+      findPriorVersion: async (matches) => {
+        const retained = prior?.result === "retained" && cached?.state === "available" ? prior.version : null;
+        if (retained && matches(retained)) return retained;
+        const isUsable = async (version: ArtworkVersion) => matches(version) && await cache.hasFile(version.versionId);
+        return findUsableDefault(cache, slot, width, isUsable, "all");
+      },
+      cachedOnly: refreshFailure !== undefined,
+    });
     if (discovery.state === "downloaded" || discovery.state === "published") {
       const asset = discovery.state === "published" ? discovery.version.providerAssetId : discovery.input.providerAssetId;
       if (cache.isWithdrawn(asset)) return { state: "withdrawn" as const };
@@ -65,15 +83,27 @@ async function resolveAtWidth(
         return await cache.hasFile(published.versionId) ? availableArtwork(published) : { state: "missing_file" };
       }
       cache.recordDefaultDiscovery(slot, { ...discovery.range, checkedAt, result: "available", versionId: published.versionId });
-    } else if (!refreshFailure && (discovery.state === "no_asset" || discovery.state === "withdrawn" || discovery.state === "unsuitable")) {
-      const { minimumWidth, maximumWidth } = prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
-      cache.recordDefaultDiscovery(slot, { minimumWidth, maximumWidth, checkedAt, result: discovery.state, versionId: null });
+    } else if (!refreshFailure && (discovery.state === "no_asset" || discovery.state === "no_matching_language" ||
+        discovery.state === "withdrawn" || discovery.state === "unsuitable")) {
+      // A retained rendition was checked against this width's cached choices.
+      const range = discovery.retainedVersion ? { minimumWidth: width, maximumWidth: width }
+        : prior ?? discovery.range ?? { minimumWidth: 1, maximumWidth: Number.MAX_SAFE_INTEGER };
+      const version = discovery.retainedVersion ?? (discovery.state === "no_matching_language" ? null : rankedVersion);
+      cache.recordDefaultDiscovery(slot, {
+        ...range, checkedAt, result: discovery.retainedVersion ? "retained" : discovery.state,
+        versionId: version?.versionId ?? null,
+      });
     } else {
-      const current = await readCachedArtwork(cache, cache.findDefault(slot, width));
+      const latest = cache.findDefault(slot, width);
+      const current = await readCachedArtwork(cache, latest);
+      const checked = cachedWidthAvailability(latest, current);
+      if (checked && "checked" in checked && checked.checked.state !== "no_asset") return checked;
       return current?.state === "available" || current?.state === "withdrawn" ? current : { state: refreshFailure ?? discovery.state };
     }
     // Another read may have committed a more recent discovery while we fetched.
-    return await readCachedArtwork(cache, cache.findDefault(slot, width)) ?? { state: "cache_unavailable" };
+    const latest = cache.findDefault(slot, width);
+    const current = await readCachedArtwork(cache, latest) ?? { state: "cache_unavailable" };
+    return { checked: current, approvedAsset: latest?.version?.providerAssetId };
   } catch {
     if (cached?.state === "available" && await cache.hasFile(cached.media.versionId).catch(() => false)) return cached;
     return { state: "cache_unavailable" };
@@ -81,20 +111,42 @@ async function resolveAtWidth(
 }
 
 async function resolveDefault(
-  cache: ArtworkCacheAccess, slot: ArtworkDefaultSlot, width: number,
+  cache: ArtworkCacheAccess, slot: ArtworkDefaultDiscoverySlot, width: number,
   discover?: ReturnType<typeof createTmdbDefaultArtworkLookup>["download"],
   refreshFailure?: OptionsRefreshFailure,
 ): Promise<ArtworkAvailability> {
   const preferred = await resolveAtWidth(cache, slot, width, discover, refreshFailure);
-  if (preferred.state === "available") return preferred;
+  if ("checked" in preferred) {
+    if (preferred.checked.state === "available" || !preferred.approvedAsset) return preferred.checked;
+    const rendition = await findUsableDefault(cache, slot, width, async (version) =>
+      version.providerAssetId === preferred.approvedAsset && await cache.hasFile(version.versionId), "all");
+    return rendition ? availableArtwork(rendition) : preferred.checked;
+  }
+  if (preferred.state === "available" || preferred.state === "no_matching_language") return preferred;
+  const cached = await findUsableDefault(cache, slot, width, (version) => cache.hasFile(version.versionId));
+  return cached ? availableArtwork(cached) : preferred;
+}
+
+async function findUsableDefault(
+  cache: ArtworkCacheAccess,
+  slot: ArtworkDefaultDiscoverySlot,
+  width: number,
+  isUsable: (version: ArtworkVersion) => Promise<boolean>,
+  languageScope: "preferred" | "other" | "all" = "preferred",
+) {
   try {
-    for (const version of cache.findDefaultFallbacks(slot, width)) {
-      if (await cache.hasFile(version.versionId).catch(() => false)) return availableArtwork(version);
+    for (const version of cache.findDefaultFallbacks(slot, width, languageScope)) {
+      if (await isUsable(version).catch(() => false)) return version;
     }
   } catch {
-    // A fallback cache failure leaves the preferred rendition's reason intact.
+    // A lookup failure leaves the original availability result intact.
   }
-  return preferred;
+  return null;
+}
+
+function discoveryUnavailable(state: ArtworkAvailability["state"]) {
+  return state === "unconfigured" || state === "cache_unavailable" || state === "provider_unavailable" ||
+    state === "rate_limited" || state === "fetch_failed";
 }
 
 type ArtworkReadInput = { revision?: string; width?: string };
@@ -121,7 +173,7 @@ function readArtworkContext(access: DataAccess, id: string | undefined, { revisi
   const { identified, subject } = review;
   const blocked = !identified ? "unidentified" : !subject ? "unlinked_subject"
     : !compositionPermitted() ? "permission_unavailable" : null;
-  const language = "en";
+  const { language } = access.artworkLanguage.read();
   const credential = blocked ? null : tmdbCredentialFromEnvironment();
   const provider = subject && credential ? createTmdbDefaultArtworkLookup(subject, credential, language) : null;
   return { ...review, language, blocked, provider, posterWidth: width === undefined ? 704 : Number(width) } as const;
@@ -193,9 +245,19 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
   }
 
   const resolveSlot = (slot: ArtworkDefaultSlot, width: number) =>
-    resolveDefault(cache, slot, width, context.provider?.download, refreshFailure);
+    resolveDefault(cache, { ...slot, preferredLanguage: language }, width, context.provider?.download, refreshFailure);
+  async function readPrior(slot: ArtworkDefaultSlot, width: number) {
+    const version = await findUsableDefault(
+      cache, { ...slot, preferredLanguage: language }, width, (candidate) => cache.hasFile(candidate.versionId), "other",
+    );
+    return version ? availableArtwork(version) : null;
+  }
   const logoSlot = { ...subject, kind: "logo" as const };
-  const resolveLogo = () => resolveSlot(logoSlot, Math.ceil(posterWidth * 0.68));
+  async function resolveLogo() {
+    const width = Math.ceil(posterWidth * 0.68);
+    const logo = await resolveSlot(logoSlot, width);
+    return discoveryUnavailable(logo.state) ? await readPrior(logoSlot, width) ?? logo : logo;
+  }
   if (choice.kind === "poster") {
     const { poster, restoration } = await resolvePinnedPoster(cache, context, choice.versionId, refreshFailure);
     return response(poster, poster.state === "available" ? await resolveLogo() : { state: poster.state }, restoration);
@@ -205,10 +267,12 @@ async function resolveArtwork(cache: ArtworkCacheAccess, context: ArtworkContext
   async function resolveAutomaticPoster() {
     if (refreshFailure) {
       const previous = await resolvePoster(showPoster, seasonNumber,
-        (slot) => resolveDefault(cache, slot, posterWidth));
+        (slot) => resolveDefault(cache, { ...slot, preferredLanguage: language }, posterWidth));
       if (previous.state === "available") return previous;
     }
-    return resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth));
+    // Provider failures leave the selected language eligible for discovery on the next read.
+    return resolvePoster(showPoster, seasonNumber, (slot) => resolveSlot(slot, posterWidth),
+      (slot) => readPrior(slot, posterWidth));
   }
   const [poster, logo] = await Promise.all([resolveAutomaticPoster(), resolveLogo()]);
   return response(poster, logo);
@@ -304,17 +368,27 @@ export function changeDiscArtwork(
 async function resolvePoster(
   showPoster: ArtworkDefaultSlot, seasonNumber: number | null,
   resolve: (slot: ArtworkDefaultSlot) => Promise<ArtworkAvailability>,
+  readPrior?: (slot: ArtworkDefaultSlot) => Promise<AvailableArtwork | null>,
 ): Promise<ArtworkAvailability> {
-  if (seasonNumber !== null) {
-    const season = await resolve({ ...showPoster, seasonNumber });
-    if (season.state === "available") return season;
-    const show = await resolve(showPoster);
-    return show.state === "available" || season.state === "no_asset" ? show : season;
+  const seasonSlot = seasonNumber === null ? null : { ...showPoster, seasonNumber };
+  const season = seasonSlot && await resolve(seasonSlot);
+  if (season?.state === "available") return season;
+  const show = await resolve(showPoster);
+  if (show.state === "available") return show;
+  if (readPrior) {
+    if (seasonSlot && season && discoveryUnavailable(season.state)) {
+      const cached = await readPrior(seasonSlot);
+      if (cached) return cached;
+    }
+    if (discoveryUnavailable(show.state)) {
+      const cached = await readPrior(showPoster);
+      if (cached) return cached;
+    }
   }
-  return resolve(showPoster);
+  return season && season.state !== "no_asset" ? season : show;
 }
 
-export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecordId: DiscRecordId) {
+export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecordId: DiscRecordId, preferredLanguage: string) {
   if (!tmdbArtworkPermitted()) return null;
   try {
     const review = access.discArtwork.read(discRecordId);
@@ -332,14 +406,14 @@ export async function readCachedDiscOutcomeArtwork(access: DataAccess, discRecor
         const pinned = cache.findVersion(preference.choice.versionId);
         return pinned && matchesArtworkPoster(pinned, subject, seasonNumber) && await isUsable(pinned) ? availableArtwork(pinned) : null;
       }
-      const poster = await resolvePoster(showPoster, seasonNumber, async (slot) => {
-        // A 40 CSS pixel thumbnail can reuse a cached rendition at up to 3× density.
-        for (const version of cache.findDefaultFallbacks(slot, 120)) {
-          if (await isUsable(version)) return availableArtwork(version);
-        }
-        return { state: "no_asset" };
-      });
-      if (poster.state === "available") return poster;
+      // A 40 CSS pixel thumbnail can reuse a cached rendition at up to 3× density.
+      for (const scope of ["preferred", "other"] as const) {
+        const poster = await resolvePoster(showPoster, seasonNumber, async (slot) => {
+          const version = await findUsableDefault(cache, { ...slot, preferredLanguage }, 120, isUsable, scope);
+          return version ? availableArtwork(version) : { state: "no_asset" };
+        });
+        if (poster.state === "available") return poster;
+      }
       const preview = cache.findPreview(showPoster)?.version;
       return preview && await isUsable(preview) ? availableArtwork(preview) : null;
     }

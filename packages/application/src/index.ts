@@ -44,6 +44,8 @@ export {
 } from "./disc-identification.js";
 import { readDiscIdentification, resolveDiscIdentificationPreview, saveDiscIdentification, searchDiscIdentification } from "./disc-identification.js";
 import { readArtworkMedia } from "./artwork-previews.js";
+import { setArtworkLanguage } from "./artwork-language.js";
+export { ARTWORK_LANGUAGES, InvalidArtworkLanguageInputError } from "./artwork-language.js";
 import { changeDiscArtwork, readArtworkOptions, resolveDiscArtwork, type ArtworkChangeAction } from "./disc-artwork.js";
 export { InvalidArtworkInputError,
   type ArtworkChangeAction, type ArtworkOptions, type ResolvedDiscArtwork } from "./disc-artwork.js";
@@ -459,6 +461,8 @@ export function createApplicationOperations(
       readArtworkOptions(access, id, input),
     changeDiscArtwork: (id: string | undefined, action: ArtworkChangeAction, input: Record<string, unknown>) =>
       changeDiscArtwork(access, id, action, input),
+    readArtworkLanguage: () => access.artworkLanguage.read(),
+    setArtworkLanguage: (input: unknown) => setArtworkLanguage(access, input),
     saveDiscIdentification: (id: string | undefined, action: "save" | "mark-unidentified", input: unknown) =>
       saveDiscIdentification(access, id, action, input),
     readOpticalDriveOrder: () => access.readConsistentSnapshot(readOpticalDriveOrder),

@@ -50,7 +50,10 @@ export type ArtworkRefreshFailure = "provider_unavailable" | "rate_limited" | "f
 
 type DownloadedArtwork = { state: "downloaded"; input: ArtworkVersionInput; bytes: Uint8Array };
 type PublishedArtwork = { state: "published"; version: ArtworkVersion };
-type ArtworkDownloadFailure = { state: "no_asset" | "unsuitable" | "withdrawn" | ArtworkRefreshFailure };
+type ArtworkDownloadFailure = {
+  state: "no_asset" | "no_matching_language" | "unsuitable" | "withdrawn" | ArtworkRefreshFailure;
+  retainedVersion?: ArtworkVersion;
+};
 type ArtworkDownload = DownloadedArtwork | ArtworkDownloadFailure;
 
 function providerFailure(error: unknown) {
@@ -143,7 +146,7 @@ export function downloadPinnedTmdbPoster(version: ArtworkVersion) {
 type RankedImage = {
   asset: string;
   language: string | null;
-  tier: number;
+  tier: number | null;
   rating: number;
   votes: number;
   resolution: number;
@@ -157,7 +160,7 @@ function numberOrZero(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function rankedImages(images: unknown[], languages: (string | null)[], includeOtherLanguages: boolean) {
+function rankedImages(images: unknown[], languages: (string | null)[]) {
   return images.flatMap((value): RankedImage[] => {
     const image = object(value);
     const asset = image?.file_path;
@@ -166,11 +169,12 @@ function rankedImages(images: unknown[], languages: (string | null)[], includeOt
     const tier = languages.indexOf(language);
     const width = numberOrZero(image?.width);
     const height = numberOrZero(image?.height);
-    if ((tier < 0 && !includeOtherLanguages) || width <= 0 || height <= 0) return [];
-    return [{ asset, language, tier: tier < 0 ? languages.length : tier,
+    if (width <= 0 || height <= 0) return [];
+    return [{ asset, language, tier: tier < 0 ? null : tier,
       rating: numberOrZero(image?.vote_average), votes: numberOrZero(image?.vote_count),
       resolution: width * height }];
-  }).sort((left, right) => left.tier - right.tier || right.rating - left.rating || right.votes - left.votes ||
+  }).sort((left, right) => (left.tier ?? languages.length) - (right.tier ?? languages.length) ||
+    right.rating - left.rating || right.votes - left.votes ||
     right.resolution - left.resolution || (left.asset < right.asset ? -1 : left.asset > right.asset ? 1 : 0));
 }
 
@@ -209,7 +213,7 @@ export function createTmdbDefaultArtworkLookup(
 
   type Slot = Pick<ArtworkVersionInput, "kind" | "seasonNumber">;
 
-  async function discover({ kind, seasonNumber }: Slot, includeOtherLanguages: boolean, cachedOnly = false) {
+  async function discover({ kind, seasonNumber }: Slot, cachedOnly = false) {
     const read = cachedOnly ? (path: string) => detailsByPath.get(path) : details;
     const selected = await read(seasonNumber == null ? resource : `${resource}/season/${seasonNumber}`);
     if (!selected) return [];
@@ -217,31 +221,48 @@ export function createTmdbDefaultArtworkLookup(
     if (!Array.isArray(images)) throw new Error("Invalid TMDB artwork candidates.");
     if (images.length === 0) return [];
     const original = seasonNumber == null ? selected.original_language : (await read(resource))?.original_language;
-    return rankedImages(images, [preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"], includeOtherLanguages);
+    const languages = new Set([preferredLanguage, null, ...(languageTag(original) ? [original] : []), "en"]);
+    return rankedImages(images, [...languages]);
   }
 
   async function download(
     slot: Pick<ArtworkVersionInput, "kind" | "seasonNumber">,
     requiredWidth: number,
-    isWithdrawn: (asset: string) => boolean,
-    cachedAsset: string | undefined,
-    cachedOnly = false,
+    { isWithdrawn, cachedAsset, findPriorVersion, cachedOnly }: {
+      isWithdrawn: (asset: string) => boolean;
+      cachedAsset?: string;
+      findPriorVersion: (matches: (version: ArtworkVersion) => boolean) => Promise<ArtworkVersion | null>;
+      cachedOnly: boolean;
+    },
   ): Promise<((DownloadedArtwork | PublishedArtwork) & { range: ArtworkWidthRange }) |
     (ArtworkDownloadFailure & { range?: ArtworkWidthRange })> {
     const { kind, seasonNumber } = slot;
     if (cachedOnly && (kind === "logo" || !configuration)) return { state: "fetch_failed" };
+    let ranked: RankedImage[];
     let candidates: RankedImage[];
     let sized: ReturnType<typeof configuredRendition>;
+    async function unavailable(reason: "no_asset" | "withdrawn" | "unsuitable"): Promise<ArtworkDownloadFailure> {
+      if (cachedOnly) return { state: "fetch_failed" };
+      // An omitted asset can still cover this read. A returned asset has a current language tag.
+      const excluded = new Set(ranked.filter(({ tier }) => tier === null).map(({ asset }) => asset));
+      if (cachedAsset && !excluded.has(cachedAsset)) return { state: reason };
+      const retainedVersion = await findPriorVersion((version) => !excluded.has(version.providerAssetId));
+      if (retainedVersion) return { state: reason, retainedVersion };
+      if (cachedAsset || (ranked.length > 0 && reason === "no_asset")) return { state: "no_matching_language" };
+      return { state: reason };
+    }
     try {
-      const ranked = await discover(slot, false, cachedOnly);
-      // A provider omission alone does not withdraw a previously permitted image.
+      ranked = await discover(slot, cachedOnly);
+      // An omission alone leaves a previously ranked rendition in place for this preference.
       if (cachedAsset && !isWithdrawn(cachedAsset) && !ranked.some(({ asset }) => asset === cachedAsset)) {
         return { state: "no_asset" };
       }
-      candidates = ranked.filter(({ asset }) => !isWithdrawn(asset));
-      if (candidates.length === 0) return { state: cachedOnly ? "fetch_failed" : ranked.length ? "withdrawn" : "no_asset" };
+      const eligible = ranked.filter(({ tier }) => tier !== null);
+      if (!eligible.length) return unavailable("no_asset");
+      candidates = eligible.filter(({ asset }) => !isWithdrawn(asset));
+      if (candidates.length === 0) return unavailable("withdrawn");
       if (kind === "logo") candidates = candidates.filter(({ asset }) => /\.(png|webp)$/u.test(asset));
-      if (candidates.length === 0) return { state: "unsuitable" };
+      if (candidates.length === 0) return unavailable("unsuitable");
       sized = await sizing(kind, requiredWidth);
     } catch (error) {
       return { state: providerFailure(error) };
@@ -261,7 +282,7 @@ export function createTmdbDefaultArtworkLookup(
       if (candidate.state === "rate_limited") return candidate;
       if (candidate.state === "fetch_failed") fetchFailures += 1;
     }
-    return cachedOnly || fetchFailures ? { state: "fetch_failed" } : { state: "unsuitable", range };
+    return fetchFailures ? { state: "fetch_failed" } : { ...await unavailable("unsuitable"), range };
   }
 
   async function visitPosters(
@@ -272,7 +293,7 @@ export function createTmdbDefaultArtworkLookup(
     let ranked: RankedImage[];
     let rendition: string;
     try {
-      ranked = await discover(slot, true);
+      ranked = await discover(slot);
       if (!ranked.some(({ asset }) => !isWithdrawn(asset))) return { state: "checked", versions: [] };
       ({ rendition } = await sizing("poster", width));
     } catch (error) {

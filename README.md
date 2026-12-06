@@ -367,8 +367,13 @@ The web and CLI share the same cached versions and check for provider updates on
 first need and on revisit at least 30 days after successful discovery.
 Provider outages and omitted results leave permitted cached images usable,
 including when the display size changes.
-Discovery ranks the configured language first, followed by untagged images,
-the original language and English, skipping repeats.
+Set the shared preference under **Settings → Artwork language**. It defaults
+to English. Discovery ranks the preferred language first, followed by untagged
+images, the original language and English, skipping repeats. Within a
+language, higher rating, vote count and resolution take precedence, followed
+by provider asset ID for ties. Rip DVD reuses discoveries for the selected
+language and keeps cached renditions available. The preference applies to
+automatic posters and logos and leaves the local display title independent.
 [TMDB image language documentation](https://developer.themoviedb.org/docs/image-languages)
 
 Open **Change artwork** to check for current posters or choose a permitted

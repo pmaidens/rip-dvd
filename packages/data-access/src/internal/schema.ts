@@ -2,7 +2,7 @@ import type { DiscCatalogProposal, DiscCatalogKind, DiscCatalogLayout, LegacyCat
 import type { DiscIdentificationLookup, DiscIdentificationLookupReason, DiscIdentificationMatchEvidence } from "../disc-identification-lookup.js";
 import type { EncodeClaimSource } from "../encode-claim-snapshot.js";
 import type { EncodeOutputSourceSnapshot, EncodeOutputValidationEvidence } from "../encode-output-validation.js";
-import type { ArchiveCopyExtent, ArtworkChoice, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
+import type { ArchiveCopyExtent, ArtworkChoice, ArtworkDiscoveryResult, DiscIdentificationIdentity, EncodeSourceDecision } from "../types.js";
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
@@ -518,6 +518,16 @@ export const archivingSettings = sqliteTable(
   ],
 );
 
+export const artworkLanguageSettings = sqliteTable("artwork_language_settings", {
+  id: integer("id").primaryKey(),
+  language: text("language").notNull(),
+  revision: integer("revision").notNull(),
+}, (table) => [
+  check("artwork_language_settings_singleton", sql`${table.id} = 1`),
+  check("artwork_language_settings_code", sql`${table.language} glob '[a-z][a-z]'`),
+  check("artwork_language_settings_revision", sql`${table.revision} > 0`),
+]);
+
 export const archiveRequests = sqliteTable(
   "archive_requests",
   {
@@ -1013,13 +1023,15 @@ export const artworkDefaultDiscoveries = sqliteTable("artwork_default_discoverie
   // -1 identifies the Movie or Show itself. Season 0 can contain TV Specials.
   seasonNumber: integer("season_number").notNull(),
   kind: text("kind", { enum: ["poster", "logo"] }).notNull(),
+  preferredLanguage: text("preferred_language").notNull().default("en"),
   minimumWidth: integer("minimum_width").notNull(),
   maximumWidth: integer("maximum_width").notNull(),
   versionId: text("version_id").references(() => artworkVersions.versionId, { onDelete: "set null" }),
   checkedAt: integer("checked_at").notNull(),
-  result: text("result", { enum: ["available", "no_asset", "unsuitable", "withdrawn"] }).notNull(),
+  result: text("result").$type<ArtworkDiscoveryResult>().notNull(),
 }, (table) => [primaryKey({
-  columns: [table.mediaType, table.tmdbId, table.seasonNumber, table.kind, table.minimumWidth, table.maximumWidth],
+  columns: [table.mediaType, table.tmdbId, table.seasonNumber, table.kind, table.preferredLanguage,
+    table.minimumWidth, table.maximumWidth],
 })]);
 
 export const artworkWithdrawals = sqliteTable("artwork_withdrawals", {

@@ -753,6 +753,87 @@ test("shows cached Last outcome artwork on an empty drive and clears it when a r
   }
 });
 
+test("changes automatic artwork from Settings while retaining the local title and an explicit poster", async ({ page }, info) => {
+  const access = await openAccess();
+  const settings = await page.context().newPage();
+  try {
+    const variant = info.project.name;
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-artwork-language-${variant}-${info.retry}`,
+      displayName: "Synthetic language drive", isEnabled: true, isPresent: true });
+    const { inspection } = await inspectDvd(access, drive.id, `SYNTHETIC LANGUAGE DISC ${info.retry}`, variant === "desktop" ? 3870 : 3880);
+    identifySyntheticOutcomeDisc(access, inspection.discRecordId!, 207);
+    const { identificationBaseURL } = info.config.metadata;
+    await page.goto(new URL(`/discs/candidate?drive=${drive.id}`, identificationBaseURL).href);
+    const poster = page.locator('[class*="swipeArea"] [class*="discPoster"]');
+    await expect(poster).toHaveAttribute("src", /^\/api\/artwork\/media\/[a-f0-9]{64}$/);
+    const englishPoster = await poster.getAttribute("src");
+    const title = "Synthetic prior feature";
+    await expect(page.getByText(title, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await capture(page, `artwork-language-${variant}-english-intake`);
+
+    await settings.goto(new URL("/settings", identificationBaseURL).href);
+    const section = settings.getByRole("region", { name: "Artwork language", exact: true });
+    const language = section.getByLabel("Preferred language", { exact: true });
+    await expect(language).toBeEnabled();
+    const sectionLink = settings.getByRole("navigation", { name: "Settings sections" })
+      .getByRole("link", { name: "Artwork language", exact: true });
+    await sectionLink.focus();
+    await settings.keyboard.press("Enter");
+    await expect(settings).toHaveURL(/\/settings#artwork-language$/);
+    await settings.keyboard.press("Tab");
+    await expect(language).toBeFocused();
+    await expect(language).toHaveValue("en");
+
+    const artworkPath = `/api/artwork/${inspection.discRecordId}`;
+    const holdArtwork = Promise.withResolvers<void>();
+    await page.route((url) => url.pathname === artworkPath, async (route) => {
+      await holdArtwork.promise;
+      await route.continue();
+    });
+    const save = section.getByRole("button", { name: "Save Artwork language" });
+    try {
+      await language.selectOption({ label: "French" });
+      await Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === artworkPath),
+        save.click(),
+      ]);
+      await expect(section.getByRole("status")).toHaveText("Artwork language saved.");
+      await expect(poster).toHaveAttribute("src", englishPoster!);
+      await expect(poster).toBeVisible();
+    } finally {
+      holdArtwork.resolve();
+    }
+    await capture(settings, `artwork-language-${variant}-settings`);
+    await settings.reload();
+    await expect(language).toHaveValue("fr");
+    await expect(poster).toHaveAttribute("src", /^\/api\/artwork\/media\/[a-f0-9]{64}$/);
+    await expect(poster).not.toHaveAttribute("src", englishPoster!);
+    await expect(poster).toBeVisible();
+    await expect(page.getByText(title, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await capture(page, `artwork-language-${variant}-french-intake`);
+
+    await page.getByRole("button", { name: "Change artwork", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Change artwork" });
+    const french = dialog.getByRole("radio", { name: /Poster \d+.*French/ });
+    await french.check();
+    const pin = await french.locator("..").locator("img").getAttribute("src");
+    await dialog.getByRole("button", { name: "Save artwork" }).click();
+    await expect(dialog).toBeHidden();
+    await language.selectOption({ label: "English" });
+    await save.click();
+    await expect(section.getByText("Saved language: English")).toBeVisible();
+    await page.reload();
+    await expect(poster).toHaveAttribute("src", pin!);
+  } finally {
+    const setting = access.artworkLanguage.read();
+    if (setting.language !== "en") access.artworkLanguage.save({
+      language: "en", expectedRevision: setting.revision, mutationKey: `synthetic-language-cleanup-${setting.revision}`,
+    });
+    await settings.close();
+    access.close();
+  }
+});
+
 test("changes artwork on the original disc through withdrawal, restore and replacement", async ({ page }, info) => {
   test.setTimeout(75_000);
   const access = await openAccess();

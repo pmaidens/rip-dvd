@@ -10,6 +10,7 @@ import {
   createApplicationOperations,
   configuredTmdbCatalogLookup,
   InvalidArtworkInputError,
+  InvalidArtworkLanguageInputError,
   DiscIntakeEvidenceError,
   DISC_CATALOG_UNAVAILABLE,
   InvalidDiscCatalogInputError,
@@ -78,6 +79,7 @@ import {
   InvalidStatusTransitionError,
   MutationKeyConflictError,
   DiscArtworkConflictError,
+  ArtworkLanguageRevisionChangedError,
   OpticalDriveOrderSaveError,
   RecordNotFoundError,
   StaleDvdDiscVerificationError,
@@ -264,6 +266,14 @@ const commandDefinitions = [
         versionId: "required for select only; exact version ID from options" },
     },
     example: "rip-dvd artwork options synthetic-record --subject-revision 1",
+  },
+  {
+    name: "artwork-language",
+    description: "Read or save the shared Artwork language.",
+    usage: "rip-dvd artwork-language get | rip-dvd artwork-language set --key <key> (--json <object>|--stdin|--file <path>)",
+    inputs: { arguments: ["get|set"], options: ["--key", "--json", "--stdin", "--file"],
+      setBody: { expectedRevision: "non-negative integer", language: "ISO 639-1 code" } },
+    example: `rip-dvd artwork-language set --key synthetic-artwork-language --json '{"expectedRevision":0,"language":"fr"}'`,
   },
   {
     name: "optical-drive-order",
@@ -2071,6 +2081,35 @@ async function runDiscIdentification(args: readonly string[], io: CommandIO) {
   }
 }
 
+function runArtworkLanguage(args: readonly string[], io: CommandIO) {
+  const [action, ...flags] = args;
+  try {
+    if (action === "get" && flags.length === 0) {
+      return withAccess(io.openAccess, (access) => createApplicationOperations(access).readArtworkLanguage());
+    }
+    if (action !== "set") {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected artwork-language get or set.", 2);
+    }
+    const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], "Invalid Artwork language options.");
+    const mutationKey = mutationKeyFromOptions(options);
+    const review = readStructuredObject(options, io) as Record<string, unknown> | undefined;
+    if (!review || "mutationKey" in review) {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Provide the reviewed Artwork language as JSON and the mutation key through --key.", 2);
+    }
+    return withAccess(io.openAccess, (access) => createApplicationOperations(access).setArtworkLanguage({ ...review, mutationKey }));
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof InvalidArtworkLanguageInputError) throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    if (error instanceof InvalidMutationKeyError) throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);
+    if (error instanceof StructuredInputError) throw new CommandFailure(error.code, error.message, 2);
+    if (error instanceof ArtworkLanguageRevisionChangedError) {
+      throw new CommandFailure(error.code, error.message, 2, undefined, { current: error.current });
+    }
+    if (error instanceof MutationKeyConflictError) throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
+    throw new CommandFailure("ARTWORK_LANGUAGE_UNAVAILABLE", "Artwork language is unavailable.", 1);
+  }
+}
+
 function runOpticalDriveOrder(args: readonly string[], io: CommandIO) {
   const [action, ...flags] = args;
   try {
@@ -2725,6 +2764,11 @@ export async function runCommand(args: readonly string[], io: CommandIO): Promis
     if (name === "artwork") {
       emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
         ? help(name) : await runArtwork(rest, io));
+      return 0;
+    }
+    if (name === "artwork-language") {
+      emit(io.stdout, rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")
+        ? help(name) : runArtworkLanguage(rest, io));
       return 0;
     }
     if (name === "optical-drive-order") {

@@ -27,7 +27,7 @@ export async function cacheSyntheticOutcomePoster(
   if (preview) {
     access.artworkCache.recordPreviewDiscovery({ mediaType: slot.mediaType, tmdbId }, 1, version.versionId);
   } else {
-    access.artworkCache.recordDefaultDiscovery(slot, {
+    access.artworkCache.recordDefaultDiscovery({ ...slot, preferredLanguage: "en" }, {
       minimumWidth: 1, maximumWidth: 154, checkedAt: 1, result: "available", versionId: version.versionId,
     });
   }

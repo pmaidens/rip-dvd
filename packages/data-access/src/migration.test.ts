@@ -124,6 +124,33 @@ it("initializes the shared drive order from existing registrations on upgrade", 
   }
 });
 
+it("upgrades existing artwork discoveries as English defaults", () => {
+  const databasePath = createDatabasePath("rip-dvd-pre-artwork-language-");
+  createLegacySidecarDataAccess({ databasePath,
+    migrationsFolder: createMigrationsThrough("20261206021904_disc-artwork-preferences"),
+  }).close();
+  const sqlite = new DatabaseSync(databasePath);
+  try {
+    sqlite.exec(`
+      INSERT INTO artwork_default_discoveries
+        (media_type, tmdb_id, season_number, kind, minimum_width, maximum_width, checked_at, result)
+      VALUES ('movie', 1, -1, 'poster', 1, 500, 10, 'no_asset')
+    `);
+  } finally {
+    sqlite.close();
+  }
+  const upgraded = createDataAccess({ databasePath });
+  try {
+    expect(upgraded.artworkLanguage.read()).toEqual({ schemaVersion: 1, language: "en", revision: 0 });
+    const slot = { mediaType: "movie", tmdbId: 1, kind: "poster" } as const;
+    expect(upgraded.artworkCache.findDefault({ ...slot, preferredLanguage: "en" }, 500))
+      .toMatchObject({ checkedAt: 10, result: "no_asset" });
+    expect(upgraded.artworkCache.findDefault({ ...slot, preferredLanguage: "fr" }, 500)).toBeNull();
+  } finally {
+    upgraded.close();
+  }
+});
+
 it("upgrades only Disc Inspection attempt progress still attributable to that attempt", () => {
   const databasePath = createDatabasePath("rip-dvd-pre-disc-inspection-evidence-");
   createLegacySidecarDataAccess({ databasePath,

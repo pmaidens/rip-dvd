@@ -990,6 +990,23 @@ Episodes appear after the approved roster and have their own count under
 Approved local metadata and stored provider evidence remain readable during an
 outage.
 
+## Artwork language
+
+`rip-dvd artwork-language get` returns the shared language and its revision.
+The initial value is English (`en`) at revision 0. To set it, use the
+revision you reviewed and an ISO 639-1 language code.
+
+```sh
+rip-dvd artwork-language set --key synthetic-language-change \
+  --json '{"expectedRevision":0,"language":"fr"}'
+```
+
+The command accepts the same input via `--stdin` or `--file`. Retry a
+lost response with the same key and input to recover the original result.
+If the revision changed, review the current setting before saving with a new
+key. Settings and the CLI share the preference. Automatic artwork follows it
+while pinned posters and explicit generic choices persist.
+
 ## Optical Drive order
 
 Use Settings → Optical Drive order or `rip-dvd optical-drive-order get` to

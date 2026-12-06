@@ -1349,6 +1349,7 @@ describe("data-access facade", () => {
         "archive_requests",
         "archiving_settings",
         "artwork_default_discoveries",
+        "artwork_language_settings",
         "artwork_preview_discoveries",
         "artwork_versions",
         "artwork_withdrawals",
@@ -1406,10 +1407,10 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(80);
+    expect(identifierTables).toHaveLength(81);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
-      ["artwork_default_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`, `season_number`, `kind`, `minimum_width`, `maximum_width`)"],
+      ["artwork_default_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`, `season_number`, `kind`, `preferred_language`, `minimum_width`, `maximum_width`)"],
       ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],
       ["artwork_versions", "`version_id` text PRIMARY KEY"],
       ["artwork_withdrawals", "`provider_asset_id` text PRIMARY KEY"],
@@ -1434,8 +1435,14 @@ describe("data-access facade", () => {
       ["rearchive_mapping_proposal_items", "PRIMARY KEY(`target_archive_id`, `source_disc_selection_id`)"],
       ["rearchive_mapping_proposals", "`target_archive_id` text PRIMARY KEY"],
     ]);
+    const singletonTables = new Set([
+      "artwork_language_settings",
+      "disc_identification_signing_key",
+      "legacy_catalog_association_epoch",
+      "optical_drive_order",
+    ]);
     for (const { name, sql } of identifierTables) {
-      if (name === "optical_drive_order" || name === "disc_identification_signing_key" || name === "legacy_catalog_association_epoch") {
+      if (singletonTables.has(name)) {
         expect(sql, name).toContain("`id` integer PRIMARY KEY");
         expect(sql, name).toContain(`${name}_singleton`);
       } else {
@@ -10097,10 +10104,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 33",
+          "select name from __drizzle_migrations order by id desc limit 34",
         )
         .all(),
       ).toEqual([
+        { name: "20261206042255_artwork-language" },
         { name: "20261206021904_disc-artwork-preferences" },
         { name: "20261206003002_disc-intake-artwork" },
         { name: "20261206000939_disc-identification-lookup" },
