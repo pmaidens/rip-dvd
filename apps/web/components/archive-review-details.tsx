@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { archiveIntegrityLabel } from "../lib/archive-integrity";
+import { archiveReviewHref, archiveReviewReturnFocus, candidateHref } from "../lib/disc-inspection-navigation";
 import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
@@ -255,8 +256,10 @@ type RecordedHistoryPage = Exclude<ArchiveReviewHistory, RecoveryHistoryPage | L
 type RangePage = Extract<ArchiveReviewDamage, { collection: "source-ranges" }>;
 type TitleEvidencePage = Extract<ArchiveReviewDamage, { collection: "title-assessments"; scope: "recorded" }>;
 
+type ReviewHref = (query?: Record<string, string>) => string;
+
 function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevision }: {
-  api: string; href: string; hasRecovery: boolean; reviewRevision: string; playbackRevision: string;
+  api: string; href: ReviewHref; hasRecovery: boolean; reviewRevision: string; playbackRevision: string;
 }) {
   const collections = [
     { value: "checkpoints", label: "Checkpoint history", evidence: "source-ranges" },
@@ -284,7 +287,7 @@ function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevisio
           {items.map((item) => <li key={item.id} className={styles.attempt}>
             <strong>{item.titleNumber ? `Title ${item.titleNumber}` : "Damage Preview"} · {words(item.status)}</strong>
             <p>{item.current ? "Current checkpoint" : "Historical checkpoint"}{item.revision && ` · Revision ${item.revision}`}</p>
-            <Link href={`${href}?${new URLSearchParams({ previewId: item.id })}#archive-damage-preview`}>Open Damage Preview request</Link>
+            <Link href={`${href({ previewId: item.id })}#archive-damage-preview`}>Open Damage Preview request</Link>
           </li>)}
         </ol>}
       </DetailHistoryPage>
@@ -306,7 +309,7 @@ function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevisio
               <summary>Recorded decision evidence</summary>
               <p>Operator · {item.decision.operator}</p>
               {item.decision.acceptedDecisionId && <p>Original accepted decision · {item.decision.acceptedDecisionId}</p>}
-              <Link href={`${href}?${new URLSearchParams({ evidence: "title-assessments", historyId: item.decision.assessmentIdentity })}#review-evidence`}>Open recorded Title Damage Assessment</Link>
+              <Link href={`${href({ evidence: "title-assessments", historyId: item.decision.assessmentIdentity })}#review-evidence`}>Open recorded Title Damage Assessment</Link>
               <DamageDecisionPaths snapshot={item.decision.snapshot} />
               {item.decision.snapshot.exclusions.map((excluded) => <p key={excluded.titleIdentityId}>
                 Excluded Title {excluded.displayTitleNumber}, angle {excluded.angleNumber}
@@ -315,7 +318,7 @@ function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevisio
                 href={`/api/operations?${new URLSearchParams({ kind: "encode-jobs", id })}`}>Encode Job {id} · {words(status)}</Link>)}
             </details>}
             <p><time dateTime={item.recordedAt}>{new Date(item.recordedAt).toLocaleString()}</time></p>
-            {evidence && <Link href={`${href}?${new URLSearchParams({ evidence, historyId: item.id })}#review-evidence`}>View recorded evidence</Link>}
+            {evidence && <Link href={`${href({ evidence, historyId: item.id })}#review-evidence`}>View recorded evidence</Link>}
           </li>)}
         </ol>}
       </DetailHistoryPage>
@@ -324,7 +327,7 @@ function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevisio
   </section>;
 }
 
-function LegacyHistory({ api, href, reviewRevision }: { api: string; href: string; reviewRevision: string }) {
+function LegacyHistory({ api, href, reviewRevision }: { api: string; href: ReviewHref; reviewRevision: string }) {
   const params = useSearchParams();
   const selected = params.get("legacyHistory");
   const historyId = params.get("historyId");
@@ -338,7 +341,7 @@ function LegacyHistory({ api, href, reviewRevision }: { api: string; href: strin
     const query = new URLSearchParams({ collection: value });
     if (filtered) query.set("historyId", historyId);
     return <EvidenceDisclosure key={query.toString()} label={label} initiallyOpen={Boolean(filtered)}>
-      {filtered && <Link href={`${href}#archive-review-history`}>Show all {label.toLowerCase()}</Link>}
+      {filtered && <Link href={`${href()}#archive-review-history`}>Show all {label.toLowerCase()}</Link>}
       <DetailHistoryPage<LegacyHistoryPage> url={`${api}/history?${query}`} label={label} refreshable binding={reviewRevision}>
         {({ items }) => <ol className={styles.items}>
           {items.map((item) => <li className={styles.attempt} key={item.id}>
@@ -348,7 +351,7 @@ function LegacyHistory({ api, href, reviewRevision }: { api: string; href: strin
               {item.migration && <p>{words(item.migration.status)}
                 {"reason" in item.migration && ` · ${words(item.migration.reason)}`}</p>}
               {item.encodeJobIds.map((jobId) => <p key={jobId}>
-                <Link href={`${href}?${new URLSearchParams({ legacyHistory: "encode-jobs", historyId: jobId })}#archive-review-history`}>
+                <Link href={`${href({ legacyHistory: "encode-jobs", historyId: jobId })}#archive-review-history`}>
                   View Encode Job {jobId}
                 </Link>
               </p>)}
@@ -460,10 +463,11 @@ function FreshArchiveRequest({ id, activeRequestId, disabled, refresh }: {
 export function ArchiveReviewDetails({ id }: { id: string }) {
   const encodedId = encodeURIComponent(id);
   const archiveHref = `/discs/archives/${encodedId}`;
-  const href = `${archiveHref}/review`;
   const api = `/api/archive-reviews/${encodedId}`;
   const heading = useRef<HTMLHeadingElement>(null);
   const params = useSearchParams();
+  const driveId = params.get("drive") || undefined;
+  const href: ReviewHref = (query) => archiveReviewHref(id, driveId, query);
   const collection = params.get("evidence");
   const historyId = params.get("historyId") ?? undefined;
   const previewId = params.get("previewId") ?? undefined;
@@ -475,7 +479,10 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
   return <main className={styles.details}>
     <header className={styles.header}>
       <h1 ref={heading} tabIndex={-1}>Archive Review</h1>
-      <Link href={archiveHref}>Back to Original Disc Archive</Link>
+      <div className={styles.controls}>
+        {driveId && <Link href={candidateHref(driveId, archiveReviewReturnFocus(id))}>Back to Disc intake</Link>}
+        <Link href={archiveHref}>Back to Original Disc Archive</Link>
+      </div>
     </header>
     <ReadStatus read={read} missing="This Original Disc Archive is unavailable."
       unavailable={review ? "Archive Review could not refresh. Showing the last recorded state." : undefined}
@@ -516,15 +523,15 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         <Reasons reasons={review.evidence.titleDamage.unavailableReasons} />
         {review.evidence.structuralAssessment.assessment && <StructuralFindings assessment={review.evidence.structuralAssessment.assessment} />}
         <div className={styles.controls}>
-          {review.evidence.checkpoint && <Link href={`${href}?evidence=source-ranges#review-evidence`}>View current source ranges</Link>}
-          {review.evidence.titleDamage.assessmentId && <Link href={`${href}?${new URLSearchParams({
+          {review.evidence.checkpoint && <Link href={`${href({ evidence: "source-ranges" })}#review-evidence`}>View current source ranges</Link>}
+          {review.evidence.titleDamage.assessmentId && <Link href={`${href({
             evidence: "title-assessments", historyId: review.evidence.titleDamage.assessmentId,
           })}#review-evidence`}>View Title Damage Assessment</Link>}
         </div>
       </section>
 
       {(collection === "source-ranges" || (historyId && (collection === "structure" || collection === "title-assessments"))) &&
-        <EvidenceDetail key={`${collection}:${historyId}`} api={api} href={href} historyId={historyId} collection={collection} />}
+        <EvidenceDetail key={`${collection}:${historyId}`} api={api} href={href()} historyId={historyId} collection={collection} />}
 
       <section className={styles.panel} aria-labelledby="archive-review-cataloging">
         <h2 id="archive-review-cataloging">Cataloging and playback</h2>

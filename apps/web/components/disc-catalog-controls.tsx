@@ -1,34 +1,60 @@
 "use client";
 
+import type { DiscIdentificationReview } from "@rip-dvd/application";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import { catalogReturnFocus, discCatalogHref } from "../lib/disc-inspection-navigation";
 import { createMutationKey } from "../lib/mutation-key";
 import { DiscIdentificationDialog, discIdentificationHistoryKey } from "./disc-identification-dialog";
 import styles from "./disc-intake-details.module.css";
 
-export function IdentifyCatalogDisc({ id, label, editing, afterSaveHref }: {
+export function IdentifyCatalogDisc({ id, label, editing, afterSaveHref, intake }: {
   id: string; label: string | null; editing: boolean; afterSaveHref?: string;
+  intake?: { driveId?: string; inspectionId?: string; driveMessage?: string; refresh: () => void };
 }) {
   const router = useRouter();
   const button = useRef<HTMLButtonElement>(null);
-  const [historyId, setHistoryId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<{
+    discRecordId: string; historyId: string; label: string | null; inspectionId?: string; driveId?: string;
+  } | null>(null);
   return <>
     <button ref={button} type="button" onClick={() => {
-      const key = createMutationKey();
-      window.history.pushState({ ...window.history.state, [discIdentificationHistoryKey]: key }, "");
-      setHistoryId(key);
+      const historyId = createMutationKey();
+      window.history.pushState({ ...window.history.state, [discIdentificationHistoryKey]: historyId }, "");
+      setEditor({ discRecordId: id, historyId, label, inspectionId: intake?.inspectionId, driveId: intake?.driveId });
     }}>{editing ? "Edit identification" : "Identify disc"}</button>
-    {historyId && <DiscIdentificationDialog target={{ discRecordId: id, historyId, label }} driveMessage=""
+    {editor && <DiscIdentificationDialog target={editor}
+      driveMessage={intake?.driveMessage ?? ""} offerCataloging={Boolean(intake)}
       onDismiss={(saved) => {
-        setHistoryId(null);
+        setEditor(null);
+        if (saved?.openCataloging) {
+          router.push(discCatalogHref(editor.discRecordId, { drive: editor.driveId, from: "identification" }));
+          return;
+        }
         button.current?.focus();
         if (saved) {
-          if (afterSaveHref && saved.kind === "identification") router.replace(afterSaveHref);
+          if (intake) intake.refresh();
+          else if (afterSaveHref && saved.kind === "identification") router.replace(afterSaveHref);
           else router.refresh();
         }
       }} />}
   </>;
+}
+
+export function DiscCatalogLink({ cataloging, driveId, rememberFocus }: {
+  cataloging: DiscIdentificationReview["cataloging"] | null | undefined;
+  driveId?: string;
+  rememberFocus?: (key: string) => void;
+}) {
+  if (!cataloging) return null;
+  const { discRecordId, actions } = cataloging;
+  const label = actions.reviewMappings ? "Review title mappings" : actions.resume ? "Resume Cataloging"
+    : actions.view ? "View Disc Catalog" : actions.start ? "Start Cataloging" : null;
+  const focus = catalogReturnFocus(discRecordId);
+  return label && <Link href={discCatalogHref(discRecordId, { drive: driveId })}
+    data-intake-focus={focus} onNavigate={() => rememberFocus?.(focus)}>{label}</Link>;
 }
 
 export function ReopenDiscCatalog({ id, completedRevisionId, review }: {

@@ -72,3 +72,13 @@ export function catalogReturnFocus(id: string) {
 export function identificationReturnFocus(id: string) {
   return `identification:${id}`;
 }
+
+export function archiveReviewHref(id: string, driveId?: string, query?: Record<string, string>) {
+  const params = new URLSearchParams(query);
+  if (driveId) params.set("drive", driveId);
+  return `/discs/archives/${encodeURIComponent(id)}/review${params.size ? `?${params}` : ""}`;
+}
+
+export function archiveReviewReturnFocus(id: string) {
+  return `archive-review:${id}`;
+}

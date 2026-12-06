@@ -35,6 +35,7 @@ import { findInitialArchiveJob, readRecoveryHistory, readRecordedArchiveCheckpoi
 import { mediaOutputPath, parseMediaOutputPath } from "./media-output-path.js";
 import { parseCatalogReviewCursor, readCatalogReviewPage } from "./catalog-review-page.js";
 import { describeArchiveReviewChoiceAvailability } from "./catalog-review-workflow.js";
+import { readArchiveDiscRecordAssociation } from "./disc-record.js";
 import { inspectCatalogTitleDamage, InvalidCatalogTitleDamageInputError, StaleCatalogTitleDamageCursorError } from "./catalog-title-damage.js";
 import { detailPageLimit, DiscIntakeEvidenceError, evidenceBinding, pageBoundEvidence, readCursor } from "./disc-intake-pagination.js";
 import { InvalidMutationKeyError, parseMutationKey } from "./mutation-key.js";
@@ -106,8 +107,7 @@ function readSource(snapshot: ConsistentReadAccess, archive: OriginalDiscArchive
 }
 
 function readCataloging(snapshot: ConsistentReadAccess, id: OriginalDiscArchiveId) {
-  const discRecordIds = snapshot.catalog.findArchiveDiscRecordIds(id);
-  const [discRecordId] = discRecordIds.length === 1 ? discRecordIds : [];
+  const { discRecordId, conflicting } = readArchiveDiscRecordAssociation(snapshot, id);
   const catalog = discRecordId ? snapshot.discCatalog.read(discRecordId) : null;
   const completedRevisionId = catalog?.completed?.id ?? null;
   const draftRevisionId = catalog?.draft?.id ?? null;
@@ -129,8 +129,8 @@ function readCataloging(snapshot: ConsistentReadAccess, id: OriginalDiscArchiveI
   const association = discRecordId
     ? { state: "linked" as const, discRecordId, catalogHref: `/catalog/discs/${encodeURIComponent(discRecordId)}`, reasons: [] }
     : { state: "unresolved" as const, discRecordId: null, catalogHref: null, reasons: [{
-        code: discRecordIds.length > 1 ? "DISC_RECORD_ASSOCIATION_CONFLICT" : "DISC_RECORD_ASSOCIATION_UNRESOLVED",
-        message: discRecordIds.length > 1
+        code: conflicting ? "DISC_RECORD_ASSOCIATION_CONFLICT" : "DISC_RECORD_ASSOCIATION_UNRESOLVED",
+        message: conflicting
           ? "The saved source references multiple Disc Records. Resolve the conflicting association before using Cataloging."
           : "The saved source has no proved Disc Record association.",
       }] };

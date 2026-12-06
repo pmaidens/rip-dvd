@@ -163,6 +163,20 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(selectedDriveHeading).toBeFocused();
     await expect(page.getByRole("heading", { name: replacementLabel })).toBeVisible();
 
+    await page.goto(`/discs/inspections/${original.inspection.id}`);
+    const retainedEdit = page.getByRole("button", { name: "Edit identification" });
+    await expect(page.getByText("Previous insertion", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Start Cataloging" }))
+      .toHaveAttribute("href", `/catalog/discs/${original.inspection.discRecordId}?drive=${drive.id}`);
+    await retainedEdit.click();
+    await expect(dialog.getByText("Lantern Harbour · TV Show · Season 2", { exact: true })).toBeVisible();
+    await capture(page, `retained-identification-${info.project.name}`);
+    await close.click();
+    await expect(retainedEdit).toBeFocused();
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    await expect(selectedDriveHeading).toBeFocused();
+    await expect(page.getByRole("heading", { name: replacementLabel })).toBeVisible();
+
     await action.click();
     await expect(dialog.getByText("No identification saved", { exact: true })).toBeVisible();
     await expect(dialog.getByText(replacementLabel, { exact: true })).toBeVisible();
@@ -196,6 +210,84 @@ test("keeps the original draft and save through Archiving, removal and replaceme
     await expect(dialog.getByText("Marked unidentified", { exact: true })).toBeVisible();
     await close.click();
     await expect(action).toBeFocused();
+  } finally {
+    access.close();
+  }
+});
+
+test("opens the particular saved archive from intake before Cataloging and restores focus on return", async ({ page }, info) => {
+  test.setTimeout(55_000);
+  const access = await openAccess();
+  try {
+    const { createCleanReadArchiveIntegrityEvidence } = await import("@rip-dvd/data-access");
+    const { createNormalDvdArchiveBoundaryEvidenceForTest } = await import("@rip-dvd/data-access/test-support");
+    const variant = info.project.name;
+    const driveName = "Synthetic Beacon drive";
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-beacon-${variant}`, displayName: driveName, isEnabled: true, isPresent: true,
+    });
+    const { disc, inspection } = await inspectDvd(access, drive.id, `Synthetic Beacon ${variant}`, 2520);
+    const archiveRequest = access.archiveRequests.create({ detectedDiscId: disc.id });
+    const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
+    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await expect(page.getByRole("button", { name: "Identify disc", exact: true })).toBeVisible();
+    const reviewLink = page.getByRole("link", { name: "Review archive", exact: true });
+    await expect(reviewLink).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Start Cataloging" })).toHaveCount(0);
+
+    const { originalDiscArchiveId } = access.archiveJobs.publish(claim, {
+      archivePath: resolve(browserDataRoot, "originals", `synthetic-beacon-${variant}.iso`),
+      sizeBytes: 4096,
+      integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-beacon-archive"),
+      boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
+    });
+    const href = `/discs/archives/${originalDiscArchiveId}/review`;
+    await expect(reviewLink).toHaveAttribute("href", `${href}?drive=${drive.id}`);
+    await reviewLink.focus();
+    await capture(page, `intake-archive-action-${variant}`);
+    if (variant === "desktop") {
+      await page.setViewportSize({ width: 820, height: 900 });
+      await expect(reviewLink).toBeVisible();
+      await capture(page, "intake-archive-action-tablet");
+      await page.setViewportSize({ width: 1440, height: 1000 });
+    }
+    await reviewLink.press("Enter");
+    await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeFocused();
+    await expect(page).toHaveURL(`${href}?drive=${drive.id}`);
+    await expect(page.getByText("Playback binding requires a completed Disc Catalog.")).toBeVisible();
+    await capture(page, `intake-archive-review-${variant}`);
+    await page.goBack();
+    await expect(reviewLink).toBeFocused();
+
+    await reviewLink.press("Enter");
+    await expect(page.getByRole("heading", { name: "Archive Review", exact: true })).toBeFocused();
+    access.discInspections.clearCurrent({ opticalDriveId: drive.id });
+    await page.reload();
+    await page.getByRole("link", { name: "Back to Disc intake", exact: true }).click();
+    await expect(page.getByRole("heading", { name: driveName, exact: true })).toBeFocused();
+    await expect(page.getByText("No disc inserted", { exact: true })).toBeVisible();
+    await expect(reviewLink).toHaveCount(0);
+
+    await page.getByRole("region", { name: "Last outcome" }).getByRole("link", { name: "View details" }).click();
+    const retainedReview = page.getByRole("link", { name: "Open Archive Review" });
+    await expect(retainedReview).toHaveAttribute("href", href);
+    await expect(page.getByRole("button", { name: "Identify disc", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "View Archive Request" }).click();
+    await expect(page).toHaveURL((url) => url.pathname === `/discs/requests/${archiveRequest.id}`);
+    await expect(retainedReview).toHaveAttribute("href", href);
+    await retainedReview.click();
+    await expect(page).toHaveURL(href);
+
+    const navigation = page.getByRole("navigation", { name: "Primary navigation" });
+    for (const [name, url] of [
+      ["Overview", "/"], ["Disc Catalogs", "/catalog"], ["Archive Reviews", "/discs/archives"],
+      ["Encoding", "/encoding"], ["Verification", "/verification"], ["Settings", "/settings"], ["Disc intake", "/discs"],
+    ] as const) {
+      await navigation.getByRole("link", { name, exact: true }).click();
+      await expect(page).toHaveURL(url);
+    }
+    await page.getByRole("link", { name: "Open Disc intake candidate" }).click();
+    await expect(page.getByRole("heading", { name: "Disc intake candidate" })).toBeVisible();
   } finally {
     access.close();
   }

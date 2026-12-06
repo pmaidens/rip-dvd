@@ -91,6 +91,11 @@ test("confirms a Movie proposal in one action and reverses a dismissal in a corr
     await page.getByRole("button", { name: "Retry original save" }).click();
     expect((await replay).postData()).toBe(originalBody);
     await expect(page.getByText("Movie Catalog completed.")).toBeVisible();
+    await page.getByRole("link", { name: "Back to Disc intake" }).click();
+    const completedCatalog = page.getByRole("link", { name: "View Disc Catalog" });
+    await expect(completedCatalog).toBeFocused();
+    await completedCatalog.click();
+    await expect(page).toHaveURL(new RegExp(`/catalog/discs/${id}`));
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
     await page.getByRole("button", { name: "Correct Disc Catalog" }).click();
     await page.getByRole("button", { name: "Open correction draft" }).click();

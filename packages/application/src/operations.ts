@@ -6,7 +6,8 @@ import {
 import { describeArchiveAttempt, findInitialArchiveJob, readRecordedArchiveCheckpoint } from "./archive-investigation.js";
 import { describeArchiveJobTiming } from "./archive-job-timing.js";
 import { observeRecoveryCheckpoint, readArchiveRecoveryControls, verifyRecoveryControlCheckpoint } from "./archive-recovery-controls.js";
-import { describeDetectedDiscRecord, describeInspectionDiscRecord } from "./disc-record.js";
+import { describeDetectedDiscRecord, describeInspectionDiscRecord, readArchiveDiscRecordAssociation } from "./disc-record.js";
+import { readDiscRecordWorkflows } from "./disc-identification.js";
 import {
   activeEncodeWorkIdentities,
   archiveRecoveryWorkIdentity,
@@ -559,6 +560,7 @@ function summarizeDiscInspection(
   return {
     id, opticalDriveId, detectedDiscId, status, phase, isCurrent, volumeLabel,
     discRecord: describeInspectionDiscRecord(inspection),
+    ...readDiscRecordWorkflows(access, inspection.discRecordId).workflows,
     titleCount, chapterCount, audioStreamCount, subtitleStreamCount,
     retryRequested: manualRetryRequestedAt !== null,
     retryAt: retryAt?.toISOString() ?? null,
@@ -876,6 +878,7 @@ function summarizeArchiveRequest(access: ConsistentReadAccess, request: ArchiveR
     id: request.id,
     detectedDiscId: request.detectedDiscId,
     rearchiveSourceArchiveId: request.rearchiveSourceArchiveId,
+    ...readDiscRecordWorkflows(access, disc?.discRecordId).workflows,
     label: disc?.volumeLabel ?? null,
     status: request.status,
     origin: request.origin,
@@ -929,6 +932,7 @@ function summarizeOriginalArchive(
   return {
     id: archive.id,
     detectedDiscId: archive.detectedDiscId,
+    ...readDiscRecordWorkflows(access, readArchiveDiscRecordAssociation(access, archive.id).discRecordId).workflows,
     label: disc?.volumeLabel ?? null,
     savedAt: archive.archivedAt.toISOString(),
     observedAt: options.observedAt.toISOString(),
