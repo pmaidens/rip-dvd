@@ -253,20 +253,20 @@ function historyCollection(value: string): ArchiveReviewHistoryCollection {
   return value;
 }
 
-function historyFilter(params: URLSearchParams) {
+function historyFilter(params: URLSearchParams, allowMutationKey = false) {
   const rawRevision = params.get("revision");
   const revision = rawRevision === null ? undefined : Number(rawRevision);
   const historyId = params.get("historyId") ?? undefined;
   if ((revision !== undefined && (!/^\d+$/.test(rawRevision!) || !Number.isSafeInteger(revision) || revision < 1)) ||
-    (historyId !== undefined && !/^[A-Za-z0-9_:-]{1,128}$/.test(historyId))) invalid();
+    (historyId !== undefined && !(allowMutationKey ? /^[A-Za-z0-9._:-]{1,128}$/ : /^[A-Za-z0-9_:-]{1,128}$/).test(historyId))) invalid();
   return { revision, historyId };
 }
 
 export function readArchiveReviewHistory(access: DataAccess, archiveId: string, params: URLSearchParams) {
   queryFields(params, ["collection", "cursor", "limit", "revision", "historyId"]);
   const id = validateArchiveId(archiveId);
-  const filter = historyFilter(params);
   const collection = params.get("collection") ?? "checkpoints";
+  const filter = historyFilter(params, collection === "committed-outcomes");
   if (legacyHistoryCollection(collection)) {
     if (filter.revision !== undefined) invalid();
     return access.readConsistentSnapshot((snapshot) => {

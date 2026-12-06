@@ -11,6 +11,7 @@ function writeArchiveFixture(archivePath: string, sizeBytes: number) {
 }
 
 test("finds a historical Encode Job from a migrated Disc Selection", async ({ page }, info) => {
+  const { completeCatalogReview, previewCatalogReviewCompletion } = await import("@rip-dvd/application");
   const { createLegacySidecarDataAccess } = await import("@rip-dvd/data-access/legacy-sidecars");
   const root = resolve("test-results/catalog-review-browser-data");
   const access = createLegacySidecarDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite") });
@@ -27,8 +28,14 @@ test("finds a historical Encode Job from a migrated Disc Selection", async ({ pa
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.id,
       sourceIdentity: { kind: "main_feature" }, label: "Synthetic original feature selection" });
     const mutationKey = `${fixture}-review`;
-    access.catalog.completeCatalogReviewWithReplacements(archive.id,
-      access.catalog.listOriginalDiscArchives({ ids: [archive.id] })[0]!.updatedAt, "reviewed_with_selections", [], { mutationKey });
+    const [review] = access.catalog.listOriginalDiscArchives({ ids: [archive.id] });
+    const command = { action: "complete_review", outcome: "reviewed_with_selections", replacementEncodes: [],
+      catalogRevision: review!.updatedAt.toISOString() } as const;
+    const mediaLibraryPath = resolve(root, "media");
+    const { previewToken } = previewCatalogReviewCompletion(access, archive.id, command, mediaLibraryPath);
+    completeCatalogReview(access, archive.id, command, {
+      mediaLibraryPath, mutationKey, previewToken, acknowledge: true, acknowledgedRevision: command.catalogRevision,
+    });
     const profile = access.encodingProfiles.create({ key: fixture, displayName: "Synthetic History Profile", mediaDomain: "dvd_video",
       settings: { preset: "Fast 480p30" } });
     const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,

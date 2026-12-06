@@ -9,8 +9,9 @@ import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-acc
 import { expect, it } from "vitest";
 
 import { seedArchivePlayback, seedCheckpointPlayback } from "./archive-playback.test-support.js";
+import { withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
-import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
+import { completeSyntheticLegacyReview, createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
 it("reviews, stages and resumes an exact migration unit through the JSON CLI", async () => {
   const cli = createOperatorWorkflowFixture();
@@ -40,6 +41,22 @@ it("reviews, stages and resumes an exact migration unit through the JSON CLI", a
     expect(await apply()).toEqual(applied);
     expect((await plan()).result).toEqual({ schemaVersion: 1, units: [(applied.result as { unit: unknown }).unit] });
     expect(access.discCatalog.read(movie.id)).toEqual(staged);
+
+    const setFingerprint = (fingerprint: string) => inspectSql(cli.databasePath, (db) =>
+      db.prepare("UPDATE original_disc_archives SET fingerprint = ? WHERE id = ?").run(fingerprint, archive.id));
+    setFingerprint(`dvdmeta-sha256:${"f".repeat(64)}`);
+    const [changed] = await planFrom(cli);
+    expect(changed).toMatchObject({ association: "incomparable_fingerprint", applied: false });
+    expect((await applyUnit(cli, changed!)).exitCode).toBe(0);
+    expect(access.discCatalog.read(movie.id).draft).toBeNull();
+    setFingerprint(archive.fingerprint);
+    const [restored] = await planFrom(cli);
+    expect(restored).toMatchObject({ association: "comparable_fingerprint", applied: false });
+    expect(restored?.revision).not.toBe((unit as Unit).revision);
+    expect(await apply()).toEqual(applied);
+    expect(access.discCatalog.read(movie.id).draft).toBeNull();
+    expect((await applyUnit(cli, restored!)).exitCode).toBe(0);
+    expect(access.discCatalog.read(movie.id).draft?.dispositions).toEqual(staged.draft?.dispositions);
   } finally {
     access.close();
     cli.dispose();
@@ -81,7 +98,7 @@ it("rehearses interruption and resume on copied legacy evidence with conflicted,
   const original = createOperatorWorkflowFixture();
   const uninterrupted = createOperatorWorkflowFixture();
   const resumed = createOperatorWorkflowFixture();
-  const checkpointed = await seedCheckpointPlayback(original, { corrected: true });
+  const checkpointed = await seedCheckpointPlayback(original);
   const access = createLegacySidecarDataAccess({ databasePath: original.databasePath });
   function saveDisc(driveName: string, volumeLabel: string, previous?: OriginalDiscArchiveId) {
     if (previous) access.archiveRequests.submitRearchive({ mutationKey: driveName, sourceArchiveId: previous });
@@ -94,12 +111,26 @@ it("rehearses interruption and resume on copied legacy evidence with conflicted,
     return { id: published.originalDiscArchiveId!, discRecordId: inspection.discRecordId };
   }
   const title = (titleNumber: number) => ({ kind: "dvd_title" as const, titleNumber });
-  const completeReview = (archiveId: OriginalDiscArchiveId, mutationKey: string) =>
-    access.catalog.completeCatalogReviewWithReplacements(archiveId,
-      access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt, "reviewed_with_selections", [], { mutationKey });
 
   try {
     await checkpointed.recordStructure();
+    const { archive: stoppedArchive, manifest } = checkpointed;
+    withEvidenceGuardsDisabled(original.databasePath, (db) => {
+      db.prepare("UPDATE original_disc_archives SET catalog_review_outcome='needs_review', catalog_reviewed_at=NULL WHERE id=?").run(stoppedArchive.id);
+      db.prepare(`UPDATE archive_recoveries SET status='stopped', stop_operation_id='synthetic-migration-stop',
+        stop_requested_at=updated_at, stopped_at=updated_at WHERE original_disc_archive_id=?`).run(stoppedArchive.id);
+    });
+    const review = await original.run(["archive-review", "show", stoppedArchive.id]);
+    const { expected } = review.result as { expected: unknown };
+    const input = { action: "archive_only", expected };
+    const preview = await original.run(["archive-review", "preview", stoppedArchive.id, "--json", JSON.stringify(input)]);
+    const { previewToken } = preview.result as { previewToken: string };
+    expect(previewToken).toEqual(expect.any(String));
+    const decisionKey = "synthetic-migration.checkpoint-choice";
+    const decision = await original.run(["archive-review", "commit", stoppedArchive.id, "--key", decisionKey,
+      "--json", JSON.stringify({ ...input, previewToken, acknowledge: true })]);
+    expect(decision).toMatchObject({ exitCode: 0, result: { decision: { checkpoint: { manifestId: manifest.id } } } });
+
     const feature = saveDisc("synthetic-feature-disc", "Synthetic Feature Disc");
     const bonus = saveDisc("synthetic-bonus-disc", "Synthetic Bonus Disc");
     const movie = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic Collection Feature" });
@@ -108,9 +139,9 @@ it("rehearses interruption and resume on copied legacy evidence with conflicted,
       sourceIdentity: { kind: "dvd_chapters", titleNumber: 1, chapterStart: 1, chapterEnd: 1 }, label: "Synthetic excerpt" });
     const main = access.catalog.createDiscSelection({ originalDiscArchiveId: feature.id, mediaItemId: movie.id,
       sourceIdentity: { kind: "main_feature" } });
-    const bonusSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: bonus.id, mediaItemId: extra.id,
+    const oldBonusSelection = access.catalog.createDiscSelection({ originalDiscArchiveId: bonus.id, mediaItemId: extra.id,
       sourceIdentity: title(2) });
-    completeReview(feature.id, "synthetic-migration-reviewed");
+    completeSyntheticLegacyReview(access, feature.id, "synthetic-migration.reviewed", original.mediaLibraryPath);
     const profile = access.encodingProfiles.create({ key: "synthetic-migration-profile", displayName: "Synthetic",
       mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
     const job = access.encodeJobs.enqueue({ mutationKey: "synthetic-migration-encode", discSelectionId: excerpt.id,
@@ -125,6 +156,15 @@ it("rehearses interruption and resume on copied legacy evidence with conflicted,
       },
     });
     access.encodeJobs.completePartialCleanup(publication);
+    access.catalog.completeCatalogReview(bonus.id, access.catalog.listOriginalDiscArchives({ ids: [bonus.id] })[0]!.updatedAt,
+      "reviewed_with_selections");
+    access.encodeJobs.enqueue({ discSelectionId: oldBonusSelection.id, encodingProfileId: profile.id,
+      outputPath: join(original.mediaLibraryPath, "synthetic-prior-bonus.mkv") });
+    access.encodeJobs.complete(access.encodeJobs.claimNext("synthetic-worker")!);
+    const bonusSelection = access.catalog.correctDiscSelection(oldBonusSelection.id, {
+      originalDiscArchiveId: bonus.id, mediaItemId: extra.id, sourceIdentity: title(1), reason: "Correct the synthetic title.",
+      catalogRevision: access.catalog.listOriginalDiscArchives({ ids: [bonus.id] })[0]!.updatedAt,
+    }).discSelection;
     const outputDigest = () => createHash("sha256").update(readFileSync(published.outputPath)).digest("hex");
     const outputBefore = outputDigest();
 
@@ -166,12 +206,13 @@ it("rehearses interruption and resume on copied legacy evidence with conflicted,
     expect(await planFrom(resumed)).toEqual(plan);
     const unitFor = (id: OriginalDiscArchiveId) => plan.find((unit) => unit.archiveIds.includes(id))!;
     const outcomes = plan.flatMap(({ selections }) => selections);
-    expect(outcomes).toHaveLength(7);
+    expect(outcomes).toHaveLength(8);
     expect(outcomes).toEqual(expect.arrayContaining([
       expect.objectContaining({ selectionId: excerpt.id, status: "linked", mediaItemId: movie.id,
         playback: expect.objectContaining({ chapterStart: 1, chapterEnd: 1, effectiveAngle: 1 }) }),
       expect.objectContaining({ selectionId: main.id, reason: "unproved_main_feature" }),
       expect.objectContaining({ selectionId: bonusSelection.id, status: "linked", mediaItemId: extra.id }),
+      expect.objectContaining({ selectionId: oldBonusSelection.id, status: "historical", reason: "superseded" }),
       expect.objectContaining({ selectionId: unknown.id, reason: "incomparable_fingerprint" }),
       expect.objectContaining({ selectionId: tvClear.id, status: "linked" }),
       ...[tvFirst.id, tvSecond].map((id) => expect.objectContaining({ selectionId: id, reason: "conflicting_mapping" })),
@@ -212,10 +253,18 @@ it("rehearses interruption and resume on copied legacy evidence with conflicted,
       expect(await history("legacy-selections", unknown.id, incomparable.id)).toMatchObject({ exitCode: 0, result: {
         items: [{ migration: { status: "unresolved", reason: "incomparable_fingerprint" } }],
       } });
+      expect(await history("legacy-selections", oldBonusSelection.id, bonus.id)).toMatchObject({ exitCode: 0, result: {
+        items: [{ migration: { status: "historical" }, supersessions: [{ supersededDiscSelectionId: oldBonusSelection.id,
+          replacementDiscSelectionId: bonusSelection.id }] }],
+      } });
+      expect(await history("committed-outcomes", decisionKey, stoppedArchive.id)).toMatchObject({ exitCode: 0, result: {
+        items: [{ operation: "archive_review.archive_only", outcome: {
+          checkpoint: { revision: manifest.revision, manifestDigest: manifest.manifestDigest } } }],
+      } });
       expect(await history("encode-jobs", job.id)).toMatchObject({ exitCode: 0, result: {
         items: [{ job: { id: job.id, discSelectionId: excerpt.id, status: "completed", outputPath: published.outputPath } }],
       } });
-      expect(await history("committed-outcomes", "synthetic-migration-reviewed")).toMatchObject({ exitCode: 0, result: {
+      expect(await history("committed-outcomes", "synthetic-migration.reviewed")).toMatchObject({ exitCode: 0, result: {
         items: [{ operation: "catalog_review.complete", outcome: { archive: { id: feature.id, catalogReviewOutcome: "reviewed_with_selections" } } }],
       } });
       expect(await history("committed-outcomes", "synthetic-migration-encode")).toMatchObject({ exitCode: 0, result: {
@@ -277,6 +326,10 @@ it("forecasts the eligible proved binding and preserves the original selection o
     expect(forecast).toMatchObject({ replacement: "ready", selectionResults: [{ selectionId: selection.id,
       legacyEligible: true, replacement: "ready", bindingId: expect.any(String), reasons: [] }] });
     expect((await applyUnit(cli, reviewed!)).exitCode).toBe(0);
+    expect(reviewed?.unresolvedTitleIds).toEqual([]);
+    expect(await cli.run(["disc-catalog", "history", movie.id, "--legacy-selection-id", selection.id]))
+      .toMatchObject({ exitCode: 0, result: { count: 1,
+        items: [{ migrationProvenance: [expect.objectContaining({ selectionId: selection.id })] }] } });
     expect(await cli.run(["archive-review", "show", archive.id])).toMatchObject({ exitCode: 0, result: {
       encodingReadiness: forecast.readiness, binding: { items: [{ id: forecast.selectionResults[0]!.bindingId }] },
     } });

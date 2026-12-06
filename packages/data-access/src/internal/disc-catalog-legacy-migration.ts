@@ -1,5 +1,5 @@
 import { catalogLayout } from "./disc-catalog-layout.js";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
@@ -13,7 +13,7 @@ import type { DiscRecordId, DvdTitleDamageDecisionInspection, MediaItem, MediaIt
 import { sourcesOverlap, unresolvedTitles } from "./disc-catalog-dispositions.js";
 import { legacyArchiveLayout, legacyCatalogSourceRevision, readLegacyPlayback, readLegacyTitleEvidence } from "./disc-catalog-legacy-evidence.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
-import { insertCatalogRevision, readDiscCatalogLayout } from "./disc-catalog-store.js";
+import { insertCatalogRevision, readDiscCatalogLayout, readRevision } from "./disc-catalog-store.js";
 import { readRetainedMediaHierarchy } from "./media-item-validation.js";
 import { newId, requireRow } from "./persistence.js";
 import {
@@ -28,6 +28,24 @@ type Archive = typeof originalDiscArchives.$inferSelect;
 type Selection = typeof discSelections.$inferSelect;
 type UnresolvedReason = Extract<LegacyCatalogSelectionOutcome, { status: "unresolved" }>["reason"];
 type Mapping = Extract<TitleDisposition, { action: "map" }>;
+type Receipt = typeof legacyCatalogMigrationReceipts.$inferSelect;
+
+function stagedProjectionMatches(
+  reader: Reader, receipt: Receipt, archiveIds: readonly OriginalDiscArchiveId[], draftRevision: string | null,
+) {
+  if (receipt.stagedDraftRevision && receipt.stagedDraftRevision !== draftRevision) return false;
+  const associations = reader.select().from(legacyCatalogAssociation)
+    .where(inArray(legacyCatalogAssociation.archiveId, [...archiveIds])).all();
+  if (associations.length !== archiveIds.length ||
+    associations.some(({ discRecordId }) => discRecordId !== receipt.outcome.discRecordId)) return false;
+  const links = reader.select().from(legacyCatalogSelectionLinks)
+    .where(inArray(legacyCatalogSelectionLinks.archiveId, [...archiveIds])).all();
+  const linkedRevision = receipt.stagedDraftRevision ?? receipt.outcome.completedRevisionId ?? null;
+  if (links.some(({ outcome, catalogRevisionId }) =>
+    catalogRevisionId !== (outcome.status === "linked" ? linkedRevision : null))) return false;
+  const outcomes = links.map(({ outcome }) => outcome).sort((a, b) => a.selectionId.localeCompare(b.selectionId));
+  return catalogDigest(outcomes) === catalogDigest(receipt.outcome.selections);
+}
 
 function legacyTarget(hierarchy: ReturnType<typeof readRetainedMediaHierarchy>, item: MediaItem, selection: Selection) {
   const { parentOf, allowsTvNumber } = hierarchy;
@@ -89,6 +107,7 @@ export function createLegacyCatalogMigrationAccess(
         .where(eq(legacyCatalogMigrationReceipts.stagedDraftRevision, head.draftRevision)).get() : undefined;
       const operatorCatalog = !!head && (!!head.completedRevisionId || (!!head.draftRevision && !receipt));
       const completedRevisionId = head?.completedRevisionId ?? null;
+      const completed = discRecordId && completedRevisionId ? readRevision(reader, discRecordId, completedRevisionId) : null;
       const playbackByArchive = new Map(checkingStagedSources ? [] : archives.map(({ id }) => [
         id, readArchivePlayback(id, reader, completedRevisionId ? discRecordId : null),
       ]));
@@ -100,7 +119,7 @@ export function createLegacyCatalogMigrationAccess(
         .where(and(eq(discCatalogIdentificationSubjects.discRecordId, record.id),
           eq(discCatalogIdentificationSubjects.subjectRevision, record.identificationSubjectRevision))).get() : undefined;
       const subject = record?.identificationIdentity?.subject;
-      const acceptedSubject = pinned?.mediaItemId ?? (subject?.source === "catalog" ? subject.id : null);
+      const acceptedSubject = pinned?.mediaItemId ?? (subject?.source === "catalog" ? subject.id : completed?.subjectId ?? null);
       const byArchive = new Map<Archive["id"], typeof members[number]>(members.map((member) => [member.archive.id, member]));
       const rows = reader.select({
         selection: discSelections, item: mediaItems, replacedBy: discSelectionSupersessions.replacementDiscSelectionId,
@@ -157,7 +176,7 @@ export function createLegacyCatalogMigrationAccess(
           kind: "chapter_range", layoutTitleId, chapterStart: proof.playback.chapterStart, chapterEnd: proof.playback.chapterEnd,
         } : { kind: "whole_title", layoutTitleId };
         const mappingId = catalogDigest(["legacy-catalog-mapping", discRecordId, layoutTitleId, item.id,
-          proof.playback.chapterStart, proof.playback.chapterEnd, proof.playback.effectiveAngle]);
+          proof.playback.chapterStart, proof.playback.chapterEnd, proof.playback.effectiveAngle, proof.path]);
         const equivalent = mappings.get(mappingId);
         if (!equivalent || (equivalent.value.source.kind === "chapter_range" && source.kind === "whole_title")) {
           mappings.set(mappingId, {
@@ -197,7 +216,7 @@ export function createLegacyCatalogMigrationAccess(
       const keptIds = new Set(selections.flatMap((outcome) => outcome.status === "linked" ? [outcome.mappingId] : []));
       const kept = possible.filter(({ value }) => keptIds.has(value.mappingId));
       const dispositions = kept.map(({ value }) => value);
-      const unresolvedTitleIds = unresolvedTitles(layout, dispositions);
+      const unresolvedTitleIds = unresolvedTitles(layout, completed?.dispositions ?? dispositions);
       const sourceRevision = catalogDigest([
         legacyCatalogSourceRevision(reader, archiveIds), layout, members, rows, [...titleEvidence], outcomes, selections,
       ]);
@@ -225,10 +244,15 @@ export function createLegacyCatalogMigrationAccess(
             : readiness.state === "ready" ? "ready" : "archive_review_required",
           readiness, selectionResults }];
       });
+      const inputRevision = catalogDigest([key, sourceRevision, completedRevisionId, operatorCatalog && head?.draftRevision,
+        record?.identificationSubjectRevision ?? 0, completed, [...playbackByArchive]]);
+      const latest = checkingStagedSources ? undefined : reader.select().from(legacyCatalogMigrationReceipts)
+        .where(eq(legacyCatalogMigrationReceipts.key, key)).orderBy(desc(sql`rowid`)).limit(1).get();
+      const applied = latest?.outcome.inputRevision === inputRevision &&
+        stagedProjectionMatches(reader, latest, archiveIds, head?.draftRevision ?? null);
       const entry: LegacyCatalogMigrationUnit = {
-        key,
-        revision: catalogDigest([key, sourceRevision, completedRevisionId, operatorCatalog && head?.draftRevision,
-          record?.identificationSubjectRevision ?? 0, [...playbackByArchive]]),
+        key, inputRevision, completedRevisionId,
+        revision: applied ? latest.revision : catalogDigest([inputRevision, latest?.revision ?? null]),
         associationEpoch, sourceRevision,
         archiveIds,
         discRecordId,
@@ -237,7 +261,7 @@ export function createLegacyCatalogMigrationAccess(
         unresolvedTitleIds,
         eligibility,
       };
-      return [{ entry, fingerprint, record, head, receipt, layout, kept }];
+      return [{ entry, fingerprint, record, head, receipt, layout, kept, applied }];
     });
   }
 
@@ -256,8 +280,8 @@ export function createLegacyCatalogMigrationAccess(
     },
     plan: () => database.transaction((transaction) => buildPlan(transaction, readAssociationEpoch(transaction)).map(({ entry }) => entry)),
     planWithProgress: () => database.transaction((transaction) =>
-      buildPlan(transaction, readAssociationEpoch(transaction)).map(({ entry }) => ({
-        ...entry, applied: !!findReceipt(transaction, entry.key, entry.revision),
+      buildPlan(transaction, readAssociationEpoch(transaction)).map(({ entry, applied }) => ({
+        ...entry, applied,
       }))),
     apply(reviewed) {
       const { key, revision: expectedRevision } = reviewed;

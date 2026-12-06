@@ -120,7 +120,7 @@ export function readLegacyPlayback(
   original: NonNullable<ReturnType<typeof legacyArchiveLayout>>,
   inspectTitleDamageDecision: (id: OriginalDiscArchiveId) => DvdTitleDamageDecisionInspection,
   prefetched?: LegacyTitleEvidence,
-): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback } | null {
+): { inspectedTitleNumber: number; observedChapterCount: number; playback: Playback; path: string } | null {
   const checkpoint = prefetched ? prefetched.checkpoint : reader.select().from(dvdArchiveEvidenceHeaders)
     .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, archiveId)).get();
   if (!checkpoint) {
@@ -137,6 +137,7 @@ export function readLegacyPlayback(
       inspectedTitleNumber: selection.titleNumber, observedChapterCount: title.chapters,
       playback: { titleNumber: selection.titleNumber, chapterStart, chapterEnd, effectiveAngle: 1,
         proofId: original.originalJobId },
+      path: catalogDigest(["full-copy", title]),
     };
   }
   if (checkpoint.sourceArchiveJobId !== original.originalJobId) return null;
@@ -200,5 +201,6 @@ export function readLegacyPlayback(
     playback: {
       titleNumber: evidence.displayTitleNumber, chapterStart, chapterEnd, effectiveAngle: 1, proofId: evidence.id,
     },
+    path: catalogDigest(["title-identity", evidence.contentDigest]),
   };
 }

@@ -2,7 +2,7 @@ import { seedArchivePlayback } from "../../../../operator-cli/src/archive-playba
 import { expect, it } from "vitest";
 
 import { advanceCommittedArchiveEvidence, seedCommittedArchiveEvidence, withEvidenceGuardsDisabled } from "../../../../operator-cli/src/archive-evidence.test-support";
-import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
+import { completeSyntheticLegacyReview, createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 
 const origin = "http://operator.example";
@@ -15,9 +15,8 @@ it("resolves migrated selection, job and committed outcome IDs with the same sco
     const archive = await saveArchive();
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.movie.id,
       sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
-    const mutationKey = "synthetic-http-legacy-review";
-    const [updated] = access.catalog.listOriginalDiscArchives({ ids: [archive.id] });
-    access.catalog.completeCatalogReviewWithReplacements(archive.id, updated!.updatedAt, "reviewed_with_selections", [], { mutationKey });
+    const mutationKey = "synthetic-http-legacy.review";
+    completeSyntheticLegacyReview(access, archive.id, mutationKey, fixture.mediaLibraryPath);
     const profile = access.encodingProfiles.create({ key: "synthetic-http-history", displayName: "Synthetic",
       mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
     const job = access.encodeJobs.enqueue({ discSelectionId: selection.id, encodingProfileId: profile.id,

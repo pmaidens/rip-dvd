@@ -306,6 +306,8 @@ export type LegacyCatalogSelectionOutcome = {
 export interface LegacyCatalogMigrationUnit {
   key: string;
   revision: string;
+  inputRevision?: string;
+  completedRevisionId?: string | null;
   associationEpoch: number;
   sourceRevision: string;
   archiveIds: readonly OriginalDiscArchiveId[];

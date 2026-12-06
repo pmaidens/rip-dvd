@@ -19,6 +19,8 @@ import {
   createDvdArchiveEvidenceManifestDigests,
   DVD_RECOVERY_EVIDENCE_FORMAT,
   encodeOutputFilesystemIdentity,
+  type DataAccess,
+  type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
 import { createLegacySidecarDataAccess } from "@rip-dvd/data-access/legacy-sidecars";
 import { seedRearchiveReviewFixtureForTest } from "@rip-dvd/data-access/rearchive-test-support";
@@ -26,8 +28,24 @@ import type {
   CatalogMetadataLookup,
   EncodeOutputMediaProbe,
 } from "@rip-dvd/application";
+import { completeCatalogReview, previewCatalogReviewCompletion } from "@rip-dvd/application";
 
 import { runCommand } from "./command.js";
+
+export function completeSyntheticLegacyReview(
+  access: DataAccess,
+  archiveId: OriginalDiscArchiveId,
+  mutationKey: string,
+  mediaLibraryPath: string,
+) {
+  const [archive] = access.catalog.listOriginalDiscArchives({ ids: [archiveId] });
+  const command = { action: "complete_review", outcome: "reviewed_with_selections", replacementEncodes: [],
+    catalogRevision: archive!.updatedAt.toISOString() } as const;
+  const { previewToken } = previewCatalogReviewCompletion(access, archiveId, command, mediaLibraryPath);
+  return completeCatalogReview(access, archiveId, command, {
+    mediaLibraryPath, mutationKey, previewToken, acknowledgedRevision: command.catalogRevision, acknowledge: true,
+  });
+}
 
 export function createOperatorWorkflowFixture(
   directory = mkdtempSync(join(realpathSync(tmpdir()), "rip-dvd-operator-cli-")),

@@ -92,7 +92,7 @@ export function readDiscCatalogLayout(reader: Reader, id: DiscRecordId): DiscCat
   return reader.select().from(legacyCatalogLayouts).where(eq(legacyCatalogLayouts.discRecordId, id)).get()?.value ?? null;
 }
 
-function readRevision(reader: Reader, id: DiscRecordId, revisionId: string | null): DiscCatalogRevision | null {
+export function readRevision(reader: Reader, id: DiscRecordId, revisionId: string | null): DiscCatalogRevision | null {
   if (!revisionId) return null;
   const revision = reader.select().from(discCatalogRevisions)
     .where(and(eq(discCatalogRevisions.discRecordId, id), eq(discCatalogRevisions.id, revisionId))).get();
@@ -483,6 +483,10 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       join lineage on ${ancestor.id} = lineage.id where ${ancestor.previousRevisionId} is not null
     ) select id from lineage`;
   }
+  function migrationReceiptInLineage(revisionId: string | SQLWrapper) {
+    return sql`coalesce(${legacyCatalogMigrationReceipts.stagedDraftRevision},
+      json_extract(${legacyCatalogMigrationReceipts.outcome}, '$.completedRevisionId')) in (${revisionLineage(revisionId)})`;
+  }
   function writeRevision(transaction: Transaction, state: DiscCatalogState, changes: ReturnType<typeof resolveProposal>["changes"],
     edits: ReturnType<typeof resolveProposal>["edits"], timestamp: Date) {
     if (edits.length > 512) throw new DiscCatalogError("CATALOG_SOURCE_INVALID", "Submit at most 512 disposition edits per pass.");
@@ -643,7 +647,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
       .from(discCatalogDispositions)
       .where(and(eq(discCatalogDispositions.revisionId, discCatalogRevisions.id), sql`exists (
         select 1 from ${legacyCatalogMigrationReceipts}, json_each(${legacyCatalogMigrationReceipts.outcome}, '$.selections') as selection
-        where ${legacyCatalogMigrationReceipts.stagedDraftRevision} in (${revisionLineage(discCatalogRevisions.id)})
+        where ${migrationReceiptInLineage(discCatalogRevisions.id)}
           and json_extract(selection.value, '$.status') = 'linked'
           and json_extract(selection.value, '$.selectionId') = ${legacySelectionId}
           and json_extract(selection.value, '$.mappingId') = json_extract(${discCatalogDispositions.value}, '$.mappingId')
@@ -657,7 +661,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
   const readMigrationHistory: DiscCatalogReadAccess["readMigrationHistory"] = (revisionId) => {
     const outcomes = database.select({ outcome: legacyCatalogMigrationReceipts.outcome })
       .from(legacyCatalogMigrationReceipts)
-      .where(sql`${legacyCatalogMigrationReceipts.stagedDraftRevision} in (${revisionLineage(revisionId)})`)
+      .where(migrationReceiptInLineage(revisionId))
       .orderBy(asc(legacyCatalogMigrationReceipts.key), asc(legacyCatalogMigrationReceipts.revision))
       .all().flatMap(({ outcome }) => outcome.selections);
     return [...new Map(outcomes.map((outcome) => [canonicalJson(outcome), outcome])).values()];

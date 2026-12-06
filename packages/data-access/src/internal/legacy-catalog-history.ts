@@ -31,7 +31,8 @@ export function createLegacyCatalogHistory(reader: Reader) {
         or(
           and(inArray(operation, archiveOperations), sql`json_extract(${semanticInput}, '$.originalDiscArchiveId') = ${id}`),
           and(eq(operation, "catalog_review.complete"), sql`json_extract(${semanticInput}, '$.id') = ${id}`),
-          and(eq(operation, "rearchive.accept"), sql`json_extract(${semanticInput}, '$.targetArchiveId') = ${id}`),
+          and(eq(operation, "rearchive.accept"), or(sql`json_extract(${semanticInput}, '$.targetArchiveId') = ${id}`,
+            sql`json_extract(${outcome}, '$.sourceArchive.id') = ${id}`)),
           and(inArray(operation, ["encode_job.enqueue", "encode_job.cancel", "encode_job.requeue"]),
             sql`json_extract(${outcome}, '$.id') in (${jobArchive(id)})`),
         ))).orderBy(desc(createdAt), asc(key)).all()
