@@ -1344,6 +1344,7 @@ describe("data-access facade", () => {
       expect.arrayContaining([
         "archive_audit_findings",
         "archive_audit_runs",
+        "archive_playback_history",
         "archive_recoveries",
         "archive_recovery_work",
         "archive_requests",
@@ -1407,9 +1408,10 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(81);
+    expect(identifierTables).toHaveLength(82);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
+      ["archive_playback_history", "`id` text NOT NULL UNIQUE"],
       ["artwork_default_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`, `season_number`, `kind`, `preferred_language`, `minimum_width`, `maximum_width`)"],
       ["artwork_preview_discoveries", "PRIMARY KEY(`media_type`, `tmdb_id`)"],
       ["artwork_versions", "`version_id` text PRIMARY KEY"],
@@ -10104,10 +10106,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 34",
+          "select name from __drizzle_migrations order by id desc limit 35",
         )
         .all(),
       ).toEqual([
+        { name: "20261206074621_archive-playback-bindings" },
         { name: "20261206042255_artwork-language" },
         { name: "20261206021904_disc-artwork-preferences" },
         { name: "20261206003002_disc-intake-artwork" },

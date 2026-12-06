@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "a305cb4b-63c6-485c-926e-15b1a5f6a2d6",
+  "id": "a293a173-ed01-432d-af6c-5d4a6723d67d",
   "prevIds": [
-    "6f97cfab-ec60-45c7-abf2-5fd8d73b9328"
+    "61e1a1ee-78d3-4fb9-ad0d-13c3e8026093"
   ],
   "ddl": [
     {
@@ -40,6 +40,10 @@
     },
     {
       "name": "artwork_default_discoveries",
+      "entityType": "tables"
+    },
+    {
+      "name": "artwork_language_settings",
       "entityType": "tables"
     },
     {
@@ -1631,6 +1635,16 @@
       "table": "artwork_default_discoveries"
     },
     {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "'en'",
+      "generated": null,
+      "name": "preferred_language",
+      "entityType": "columns",
+      "table": "artwork_default_discoveries"
+    },
+    {
       "type": "integer",
       "notNull": true,
       "autoincrement": false,
@@ -1679,6 +1693,36 @@
       "name": "result",
       "entityType": "columns",
       "table": "artwork_default_discoveries"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "artwork_language_settings"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "language",
+      "entityType": "columns",
+      "table": "artwork_language_settings"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "revision",
+      "entityType": "columns",
+      "table": "artwork_language_settings"
     },
     {
       "type": "text",
@@ -9879,6 +9923,7 @@
         "tmdb_id",
         "season_number",
         "kind",
+        "preferred_language",
         "minimum_width",
         "maximum_width"
       ],
@@ -10008,6 +10053,15 @@
       "nameExplicit": false,
       "name": "archiving_settings_pk",
       "table": "archiving_settings",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "artwork_language_settings_pk",
+      "table": "artwork_language_settings",
       "entityType": "pks"
     },
     {
@@ -12941,6 +12995,24 @@
       "name": "archiving_settings_automatic_dvds_boolean",
       "entityType": "checks",
       "table": "archiving_settings"
+    },
+    {
+      "value": "\"id\" = 1",
+      "name": "artwork_language_settings_singleton",
+      "entityType": "checks",
+      "table": "artwork_language_settings"
+    },
+    {
+      "value": "\"language\" glob '[a-z][a-z]'",
+      "name": "artwork_language_settings_code",
+      "entityType": "checks",
+      "table": "artwork_language_settings"
+    },
+    {
+      "value": "\"revision\" > 0",
+      "name": "artwork_language_settings_revision",
+      "entityType": "checks",
+      "table": "artwork_language_settings"
     },
     {
       "value": "\"id\" is not null",
