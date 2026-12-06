@@ -35,6 +35,11 @@ it("shares Release reads, guarded writes and replay between HTTP and the public 
     const invalid = await post("/api/releases", { ...write, discRecordId: firstId, mutationKey: key, role: 4 });
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toEqual((await cliWrite("create", firstId, key, { ...write, role: 4 })).result);
+    const malformed = { ...write, details: "\ud800" };
+    const rejected = await post("/api/releases", { ...malformed, mutationKey: key, discRecordId: firstId });
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toEqual((await cliWrite("create", firstId, key, malformed)).result);
+
 
     const saved = await post("/api/releases", { ...write, discRecordId: firstId, mutationKey: key });
     expect(saved.status).toBe(200);

@@ -33,6 +33,9 @@ it("finds, creates and explicitly links Releases on durable Disc Records", async
     const blank = await review();
     expect(blank.items).toEqual([]);
     const request = { expectedDuplicateToken: blank.duplicateReview, details: "Blue sleeve", discNumber: "1", role: "Episodes" };
+    expectCode(await create("synthetic-package-one", { ...request, details: "\ud800" }), "INVALID_ARGUMENTS");
+    expect((await review()).items).toEqual([]);
+
     const first = await create("synthetic-package-one", request);
     expect(first).toMatchObject({ exitCode: 0, result: {
       release: { label: "Lantern Harbour", details: "Blue sleeve", membershipCount: 1 },

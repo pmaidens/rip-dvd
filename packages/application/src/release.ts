@@ -18,8 +18,8 @@ function requiredId(value: unknown, name: string) {
 
 function text(value: unknown, name: string, maxLength: number): string | null {
   if (value === undefined || value === null) return null;
-  if (typeof value !== "string" || value.trim().length > maxLength || value.includes("\u0000")) {
-    throw new InvalidReleaseInputError(`${name} must be text of at most ${maxLength} characters.`);
+  if (typeof value !== "string" || value.trim().length > maxLength || /[\u0000\p{Surrogate}]/u.test(value)) {
+    throw new InvalidReleaseInputError(`${name} must be valid Unicode text of at most ${maxLength} characters.`);
   }
   return value.trim() || null;
 }
