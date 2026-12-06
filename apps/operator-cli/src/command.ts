@@ -8,7 +8,6 @@ import {
   CATALOG_REVIEW_PAGE_LIMIT,
   createApplicationOperations,
   configuredTmdbCatalogLookup,
-  ArtworkSubjectChangedError,
   InvalidArtworkInputError,
   DiscIntakeEvidenceError,
   DISC_CATALOG_UNAVAILABLE,
@@ -74,6 +73,7 @@ import {
   DvdRecoveryEvidenceEncodingUnavailableError,
   InvalidStatusTransitionError,
   MutationKeyConflictError,
+  DiscArtworkConflictError,
   OpticalDriveOrderSaveError,
   RecordNotFoundError,
   StaleDvdDiscVerificationError,
@@ -237,10 +237,15 @@ const commandDefinitions = [
   },
   {
     name: "artwork",
-    description: "Resolve the permitted default poster and title logo for a Disc Record.",
-    usage: "rip-dvd artwork show <disc-record-id> [--subject-revision <revision>] [--width <device-pixels>]",
-    inputs: { arguments: ["show", "disc-record-id"], options: ["--subject-revision", "--width"] },
-    example: "rip-dvd artwork show synthetic-record --subject-revision 1",
+    description: "View, pin or reset permitted artwork for a Disc Record.",
+    usage: "rip-dvd artwork <show|options> <disc-record-id> [--subject-revision <revision>] [--width <device-pixels>] | rip-dvd artwork <select|use-generic|reset> <disc-record-id> --key <key> (--json <object>|--stdin|--file <path>)",
+    inputs: {
+      arguments: ["show|options|select|use-generic|reset", "disc-record-id"],
+      options: ["--subject-revision", "--width", "--key", "--json", "--stdin", "--file"],
+      mutationBody: { expectedSubjectRevision: "non-negative integer", expectedArtworkRevision: "non-negative integer",
+        versionId: "required for select only; exact version ID from options" },
+    },
+    example: "rip-dvd artwork options synthetic-record --subject-revision 1",
   },
   {
     name: "optical-drive-order",
@@ -1842,17 +1847,36 @@ function runArchivingSettings(args: readonly string[], io: CommandIO) {
 
 async function runArtwork(args: readonly string[], io: CommandIO) {
   const [action, id, ...flags] = args;
-  if (action !== "show") throw new CommandFailure("INVALID_ARGUMENTS", "Expected artwork show.", 2);
-  const options = parseNamedOptions(flags, ["--subject-revision", "--width"], "Invalid artwork options.");
+  const invalidOptions = "Invalid artwork options.";
   try {
-    return await withAccessAsync(io.openAccess, (access) =>
-      createApplicationOperations(access).readDefaultArtwork(id, {
-        revision: options.get("--subject-revision"), width: options.get("--width"),
-      }));
+    if (action === "show" || action === "options") {
+      const options = parseNamedOptions(flags, ["--subject-revision", "--width"], invalidOptions);
+      const input = { revision: options.get("--subject-revision"), width: options.get("--width") };
+      return await withAccessAsync(io.openAccess, (access) => {
+        const operations = createApplicationOperations(access);
+        return action === "show" ? operations.resolveDiscArtwork(id, input) : operations.readArtworkOptions(id, input);
+      });
+    }
+    if (action !== "select" && action !== "use-generic" && action !== "reset") {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Expected artwork show, options, select, use-generic or reset.", 2);
+    }
+    const options = parseNamedOptions(flags, ["--key", "--json", "--stdin", "--file"], invalidOptions);
+    const mutationKey = mutationKeyFromOptions(options);
+    const input = readStructuredObject(options, io) as Record<string, unknown> | undefined;
+    if (!input || "mutationKey" in input) {
+      throw new CommandFailure("INVALID_ARGUMENTS", "Provide the artwork choice as JSON and supply the mutation key through --key.", 2);
+    }
+    return withAccess(io.openAccess, (access) =>
+      createApplicationOperations(access).changeDiscArtwork(id, action, { ...input, mutationKey }));
   } catch (error) {
-    if (error instanceof InvalidArtworkInputError) throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof InvalidArtworkInputError || error instanceof StructuredInputError) {
+      throw new CommandFailure("INVALID_ARGUMENTS", error.message, 2);
+    }
+    if (error instanceof InvalidMutationKeyError) throw new CommandFailure("INVALID_MUTATION_KEY", error.message, 2);
     if (error instanceof RecordNotFoundError) throw new CommandFailure("NOT_FOUND", error.message, 2);
-    if (error instanceof ArtworkSubjectChangedError) throw new CommandFailure("ARTWORK_SUBJECT_CHANGED", error.message, 2);
+    if (error instanceof DiscArtworkConflictError) throw new CommandFailure(error.code, error.message, 2);
+    if (error instanceof MutationKeyConflictError) throw new CommandFailure("MUTATION_KEY_CONFLICT", error.message, 2);
     throw new CommandFailure("ARTWORK_UNAVAILABLE", "Artwork is unavailable.", 1);
   }
 }

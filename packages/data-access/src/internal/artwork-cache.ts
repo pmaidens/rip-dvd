@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync } from "node:fs";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
-import { and, asc, desc, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { NodeSQLiteDatabase } from "drizzle-orm/node-sqlite";
 
-import type { ArtworkCacheAccess, ArtworkDefaultSlot, TmdbIdentity } from "../types.js";
+import type { ArtworkCacheAccess, ArtworkDefaultSlot, ArtworkVersion, TmdbIdentity } from "../types.js";
 import { artworkDefaultDiscoveries, artworkPreviewDiscoveries, artworkVersions, artworkWithdrawals } from "./schema.js";
 
 function digest(value: string | Uint8Array) {
@@ -17,7 +17,11 @@ function isUnavailable(error: unknown) {
   return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ELOOP");
 }
 
-export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: string): ArtworkCacheAccess {
+const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: string): ArtworkCacheAccess & {
+  hasExactFile(version: ArtworkVersion): boolean;
+} {
   const root = databasePath === ":memory:" ? null : join(dirname(resolve(databasePath)), "artwork", "v1");
 
   function versionPath(versionId: string) {
@@ -28,7 +32,7 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
     const path = versionPath(versionId);
     if (!path) return null;
     try {
-      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const file = await open(path, readFlags);
       try {
         if (!(await file.stat()).isFile()) return null;
         const bytes = await file.readFile();
@@ -49,6 +53,34 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
   function isWithdrawn(providerAssetId: string) {
     return database.select().from(artworkWithdrawals)
       .where(eq(artworkWithdrawals.providerAssetId, providerAssetId)).get() !== undefined;
+  }
+
+  async function publishFile(
+    versionId: string, byteDigest: string, providerAssetId: string, bytes: Uint8Array, commit: () => boolean,
+  ) {
+    const path = versionPath(versionId);
+    if (!path) throw new Error("Artwork requires a persistent application data volume.");
+    const finalize = (staged?: string) => database.transaction(() => {
+      if (isWithdrawn(providerAssetId) || !commit()) return false;
+      // Publishers of the same ID always have identical bytes.
+      if (staged) renameSync(staged, path);
+      return true;
+    }, { behavior: "immediate" });
+    if (await readExactBytes(versionId, byteDigest)) return finalize();
+    await mkdir(dirname(path), { recursive: true });
+    const partial = join(dirname(path), `.${randomUUID()}.partial`);
+    try {
+      const file = await open(partial, "wx");
+      try {
+        await file.writeFile(bytes);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      return finalize(partial);
+    } finally {
+      await rm(partial, { force: true });
+    }
   }
 
   async function readFile(versionId: string) {
@@ -99,12 +131,35 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
           asc(sql`CASE WHEN ${maximumWidth} >= ${width} THEN ${maximumWidth} ELSE -${maximumWidth} END`), desc(checkedAt))
         .all().map(({ version }) => version);
     },
+    findVersion,
+    findPosterVersions({ mediaType, tmdbId }, seasonNumber) {
+      return database.select().from(artworkVersions).where(and(
+        eq(artworkVersions.mediaType, mediaType), eq(artworkVersions.tmdbId, tmdbId), eq(artworkVersions.kind, "poster"),
+        or(isNull(artworkVersions.seasonNumber), seasonNumber === null ? undefined : eq(artworkVersions.seasonNumber, seasonNumber)),
+      )).orderBy(desc(artworkVersions.acquiredAt), asc(artworkVersions.versionId)).all();
+    },
     isWithdrawn,
     async hasLocalFile(versionId) {
       const path = versionPath(versionId);
       if (!path) return false;
       try {
         return (await lstat(path)).isFile();
+      } catch (error) {
+        if (isUnavailable(error)) return false;
+        throw error;
+      }
+    },
+    hasExactFile(version) {
+      // The preference write checks file availability inside a synchronous SQLite transaction.
+      const path = versionPath(version.versionId);
+      if (!path) return false;
+      try {
+        const file = openSync(path, readFlags);
+        try {
+          return fstatSync(file).isFile() && digest(readFileSync(file)) === version.digest;
+        } finally {
+          closeSync(file);
+        }
       } catch (error) {
         if (isUnavailable(error)) return false;
         throw error;
@@ -140,33 +195,21 @@ export function createArtworkCache(database: NodeSQLiteDatabase, databasePath: s
       const { provider, mediaType, tmdbId, kind, providerAssetId, rendition, seasonNumber } = input;
       const identity = seasonNumber == null ? [mediaType, tmdbId] : [mediaType, tmdbId, seasonNumber];
       const versionId = digest(JSON.stringify([provider, ...identity, kind, providerAssetId, rendition, byteDigest]));
-      if (isWithdrawn(providerAssetId)) throw new Error("Artwork was withdrawn.");
-      const path = versionPath(versionId);
-      if (!path) throw new Error("Artwork requires a persistent application data volume.");
-
-      if (!(await readExactBytes(versionId, byteDigest))) {
-        await mkdir(dirname(path), { recursive: true });
-        const partial = join(dirname(path), `.${randomUUID()}.partial`);
-        try {
-          const file = await open(partial, "wx");
-          try {
-            await file.writeFile(bytes);
-            await file.sync();
-          } finally {
-            await file.close();
-          }
-          // Concurrent publishers of the same ID have identical bytes.
-          await rename(partial, path);
-        } finally {
-          await rm(partial, { force: true });
-        }
-      }
-
-      database.insert(artworkVersions).values({ ...input, versionId, digest: byteDigest, acquiredAt: Date.now() })
-        .onConflictDoNothing().run();
+      const published = await publishFile(versionId, byteDigest, providerAssetId, bytes, () => {
+        database.insert(artworkVersions).values({ ...input, versionId, digest: byteDigest, acquiredAt: Date.now() })
+          .onConflictDoNothing().run();
+        return true;
+      });
+      if (!published) throw new Error("Artwork was withdrawn.");
       const version = findVersion(versionId);
       if (!version) throw new Error("Artwork version was not committed.");
       return version;
+    },
+    async restoreVersion(version, bytes) {
+      if (digest(bytes) !== version.digest) return "different_bytes";
+      const restored = await publishFile(version.versionId, version.digest, version.providerAssetId, bytes,
+        () => findVersion(version.versionId)?.digest === version.digest);
+      return restored ? "restored" : "unavailable";
     },
   };
 }

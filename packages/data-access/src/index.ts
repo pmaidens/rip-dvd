@@ -1,4 +1,5 @@
 export type * from "./disc-identification-lookup.js";
+export { matchesArtworkPoster } from "./artwork-identity.js";
 import {
   createDataAccessInternal,
   type CreateDataAccessOptions,

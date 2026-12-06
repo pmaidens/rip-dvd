@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { inspectSyntheticDvd } from "../../../../../operator-cli/src/disc-record.test-support";
 import { createOperatorWorkflowFixture } from "../../../../../operator-cli/src/operator-workflow.test-support";
 import { createArtworkMediaResponse } from "../media/[versionId]/route";
-import { createDefaultArtworkResponse } from "./route";
+import { createArtworkResponse } from "./route";
 
 it("shares default artwork, guard errors and withdrawal with the JSON CLI", async () => {
   const fixture = createOperatorWorkflowFixture();
@@ -46,7 +46,7 @@ it("shares default artwork, guard errors and withdrawal with the JSON CLI", asyn
     expect(await fixture.run(["disc-identification", "save", id, "--key", "synthetic-http-artwork", "--json",
       JSON.stringify({ expectedDecisionRevision: 0, candidate: candidate!.selection })])).toMatchObject({ exitCode: 0 });
     const http = (query = "subjectRevision=1&width=700", target: string = id) =>
-      createDefaultArtworkResponse(new Request(`http://operator.example/api/artwork/${target}?${query}`), target, () => access);
+      createArtworkResponse(new Request(`http://operator.example/api/artwork/${target}?${query}`), target, () => access);
     const cli = (revision = "1", target: string = id) =>
       fixture.run(["artwork", "show", target, "--subject-revision", revision, "--width", "700"]);
 
@@ -57,6 +57,42 @@ it("shares default artwork, guard errors and withdrawal with the JSON CLI", asyn
     expect(loaded).toMatchObject({ discRecordId: id, subjectRevision: 1, poster: { state: "available" }, logo: { state: "no_asset" } });
 
     const idOnDisk = loaded.poster.media.versionId;
+    const choices = await http("view=options&subjectRevision=1&width=700");
+    expect(choices.status).toBe(200);
+    const listed = await choices.json();
+    expect(listed).toMatchObject({ artworkRevision: 0, options: [{ media: { versionId: idOnDisk } }] });
+    expect(await fixture.run(["artwork", "options", id, "--subject-revision", "1", "--width", "700"]))
+      .toMatchObject({ exitCode: 0, result: listed });
+
+    const origin = "http://operator.example";
+    const submit = (action: string, mutationKey: string, fields: object, requestOrigin = origin) =>
+      createArtworkResponse(new Request(`${origin}/api/artwork/${id}`, {
+        method: "POST", headers: { Origin: requestOrigin, Host: "operator.example", "Content-Type": "application/json" },
+        body: JSON.stringify({ action, mutationKey, ...fields }),
+      }), id, () => access, () => origin);
+    const parity = async (action: string, key: string, fields: object, status: number) => {
+      const response = await submit(action, key, fields);
+      expect(response.status).toBe(status);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      const result = await response.json();
+      expect(await fixture.run(["artwork", action, id, "--key", key, "--json", JSON.stringify(fields)]))
+        .toMatchObject({ exitCode: status === 200 ? 0 : 2, result });
+      return result;
+    };
+    const selection = { expectedSubjectRevision: 1, expectedArtworkRevision: 0, versionId: idOnDisk };
+    expect((await submit("select", "synthetic-post-pin", selection, "http://untrusted.example")).status).toBe(403);
+    const pin = await parity("select", "synthetic-post-pin", selection, 200);
+    expect(pin).toMatchObject({ artworkRevision: 1, choice: { kind: "poster", versionId: idOnDisk } });
+    expect(await parity("use-generic", "synthetic-post-generic", { expectedSubjectRevision: 1, expectedArtworkRevision: 0 }, 409))
+      .toMatchObject({ error: { code: "ARTWORK_REVISION_CHANGED" } });
+    expect(await parity("use-generic", "synthetic-post-generic", { expectedSubjectRevision: 1, expectedArtworkRevision: 1 }, 200))
+      .toMatchObject({ artworkRevision: 2, choice: { kind: "generic" } });
+    expect(await parity("reset", "synthetic-post-reset", { expectedSubjectRevision: 1, expectedArtworkRevision: 2 }, 200))
+      .toMatchObject({ artworkRevision: 3, choice: { kind: "default" } });
+    expect(await parity("select", "synthetic-post-pin", selection, 200)).toEqual(pin);
+    expect(await parity("select", "synthetic-post-pin", { ...selection, expectedArtworkRevision: 3 }, 409))
+      .toMatchObject({ error: { code: "MUTATION_KEY_CONFLICT" } });
+
     const media = () => createArtworkMediaResponse(idOnDisk, () => access);
     const image = await media();
     expect(image.headers.get("Content-Type")).toBe("image/png");
@@ -73,6 +109,8 @@ it("shares default artwork, guard errors and withdrawal with the JSON CLI", asyn
     expect(withdrawal).toMatchObject({ poster: { state: "withdrawn" } });
     expect(await cli()).toMatchObject({ exitCode: 0, result: withdrawal });
     expect((await media()).status).toBe(404);
+    expect(await parity("select", "synthetic-withdrawn-pin", { ...selection, expectedArtworkRevision: 3 }, 409))
+      .toMatchObject({ error: { code: "ARTWORK_OPTION_UNAVAILABLE" } });
 
     for (const [revision, record, status, code] of [
       ["0", id, 409, "ARTWORK_SUBJECT_CHANGED"], ["-1", id, 400, "INVALID_ARGUMENTS"],
@@ -103,6 +141,8 @@ it("shares default artwork, guard errors and withdrawal with the JSON CLI", asyn
       release();
     }
     expect((await oldRead).status).toBe(409);
+    expect(await parity("reset", "synthetic-stale-artwork-subject", { expectedSubjectRevision: 1, expectedArtworkRevision: 3 }, 409))
+      .toMatchObject({ error: { code: "ARTWORK_SUBJECT_CHANGED" } });
     const corrected = await (await http("subjectRevision=2")).json();
     expect(corrected).toMatchObject({ discRecordId: id, subjectRevision: 2, poster: { state: "unidentified" } });
     expect(await cli("2")).toMatchObject({ exitCode: 0, result: corrected });

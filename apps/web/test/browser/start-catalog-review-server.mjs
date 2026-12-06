@@ -23,6 +23,7 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
   const providerImages = new Map([
     ["/t/p/w154/synthetic-tern.png", poster],
     ["/t/p/w154/synthetic-observatory.png", poster],
+    ...["w92", "w154", "w342", "w780"].map((rendition) => [`/t/p/${rendition}/synthetic-choice-show.png`, poster]),
     ...["w92", "w154", "w342", "w780"].map((rendition) => [`/t/p/${rendition}/synthetic-tern-season.png`, seasonPoster]),
     ...["w185", "w500"].map((rendition) => [`/t/p/${rendition}/synthetic-tern-logo.png`, showLogo]),
   ]);
@@ -41,7 +42,8 @@ if (process.env.RIP_DVD_TEST_IDENTIFICATION_PROVIDER === "true") {
     } }));
     if (url.pathname === "/3/tv/205") return Promise.resolve(Response.json({
       original_language: "en", poster_path: "/synthetic-tern.png", images: {
-        posters: [], logos: [{ file_path: "/synthetic-tern-logo.png", iso_639_1: "en", width: 480, height: 193 }],
+        posters: [{ file_path: "/synthetic-choice-show.png", iso_639_1: "en", width: 440, height: 660 }],
+        logos: [{ file_path: "/synthetic-tern-logo.png", iso_639_1: "en", width: 480, height: 193 }],
       },
     }));
     if (url.pathname === "/3/tv/205/season/2") return Promise.resolve(Response.json({ images: { posters: [
