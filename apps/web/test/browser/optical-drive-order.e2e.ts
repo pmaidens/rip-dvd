@@ -41,7 +41,7 @@ test("saves with keyboard or touch and preserves another live client's selection
   const observerContext = await browser.newContext({ baseURL, viewport: page.viewportSize() ?? undefined });
   try {
     const observer = await observerContext.newPage();
-    await observer.goto(`/discs/candidate?drive=${selected.id}`);
+    await observer.goto(`/discs?drive=${selected.id}`);
     const strip = observer.getByRole("group", { name: "Choose an Optical Drive" });
     const chips = strip.getByRole("button");
     const selection = chips.filter({ hasText: selected.name });

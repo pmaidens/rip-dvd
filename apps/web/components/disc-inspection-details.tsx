@@ -9,7 +9,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, type ReactNode } from "react";
 
-import { candidateHref, inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
+import { intakeHref, inspectionHref, inspectionReturnFocus } from "../lib/disc-inspection-navigation";
 import { formatDuration } from "../lib/display-value";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
 import { DiscCatalogLink, IdentifyCatalogDisc } from "./disc-catalog-controls";
@@ -136,7 +136,7 @@ export function DiscInspectionDetails({ id }: { id: string }) {
     <main className={styles.details}>
       <header className={styles.header}>
         <div>
-          <Link href={candidateHref(driveId, returnFocus, previousCursor)}>Back to Disc intake</Link>
+          <Link href={intakeHref(driveId, returnFocus, previousCursor)}>Back to Disc intake</Link>
           <h1 ref={heading} tabIndex={-1}>Disc Inspection</h1>
         </div>
         <button type="button" ref={refreshButton} onClick={() => read.reload()}>Refresh</button>

@@ -16,11 +16,12 @@ export function inspectionReturnFocus(id: string, attemptId?: string) {
   return attemptId ? `inspection:${id}:report:${attemptId}` : `inspection:${id}`;
 }
 
-export function candidateHref(driveId: string | undefined, focus: string, previousCursor?: string) {
+export function intakeHref(driveId: string | undefined, focus: string, previousCursor?: string) {
   const params = new URLSearchParams({ focus });
   if (previousCursor) params.set("previousCursor", previousCursor);
   if (driveId) params.set("drive", driveId);
-  return `/discs/candidate?${params}`;
+  // The client router can reuse a cached query during navigation. It preserves the requested fragment.
+  return `/discs#${params}`;
 }
 
 export type ArchiveDetailKind = "archive-requests" | "original-disc-archives";

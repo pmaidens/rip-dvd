@@ -15,6 +15,9 @@ const browserSecurityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  async redirects() {
+    return [{ source: "/discs/candidate", destination: "/discs", permanent: false }];
+  },
   async headers() {
     return [
       {

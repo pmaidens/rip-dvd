@@ -144,18 +144,8 @@ RUN pnpm --filter @rip-dvd/web build
 # graph or standalone artifact.
 RUN ! grep --recursive --include="*.nft.json" --quiet \
     "internal/legacy-sidecars.js" apps/web/.next
-# Next's standalone tracer omits Sharp's dynamically loaded libvips shared
-# objects. Restore only those native runtime files to the traced output.
-RUN for source in node_modules/.pnpm/@img+sharp-libvips-linux-*/node_modules/@img/sharp-libvips-linux-*/lib; do \
-    test -d "$source"; \
-    package_root="${source%%/node_modules/*}"; \
-    package_directory="${package_root##*/}"; \
-    package_parent="${source%/lib}"; \
-    package_name="${package_parent##*/}"; \
-    destination="apps/web/.next/standalone/node_modules/.pnpm/${package_directory}/node_modules/@img/${package_name}/lib"; \
-    mkdir --parents "$destination"; \
-    cp --archive "$source/." "$destination/"; \
-  done
+COPY scripts/copy-standalone-sharp-libraries.sh ./scripts/
+RUN sh scripts/copy-standalone-sharp-libraries.sh /app /app/apps/web/.next/standalone
 
 FROM shared-builder AS archive-worker-builder
 COPY apps/archive-worker apps/archive-worker

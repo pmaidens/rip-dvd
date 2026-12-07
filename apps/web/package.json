@@ -8,7 +8,7 @@
     "pretest": "node ../encode-worker/scripts/build-atomic-exchange.mjs",
     "start": "next start",
     "test": "tsc -p ../../packages/config/tsconfig.build.json && tsc -p ../../packages/data-access/tsconfig.build.json && tsc -p ../../packages/worker-runtime/tsconfig.build.json && vitest run",
-    "test:browser": "tsc -p ../../packages/worker-runtime/tsconfig.build.json && next build && playwright test",
+    "test:browser": "tsc -p ../../packages/worker-runtime/tsconfig.build.json && next build && sh ../../scripts/copy-standalone-sharp-libraries.sh ../.. .next/standalone && playwright test",
     "test:browser:serve": "node test/browser/seed-catalog-review.mjs && node test/browser/start-catalog-review-server.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint components lib app --max-warnings 0"

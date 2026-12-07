@@ -304,12 +304,14 @@ class RuntimeScaffoldTests(unittest.TestCase):
         workspace = (ROOT / "pnpm-workspace.yaml").read_text()
         lockfile = (ROOT / "pnpm-lock.yaml").read_text()
         dockerfile = (ROOT / "docker" / "runtime.Dockerfile").read_text()
+        standalone_packaging = (ROOT / "scripts" / "copy-standalone-sharp-libraries.sh").read_text()
 
         self.assertIn("sharp: 0.35.0", workspace)
         self.assertIn("sharp@0.35.0", lockfile)
         self.assertNotIn("sharp@0.34.5", lockfile)
         self.assertIn("@img+sharp-libvips-linux-*", dockerfile)
-        self.assertIn('cp --archive "$source/." "$destination/"', dockerfile)
+        self.assertIn("RUN sh scripts/copy-standalone-sharp-libraries.sh", dockerfile)
+        self.assertIn('cp -a "$source/." "$destination/"', standalone_packaging)
         self.assertIn("lib/libvips-cpp.so.*", dockerfile)
         self.assertIn("&& ldconfig", dockerfile)
 

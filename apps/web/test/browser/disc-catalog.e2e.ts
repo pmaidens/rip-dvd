@@ -43,7 +43,7 @@ test("opens one durable Cataloging destination and keeps the completed revision 
       { action: "dismiss", layoutTitleId: menu!.layoutTitleId, reason: "Disc menu" },
     ] } as const;
 
-    await page.goto(`/discs/candidate?drive=${drive.id}`);
+    await page.goto(`/discs?drive=${drive.id}`);
     await page.getByRole("button", { name: "Identify disc" }).click();
     const identification = page.getByRole("dialog", { name: "Disc Identification" });
     await identification.getByRole("button", { name: "Enter a title manually" }).click();

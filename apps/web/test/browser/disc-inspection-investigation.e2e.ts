@@ -4,7 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 const browserDataRoot = resolve("test-results/catalog-review-browser-data");
-const candidate = "/discs/candidate";
+const intake = "/discs";
 const reviewDirectory = process.env.RIP_DVD_INSPECTION_REVIEW_DIR;
 
 test.use({ video: reviewDirectory ? "on" : "retain-on-failure" });
@@ -41,7 +41,7 @@ test("keeps an open report through retry, reload and navigation, and restores in
       };
       Object.defineProperty(navigator, "clipboard", { value: clipboard });
     });
-    const driveUrl = `${candidate}?drive=${drive.id}`;
+    const driveUrl = `${intake}?drive=${drive.id}`;
     await page.goto(driveUrl);
     const viewDetails = page.getByRole("link", { name: "View details" });
     await viewDetails.focus();
@@ -139,7 +139,7 @@ test("returns focus to the original carousel link after opening or closing a rep
     });
     access.discInspections.record(claim!, { type: "fail", reasonCode: "metadata_read_failed" });
 
-    await page.goto(`${candidate}?drive=${drive.id}`);
+    await page.goto(`${intake}?drive=${drive.id}`);
     const view = page.getByRole("link", { name: "View details" });
     const investigate = page.getByRole("link", { name: "Investigate problem" });
     const back = page.getByRole("link", { name: "Back to Disc intake" });
@@ -171,7 +171,7 @@ test("returns focus to the original carousel link after opening or closing a rep
     await back.click();
     await expect.poll(() => observationWaiting).toBe(true);
     const refresh = page.getByRole("button", { name: "Refresh", exact: true });
-    await page.getByRole("link", { name: "Open Disc intake actions" }).press("Tab");
+    await page.getByRole("link", { name: "Archive activity" }).press("Tab");
     await expect(refresh).toBeFocused();
     releaseObservation();
     await expect(view).toBeVisible();

@@ -3,12 +3,14 @@ import { basename, resolve } from "node:path";
 import type { EncodeJob } from "@rip-dvd/data-access";
 import { expect, test } from "@playwright/test";
 
+import { recordArchiveContentId } from "./archive-content-fixture";
 import { inspectDvd } from "./disc-inspection-fixture";
 
 function writeArchiveFixture(archivePath: string, sizeBytes: number) {
   const bytes = Buffer.alloc(sizeBytes);
   bytes.write(basename(archivePath));
   writeFileSync(archivePath, bytes);
+  return bytes;
 }
 
 test("finds a historical Encode Job from a migrated Disc Selection", async ({ page }, info) => {
@@ -22,9 +24,10 @@ test("finds a historical Encode Job from a migrated Disc Selection", async ({ pa
     const { disc } = await inspectDvd(access, drive.id, fixture, 2300);
     access.catalog.updateDetectedDiscStatus(disc.id, "approved");
     const archivePath = resolve(root, "originals", `${fixture}.iso`);
-    writeArchiveFixture(archivePath, 4096);
+    const image = writeArchiveFixture(archivePath, 4096);
     const archive = access.catalog.createOriginalDiscArchive({ detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
       archivePath, fingerprint: disc.fingerprint });
+    await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
     const movie = access.catalog.createMediaItem({ kind: "movie", title: "Synthetic History Film" });
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archive.id, mediaItemId: movie.id,
       sourceIdentity: { kind: "main_feature" }, label: "Synthetic original feature selection" });
@@ -183,12 +186,13 @@ test("opens the linked Disc Catalog from a saved archive", async ({ page }, info
     const { discRecordId, mediaCapacityBytes } = inspection;
     if (!discRecordId || !mediaCapacityBytes) throw new Error("Expected a complete synthetic Disc Inspection");
     const archivePath = resolve(root, "originals", `synthetic-review-${info.project.name}.iso`);
-    writeArchiveFixture(archivePath, mediaCapacityBytes);
+    const image = writeArchiveFixture(archivePath, mediaCapacityBytes);
     access.catalog.updateDetectedDiscStatus(disc.id, "approved");
     const archive = access.catalog.createOriginalDiscArchive({
       detectedDiscId: disc.id, discKind: "dvd", archiveFormat: "iso",
       archivePath, fingerprint: disc.fingerprint, sizeBytes: mediaCapacityBytes,
     });
+    await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archive.id, image);
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
 
     await page.goto(`/discs/archives/${archive.id}/review`);
@@ -292,13 +296,15 @@ test("reviews a proved path and can reopen its recorded binding evidence", async
     access.archiveRequests.submit({ mutationKey: `playback-archive-${id}`, detectedDiscId: disc.id });
     const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-playback-worker")!;
     const archivePath = resolve(root, "originals", `synthetic-playback-review-${info.project.name}.iso`);
-    writeArchiveFixture(archivePath, mediaCapacityBytes);
+    const image = writeArchiveFixture(archivePath, mediaCapacityBytes);
     const job = access.archiveJobs.publish(claim, {
       archivePath,
       sizeBytes: mediaCapacityBytes,
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(mediaCapacityBytes),
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-clean-v1"),
     });
+    if (!job.originalDiscArchiveId) throw new Error("Missing synthetic Original Disc Archive");
+    await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), job.originalDiscArchiveId, image);
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
     await page.goto(`/discs/archives/${job.originalDiscArchiveId}/review`);
     const button = page.getByRole("button", { name: "Review binding for Title 1, angle 1" });
@@ -344,20 +350,23 @@ test("saves the fresh-source plan before explicitly accepting a selected replace
     return { drive, ...await inspectDvd(access, drive.id, fixture, 2400) };
   }
 
-  function publish(inspection: Awaited<ReturnType<typeof inspect>>["inspection"], suffix: string) {
+  async function publish(inspection: Awaited<ReturnType<typeof inspect>>["inspection"], suffix: string) {
     const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-rearchive-worker")!;
     const archivePath = resolve(root, "originals", `${fixture}-${suffix}.iso`);
-    writeArchiveFixture(archivePath, 4096);
-    return access.archiveJobs.publish(claim, {
+    const image = writeArchiveFixture(archivePath, 4096);
+    const { originalDiscArchiveId } = access.archiveJobs.publish(claim, {
       archivePath, sizeBytes: 4096, boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-clean-v1"),
-    }).originalDiscArchiveId!;
+    });
+    if (!originalDiscArchiveId) throw new Error("Missing synthetic Original Disc Archive");
+    await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), originalDiscArchiveId, image);
+    return originalDiscArchiveId;
   }
 
   try {
     const { drive, disc, inspection } = await inspect("prior");
     access.archiveRequests.submit({ mutationKey: `${fixture}-source`, detectedDiscId: disc.id });
-    const source = publish(inspection, "prior");
+    const source = await publish(inspection, "prior");
     access.discInspections.clearCurrent({ opticalDriveId: drive.id });
     const id = inspection.discRecordId!;
     const movie = access.catalog.createMediaItem({ kind: "movie", title });
@@ -379,7 +388,7 @@ test("saves the fresh-source plan before explicitly accepting a selected replace
     access.encodeJobs.requestCancellation(predecessor.id, `${fixture}-cancel`);
     access.archiveRequests.submitRearchive({ mutationKey: `${fixture}-fresh`, sourceArchiveId: source });
     const fresh = await inspect("fresh");
-    const freshId = publish(fresh.inspection, "fresh");
+    const freshId = await publish(fresh.inspection, "fresh");
     access.discInspections.clearCurrent({ opticalDriveId: fresh.drive.id });
 
     await page.goto(`/discs/archives/${freshId}/review`);
@@ -443,10 +452,11 @@ test("confirms a legacy source with only the reviewed corrected replacement", as
     access.archiveRequests.submit({ mutationKey: `${seed}-request`, detectedDiscId: disc.id });
     const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-replacement-copy")!;
     const archivePath = resolve(root, "originals", `${seed}.iso`);
-    writeArchiveFixture(archivePath, 4096);
+    const image = writeArchiveFixture(archivePath, 4096);
     const archiveId = access.archiveJobs.publish(claim, { archivePath, sizeBytes: 4096,
       boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(4096),
       integrityEvidence: createCleanReadArchiveIntegrityEvidence("synthetic-clean-v1") }).originalDiscArchiveId!;
+    await recordArchiveContentId(resolve(root, "rip-dvd.sqlite"), archiveId, image);
     const selection = access.catalog.createDiscSelection({ originalDiscArchiveId: archiveId, mediaItemId: oldMovie.id,
       sourceIdentity: { kind: "dvd_title", titleNumber: 1 } });
     const revision = () => access.catalog.listOriginalDiscArchives({ ids: [archiveId] })[0]!.updatedAt;

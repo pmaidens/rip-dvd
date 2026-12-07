@@ -14,7 +14,7 @@ import { ReleaseField } from "../../../../components/release-field";
 import { TvCatalogWorkspace } from "../../../../components/tv-catalog-workspace";
 import workspaceStyles from "../../../../components/tv-catalog-workspace.module.css";
 import { getDataAccess } from "../../../../lib/data-access";
-import { candidateHref, catalogReturnFocus, discCatalogHref, identificationReturnFocus } from "../../../../lib/disc-inspection-navigation";
+import { intakeHref, catalogReturnFocus, discCatalogHref, identificationReturnFocus } from "../../../../lib/disc-inspection-navigation";
 import { formatDuration } from "../../../../lib/display-value";
 
 export const dynamic = "force-dynamic";
@@ -167,7 +167,7 @@ export default async function DiscCatalogPage({ params, searchParams }: {
   const hasStructuredCatalog = Boolean(catalog.identification || catalog.draftRevision || catalog.completedRevisionId);
   return <main className={tv ? `${styles.details} ${workspaceStyles.workspace}` : styles.details}>
     <header className={styles.header}><div>
-      <Link href={candidateHref(driveId, returnFocus)}>Back to Disc intake</Link>
+      <Link href={intakeHref(driveId, returnFocus)}>Back to Disc intake</Link>
       <h1>{discName}</h1>
       {catalog.identification?.kind === "tv_show" && catalog.observedLabel && <p>Disc label · {catalog.observedLabel}</p>}
     </div></header>

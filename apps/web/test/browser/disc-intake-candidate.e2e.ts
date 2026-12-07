@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { DiscIntakeDrive, DiscIntakeOverview } from "@rip-dvd/application";
 
-const candidate = "/discs/candidate";
+const intake = "/discs";
 const observedAt = "2026-01-08T10:00:08Z";
 const startedAt = "2026-01-08T10:00:00Z";
 const empty = { state: "empty", observedAt } as const;
@@ -147,20 +147,38 @@ async function capture(page: Page, name: string) {
   await page.screenshot({ path: join(directory, `${name}.png`), fullPage: true, animations: "disabled" });
 }
 
-test("opens the installed candidate from Disc intake and can return to operator actions", async ({ page }) => {
+test("opens the carousel directly and from primary navigation", async ({ page }, info) => {
   await page.goto("/discs");
-  await page.getByRole("link", { name: "Open Disc intake candidate" }).click();
-  await expect(page).toHaveURL(/\/discs\/candidate/);
-  await expect(page.getByRole("heading", { name: "Disc intake candidate" })).toBeVisible();
+  const heading = page.getByRole("heading", { name: "Disc intake", exact: true });
+  await expect(heading).toBeVisible();
   await expect(page.getByText("Current observations")).toBeVisible();
-  await page.getByRole("link", { name: "Open Disc intake actions" }).click();
+
+  await page.goto("/catalog");
+  const navigation = page.getByRole("navigation", { name: "Primary navigation" });
+  await navigation.getByRole("link", { name: "Disc intake", exact: true }).click();
   await expect(page).toHaveURL("/discs");
+  await expect(heading).toBeVisible();
+
+  if (info.project.name === "desktop") {
+    await page.getByRole("link", { name: "Archive activity" }).click();
+    await expect(page.getByRole("heading", { name: "Archive activity", exact: true })).toBeVisible();
+    await capture(page, "archive-activity-desktop");
+    await page.getByRole("link", { name: "Back to Disc intake", exact: true }).click();
+    await expect(page).toHaveURL("/discs");
+  }
+});
+
+test("redirects a bookmarked candidate link with its selected drive", async ({ page }) => {
+  await controlObservations(page);
+  await page.goto("/discs/candidate?drive=synthetic-c");
+  await expect(page).toHaveURL("/discs?drive=synthetic-c");
+  await expect(selected(page, 3)).toBeVisible();
 });
 
 test("selects directly and wraps with accessible controls at desktop, tablet and phone widths", async ({ page }, info) => {
   const desktop = info.project.name === "desktop";
   await controlObservations(page);
-  await page.goto(candidate);
+  await page.goto(intake);
   await expect(selected(page, 2)).toBeVisible();
   const historyLength = await page.evaluate(() => window.history.length);
 
@@ -198,7 +216,7 @@ test("selects directly and wraps with accessible controls at desktop, tablet and
 
 test("shows the observed DVD label or Unidentified disc while keeping the insertion status visible", async ({ page }, info) => {
   const backend = await controlObservations(page);
-  await page.goto(candidate);
+  await page.goto(intake);
   await backend.waitForSources(1);
   await expect(page.getByRole("heading", { name: "Synthetic feature disc", exact: true })).toBeVisible();
   if (info.project.name === "desktop") await capture(page, "dvd-observed-label-desktop");
@@ -216,7 +234,7 @@ test("shows the observed DVD label or Unidentified disc while keeping the insert
 
 test("keeps selection and focus through empty, replacement, disconnection, refresh and browser history", async ({ page }, info) => {
   const backend = await controlObservations(page);
-  await page.goto(`${candidate}?drive=synthetic-b`);
+  await page.goto(`${intake}?drive=synthetic-b`);
   await backend.waitForSources(1);
   await chip(page, 2).focus();
   await backend.observe(snapshot({ middle: empty }));
@@ -229,6 +247,7 @@ test("keeps selection and focus through empty, replacement, disconnection, refre
   if (info.project.name === "narrow-mobile") await capture(page, "disc-intake-phone-inspection-failure");
   if (info.project.name === "desktop") {
     await zoom(page, 820);
+    await page.evaluate(() => window.scrollTo(0, 0));
     await capture(page, "disc-intake-tablet-replacement");
   }
   const disconnected = snapshot({ middle: unknown, enabled: false, connected: false });
@@ -242,13 +261,14 @@ test("keeps selection and focus through empty, replacement, disconnection, refre
   await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeFocused();
 
   await chip(page, 2).focus();
-  await page.getByRole("link", { name: "Open Disc intake actions" }).click();
-  await expect(page).toHaveURL("/discs");
+  await page.getByRole("link", { name: "Archive activity" }).click();
+  await expect(page).toHaveURL("/discs/activity");
+  await expect(page.getByRole("heading", { name: "Archive activity", exact: true })).toBeVisible();
   await page.goBack();
   await expect(selected(page, 2)).toBeVisible();
   await expect(chip(page, 2)).toBeFocused();
   await page.goForward();
-  await expect(page).toHaveURL("/discs");
+  await expect(page).toHaveURL("/discs/activity");
 });
 
 test("returns focus to the drive heading when a replacement changes a focused workflow target", async ({ page }) => {
@@ -264,7 +284,7 @@ test("returns focus to the drive heading when a replacement changes a focused wo
   const first = savedDisc("Synthetic first saved disc", "first");
   const second = savedDisc("Synthetic second saved disc", "second");
   const backend = await controlObservations(page, first);
-  await page.goto(`${candidate}?drive=synthetic-b`);
+  await page.goto(`${intake}?drive=synthetic-b`);
   await backend.waitForSources(1);
   const catalog = page.getByRole("link", { name: "View Disc Catalog", exact: true });
   const archive = page.getByRole("link", { name: "Review archive", exact: true });
@@ -280,19 +300,33 @@ test("returns focus to the drive heading when a replacement changes a focused wo
   await expect(selected(page, 2)).toBeFocused();
 });
 
+test("uses the return link drive and focus even when the router keeps an older query", async ({ page }) => {
+  await controlObservations(page);
+  const request = page.getByRole("link", { name: "View Archive Request" });
+  const focus = new URLSearchParams({ focus: "archive:synthetic-request", drive: "synthetic-b" });
+
+  await page.goto(`${intake}?drive=synthetic-a#${focus}`);
+  await expect(request).toBeFocused();
+  await expect(page).toHaveURL(`${intake}?drive=synthetic-b`);
+
+  await page.goto(`${intake}?${focus}`);
+  await expect(request).toBeFocused();
+  await expect(page).toHaveURL(`${intake}?drive=synthetic-b`);
+});
+
 test("honors explicit links over per-tab memory and handles absent, single and zero drives", async ({ page, context }) => {
   const backend = await controlObservations(page);
-  await page.goto(candidate);
+  await page.goto(intake);
   await chip(page, 3).click();
   const otherTab = await context.newPage();
   await controlObservations(otherTab);
-  await otherTab.goto(candidate);
+  await otherTab.goto(intake);
   await expect(selected(otherTab, 3)).toBeVisible();
-  await otherTab.goto(`${candidate}?drive=synthetic-a`);
+  await otherTab.goto(`${intake}?drive=synthetic-a`);
   await expect(selected(otherTab, 1)).toBeVisible();
-  await page.goto(candidate);
+  await page.goto(intake);
   await expect(selected(page, 3)).toBeVisible();
-  await page.goto(`${candidate}?drive=synthetic-missing`);
+  await page.goto(`${intake}?drive=synthetic-missing`);
   await expect(page.getByText(/selected Optical Drive is unavailable/)).toBeVisible();
   await chip(page, 2).click();
   await expect(selected(page, 2)).toBeVisible();
@@ -300,20 +334,20 @@ test("honors explicit links over per-tab memory and handles absent, single and z
   fallback.drives = fallback.drives.map((drive) => ({ ...drive, configuration: { enabled: false } }));
   backend.respondWith(async () => fallback);
   await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
-  await page.goto(candidate);
+  await page.goto(intake);
   await expect(selected(page, 1)).toBeVisible();
   backend.respondWith(async () => ({ ...fallback, drives: [fallback.drives[0]!] }));
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(next(page)).toHaveCount(0);
   backend.respondWith(async () => ({ ...fallback, drives: [] }));
-  await page.goto(candidate);
+  await page.goto(intake);
   await expect(page.getByText("No Optical Drives registered.")).toBeVisible();
   await expect(selector(page)).toHaveCount(0);
 });
 
 test("retires old observations and keeps progress frozen until fresh facts arrive", async ({ page }) => {
   const backend = await controlObservations(page);
-  await page.goto(candidate);
+  await page.goto(intake);
   await backend.waitForSources(1);
   await expect(page.getByText("38% of copy processed")).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "38% of copy processed" })).toHaveCount(0);
@@ -372,7 +406,7 @@ test("retires old observations and keeps progress frozen until fresh facts arriv
 
 test("shares accessible status with the ring and switches metrics when saving is durable", async ({ page }, info) => {
   const backend = await controlObservations(page);
-  await page.goto(candidate);
+  await page.goto(intake);
   await backend.waitForSources(1);
   const totals = page.getByLabel("Disc intake totals");
   const ring = page.locator('[data-inserted="true"][data-ring]');
@@ -435,7 +469,7 @@ test("swipes between drives while leaving vertical touch scrolling to the browse
   const page = await context.newPage();
   try {
     const backend = await controlObservations(page);
-    await page.goto(candidate);
+    await page.goto(intake);
     await backend.waitForSources(1);
     const media = page.getByRole("region", { name: "Optical Drives" }).locator('[data-inserted="true"]').first();
     await media.scrollIntoViewIfNeeded();
@@ -540,7 +574,7 @@ test("keeps Previous discs reachable without drives and returns focus when a pag
       nextCursor: !second && totalCount > 5 ? "older-page" : null,
     } });
   });
-  await page.goto(candidate);
+  await page.goto(intake);
   const heading = page.getByRole("heading", { name: /Previous discs/ });
   const disclosure = page.getByRole("button", { name: /Previous discs/ });
   const pagedLink = page.getByRole("link", { name: "View details for Synthetic retained disc 6" });
@@ -606,7 +640,7 @@ test("keeps Previous discs reachable without drives and returns focus when a pag
   listRevision = "synthetic-empty";
   await transport.observe(observation());
   await expect(disclosure).toBeHidden();
-  await expect(page.getByRole("heading", { name: "Disc intake candidate" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Disc intake", exact: true })).toBeFocused();
 });
 
 test("shows the terminal Last outcome while empty and removes it when a replacement arrives", async ({ page }, info) => {
@@ -622,7 +656,7 @@ test("shows the terminal Last outcome while empty and removes it when a replacem
     target: { kind: "archive-requests", id: requestId }, artwork: null,
   } };
   const transport = await controlObservations(page, observed);
-  await page.goto(candidate);
+  await page.goto(intake);
   const outcome = page.getByRole("region", { name: "Last outcome" });
   await expect(outcome.getByText("Synthetic prior disc")).toBeVisible();
   await expect(outcome.locator("time")).toHaveAttribute("datetime", observedAt);

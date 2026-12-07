@@ -1,7 +1,7 @@
-import { OperationsDashboard } from "../../components/operations-dashboard";
+import { DiscIntakeCandidate } from "../../components/disc-intake-candidate";
 
-export const dynamic = "force-dynamic";
+export const metadata = { title: "Disc intake · rip-dvd" };
 
 export default function DiscsPage() {
-  return <OperationsDashboard page="discs" />;
+  return <DiscIntakeCandidate />;
 }

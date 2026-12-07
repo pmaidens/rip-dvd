@@ -80,7 +80,7 @@ test("starts a fresh retry and retains numbered final outcomes, unavailable hist
   } };
   const retry = attempt(2, "running", retryTiming);
   const backend = await retentionDashboard(page, [failed]);
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Final duration: 5s", { exact: true })).toBeVisible();
   await backend.observe([failed, retry]);
   await expect(page.getByText("Elapsed time: 0s", { exact: true })).toBeVisible();
@@ -105,7 +105,7 @@ test("starts a fresh retry and retains numbered final outcomes, unavailable hist
   await history.getByText("4 older attempts", { exact: true }).click();
   await expect(history.getByText("Final duration: 9s", { exact: true })).toBeVisible();
   await page.goto("/");
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await history.getByText("4 older attempts", { exact: true }).click();
   await expect(history.getByText("Timing unavailable", { exact: true })).toBeVisible();
   const duration = history.getByText("Final duration: 12s", { exact: true });
@@ -118,7 +118,7 @@ test("starts a fresh retry and retains numbered final outcomes, unavailable hist
 test("keeps the exact initial duration through saved-card replacement, Recovery changes and reopening", async ({ page }) => {
   const running = attempt(1, "running", retryTiming);
   const backend = await retentionDashboard(page, [running]);
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Elapsed time: 0s", { exact: true })).toBeVisible();
   const saved = { ...attempt(1, "completed", firstTiming), recoveryArtifact: true, originalDiscArchiveId: "synthetic-retention-archive" };
   await backend.observe([saved]);
@@ -137,7 +137,7 @@ test("keeps the exact initial duration through saved-card replacement, Recovery 
   await page.reload();
   await expect(initial.getByText("Final duration: 9s", { exact: true })).toBeVisible();
   await page.goto("/");
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   const duration = initial.getByText("Final duration: 9s", { exact: true });
   await expect(duration).toBeVisible();
   expect(await duration.evaluate((element) => element.closest('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"]'))).toBeNull();
@@ -148,11 +148,11 @@ test("keeps the exact initial duration through saved-card replacement, Recovery 
 
 test("restores unavailable initial timing when publication happens with the archive page closed", async ({ page }) => {
   const backend = await retentionDashboard(page, [attempt(1, "running", retryTiming)]);
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   await expect(page.getByText("Elapsed time: 0s", { exact: true })).toBeVisible();
   await page.goto("/");
   backend.persist([{ ...attempt(1, "completed", firstTiming), recoveryArtifact: true, originalDiscArchiveId: "synthetic-retention-archive" }], savedArtifact(unavailableTiming));
-  await page.goto("/discs");
+  await page.goto("/discs/activity");
   const initial = page.getByRole("region", { name: "Initial preservation" });
   await expect(initial.getByText("Timing unavailable", { exact: true })).toBeVisible();
   await page.reload();

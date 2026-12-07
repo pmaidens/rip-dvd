@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -11,11 +11,12 @@ const readinessLog = {
   "notification-worker": "Notification dispatcher started",
 };
 const database = "/data/rip-dvd.sqlite";
-const mediaPaths = ["/media/originals/synthetic-feature.iso", "/media/movies/synthetic-published.mkv"];
 const prefix = `rip-dvd-cutover-${randomUUID()}`;
 const volumes = [];
 const fixture = readFileSync(new URL("./validation/offline-cutover-fixture.mjs", import.meta.url), "utf8");
 const ownershipProbe = readFileSync(new URL("./validation/offline-cutover-ownership.mjs", import.meta.url), "utf8");
+const artworkFixtures = new URL("../apps/web/test/browser/fixtures/", import.meta.url);
+const providerRoot = "/data/synthetic-artwork-provider";
 
 function docker(args, { input, expectedStatus = 0 } = {}) {
   const { status, signal, error, stdout, stderr } = spawnSync("docker", args, {
@@ -51,7 +52,7 @@ function mount(volumeName, target, readOnly = false) {
   return ["--mount", `type=volume,src=${volumeName},dst=${target}${readOnly ? ",readonly" : ""}`];
 }
 
-function containerArgs(role, data, libraries, { writeLibraries = false, backupMount = [] } = {}) {
+function containerArgs(role, data, libraries, { writeLibraries = false, backupMount = [], artwork = false } = {}) {
   const priority = role === "archive-worker" ? [10, 2, 7] : role === "encode-worker" ? [19, 3, 0] : null;
   const priorityEnvironment = priority ? ["NICE_LEVEL", "IONICE_CLASS", "IONICE_LEVEL"].flatMap(
     (name, index) => ["--env", `RIP_DVD_WORKER_${name}=${priority[index]}`]) : [];
@@ -62,6 +63,10 @@ function containerArgs(role, data, libraries, { writeLibraries = false, backupMo
     "--env", "RIP_DVD_MEDIA_LIBRARY_PATH=/media/movies",
     "--env", "RIP_DVD_ARCHIVE_DEVICE_PATH=/dev/null",
     "--env", "RIP_DVD_WEB_TRUSTED_ORIGIN=http://127.0.0.1:3000",
+    ...(artwork ? ["--env", "TMDB_API_TOKEN=synthetic-upgrade-token", "--env", "TMDB_ARTWORK_PERMISSION=true",
+      "--env", "TMDB_ARTWORK_COMPOSITION_PERMISSION=true",
+      "--env", `RIP_DVD_TEST_ARTWORK_PROVIDER_STATE=${providerRoot}/state`,
+      "--env", `NODE_OPTIONS=--import=${providerRoot}/artwork-upgrade-provider.mjs`] : []),
     ...priorityEnvironment,
     ...mount(data, "/data"), ...backupMount,
     ...mount(libraries.originals, "/media/originals", !(writeLibraries || role === "archive-worker")),
@@ -74,9 +79,15 @@ function tools(images, data, libraries, executable, args, options = {}) {
     "--entrypoint", executable, images["deployment-tools"], ...args], options).stdout.trim();
 }
 
-function cli(images, data, libraries, args) {
-  const { stdout } = docker(["run", "--rm", ...containerArgs("operator-cli", data, libraries),
-    images["operator-cli"], ...args]);
+function ownFixtureVolumeRoots(images, data, libraries, writeLibraries = false) {
+  docker(["run", "--rm", ...containerArgs("deployment-tools", data, libraries, { writeLibraries }),
+    "--user", "0:0", "--entrypoint", "chown", images["deployment-tools"], "1000:1000", "/data",
+    ...(writeLibraries ? ["/media/originals", "/media/movies"] : [])]);
+}
+
+function cli(images, data, libraries, args, { expectedStatus = 0, artwork = false } = {}) {
+  const { stdout } = docker(["run", "--rm", ...containerArgs("operator-cli", data, libraries, { artwork }),
+    images["operator-cli"], ...args], { expectedStatus });
   return JSON.parse(stdout);
 }
 
@@ -101,13 +112,22 @@ function inspect(id) {
   return result;
 }
 
-function webJson(web, path) {
-  const source = `const response = await fetch(new URL(process.argv[1], "http://127.0.0.1:3000"), {
-    signal: AbortSignal.timeout(3000),
+function webJson(web, path, { body, status = 200, digest = false } = {}) {
+  const source = `import { createHash } from "node:crypto";
+  const [path, status, digest, body] = process.argv.slice(1);
+  const response = await fetch(new URL(path, "http://127.0.0.1:3000"), {
+    signal: AbortSignal.timeout(3000), ...(body && {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1:3000" }, body,
+    }),
   });
-  if (!response.ok) throw new Error("HTTP " + response.status);
-  process.stdout.write(await response.text());`;
-  return JSON.parse(docker(["exec", web, "node", "--input-type=module", "-e", source, path]).stdout);
+  if (response.status !== Number(status)) throw new Error("HTTP " + response.status);
+  const result = digest === "true" ? JSON.stringify({
+    contentType: response.headers.get("content-type"),
+    sha256: createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex"),
+  }) : await response.text();
+  process.stdout.write(result);`;
+  return JSON.parse(docker(["exec", web, "node", "--input-type=module", "-e", source,
+    path, String(status), String(digest), ...(body ? [JSON.stringify(body)] : [])]).stdout);
 }
 
 async function waitForReady(container, ready) {
@@ -123,7 +143,7 @@ async function waitForReady(container, ready) {
 async function start(images, stack, libraries, services = roles) {
   for (const role of services) {
     const { stdout } = docker(["run", "--detach",
-      ...containerArgs(role, stack.data, libraries), images[role]]);
+      ...containerArgs(role, stack.data, libraries, { artwork: role === "web" && stack.artwork }), images[role]]);
     const id = stdout.trim();
     stack.running[role] = id;
     const service = inspect(id);
@@ -276,13 +296,21 @@ function restore(images, data, libraries, snapshot) {
 }
 
 function libraryDigests(images, data, libraries) {
-  return tools(images, data, libraries, "sha256sum", mediaPaths);
+  return tools(images, data, libraries, "sh", ["-ec", "sha256sum /media/originals/*.iso /media/movies/*.mkv"]);
 }
 
 function legacyRows(images, data, libraries) {
-  return ["original_disc_archives", "disc_selections", "media_items", "archive_jobs", "archive_requests",
+  const tables = ["original_disc_archives", "disc_selections", "media_items", "archive_jobs", "archive_requests",
     "encode_jobs", "encode_claim_snapshots", "encode_output_validations"].map((table) =>
-    readSql(images, data, libraries, database, `SELECT * FROM ${table} ORDER BY id`));
+    [table, readSql(images, data, libraries, database, `SELECT * FROM ${table} ORDER BY id`)]);
+  const rows = Object.fromEntries(tables);
+  rows.encode_jobs = rows.encode_jobs.map(({ catalog_binding: binding = null, requeue_generation: generation = 0, ...row }) => {
+    // Both columns were added after the prior release. Historical jobs keep their original inputs.
+    assert.equal(binding, null);
+    assert.equal(generation, 0);
+    return row;
+  });
+  return rows;
 }
 
 function stage(candidate, stack, libraries, { interrupt = false } = {}) {
@@ -300,18 +328,23 @@ function stage(candidate, stack, libraries, { interrupt = false } = {}) {
   return plan;
 }
 
-function verifyCandidate(candidate, stack, libraries, plan, baseline, { selectionId, unprovedId, featureLayoutTitleId }) {
+function verifyCandidate(candidate, stack, libraries, plan, baseline, ids) {
   assertOffline(stack.data, libraries.originals, libraries.movies);
   verifyDatabase(candidate, stack.data, libraries);
   assert.deepEqual(legacyRows(candidate, stack.data, libraries), baseline.rows);
   assert.equal(libraryDigests(candidate, stack.data, libraries), baseline.digests);
   const selections = plan.units.flatMap((unit) => unit.selections);
-  assert.equal(selections.length, 2);
-  const linked = selections.find((selection) => selection.selectionId === selectionId);
+  assert.equal(selections.length, 5);
+  const linked = selections.find((selection) => selection.selectionId === ids.selectionId);
   assert.equal(linked?.status, "linked", "Expected the proved legacy selection to be linked.");
   const { titleNumber, chapterStart, chapterEnd, effectiveAngle } = linked.playback;
   assert.deepEqual([titleNumber, chapterStart, chapterEnd, effectiveAngle], [1, 1, 1, 1]);
-  assert.equal(selections.find((selection) => selection.selectionId === unprovedId)?.reason, "unproved_main_feature");
+  for (const [id, reason] of [[ids.unprovedId, "unproved_main_feature"], [ids.tvSelectionId, "conflicting_mapping"],
+    [ids.tvConflictId, "conflicting_mapping"], [ids.historicalSelectionId, "incomparable_fingerprint"]]) {
+    const unresolved = selections.find(({ selectionId }) => selectionId === id);
+    assert.equal(unresolved?.status, "unresolved");
+    assert.equal(unresolved.reason, reason);
+  }
   const links = readSql(candidate, stack.data, libraries, database, `
     SELECT selection_id, catalog_revision_id, outcome, catalogs.draft_revision,
            catalogs.completed_revision_id, dispositions.value AS disposition
@@ -320,7 +353,7 @@ function verifyCandidate(candidate, stack, libraries, plan, baseline, { selectio
     LEFT JOIN disc_catalogs AS catalogs ON catalogs.disc_record_id = revisions.disc_record_id
     LEFT JOIN disc_catalog_dispositions AS dispositions ON dispositions.revision_id = revisions.id
   `);
-  assert.equal(links.length, 2);
+  assert.equal(links.length, selections.length);
   for (const selection of selections) {
     const link = links.find(({ selection_id }) => selection_id === selection.selectionId);
     assert.ok(link, "The staged legacy selection link is missing.");
@@ -334,7 +367,7 @@ function verifyCandidate(candidate, stack, libraries, plan, baseline, { selectio
       assert.equal(disposition.mediaItemId, selection.mediaItemId);
       assert.equal(disposition.mappingId, selection.mappingId);
       assert.equal(disposition.source.kind, "chapter_range");
-      assert.equal(disposition.source.layoutTitleId, featureLayoutTitleId);
+      assert.equal(disposition.source.layoutTitleId, ids.featureLayoutTitleId);
       assert.equal(disposition.source.chapterStart, chapterStart);
       assert.equal(disposition.source.chapterEnd, chapterEnd);
     } else {
@@ -397,12 +430,81 @@ async function repairForward(candidate, stack, libraries, fixtureIds, index, bas
     : "Repaired forward after an acknowledged write. The revision and receipt survived restart.");
 }
 
+async function verifyArtwork(candidate, stack, libraries, recordId) {
+  const { data } = stack;
+  const run = (...args) => cli(candidate, data, libraries, args, { artwork: true });
+  const shell = (command, args = [], input) => tools(candidate, data, libraries, "sh",
+    ["-ec", command, "synthetic-artwork", ...args], { input });
+  const state = (value) => shell('printf %s "$1" > "$2/state"', [value, providerRoot]);
+  const poster = "synthetic-tern-season.png";
+  shell('mkdir "$1"', [providerRoot]);
+  for (const file of ["artwork-upgrade-provider.mjs", poster, "synthetic-tern-logo.png"]) {
+    shell('cat > "$1/$2"', [providerRoot, file], readFileSync(new URL(file, artworkFixtures)));
+  }
+  state("original");
+  stack.artwork = true;
+  await start(candidate, stack, libraries);
+  const search = run("disc-identification", "search", recordId, "--query", "Synthetic Artwork Feature", "--source", "local");
+  const match = search.local.candidates.find(({ title }) => title === "Synthetic Artwork Feature");
+  assert.ok(match);
+  run("disc-identification", "save", recordId, "--key", "synthetic-artwork-identify", "--json",
+    JSON.stringify({ expectedDecisionRevision: 0, candidate: match.selection }));
+  const options = run("artwork", "options", recordId);
+  assert.equal(options.options.length, 1);
+  const { media } = options.options[0];
+  assert.match(media.versionId, /^[a-f0-9]{64}$/u);
+  assert.equal(media.url, `/api/artwork/media/${media.versionId}`);
+  const pin = run("artwork", "select", recordId, "--key", "synthetic-artwork-pin", "--json", JSON.stringify({
+    expectedSubjectRevision: options.subjectRevision, expectedArtworkRevision: options.artworkRevision, versionId: media.versionId,
+  })).choice;
+  assert.deepEqual(pin, { kind: "poster", versionId: media.versionId });
+  const expectedMedia = { contentType: "image/png", sha256: createHash("sha256")
+    .update(readFileSync(new URL(poster, artworkFixtures))).digest("hex") };
+  state("offline");
+  await stop(candidate, stack, libraries);
+  await start(candidate, stack, libraries);
+  assert.deepEqual(run("artwork", "show", recordId).choice, pin);
+  assert.deepEqual(webJson(stack.running.web, media.url, { digest: true }), expectedMedia);
+  await stop(candidate, stack, libraries);
+
+  shell('rm "$1"', [`/data/artwork/v1/${media.versionId.slice(0, 2)}/${media.versionId}`]);
+  const { detectedDiscId, inspectionId } = JSON.parse(tools(candidate, data, libraries, "node",
+    ["--input-type=module", "-", "intake"], { input: fixture }));
+  // Keep the synthetic drive visible while the Archive Worker is stopped.
+  await start(candidate, stack, libraries, ["web"]);
+  const fallback = run("artwork", "options", recordId);
+  assert.equal(fallback.discovery.state, "provider_unavailable");
+  assert.equal(fallback.fallbackReason, "missing_file");
+  assert.deepEqual(fallback.choice, pin);
+  assert.deepEqual(webJson(stack.running.web, `/api/artwork/${recordId}?view=options`), fallback);
+  webJson(stack.running.web, media.url, { status: 404, digest: true });
+  const inspection = new URLSearchParams({ kind: "disc-inspections", id: inspectionId, view: "summary" });
+  assert.equal(webJson(stack.running.web, `/api/operations?${inspection}`).item.status, "completed");
+  const { archiveRequest } = run("submit-archive-request", "--detected-disc-id", detectedDiscId,
+    "--key", "synthetic-artwork-outage-archive", "--json", JSON.stringify({ inspectionId, previousRequestId: null }));
+  assert.equal(archiveRequest.status, "pending");
+  run("cancel-archive-request", "--archive-request-id", archiveRequest.id, "--key", "synthetic-artwork-outage-cancel");
+  state("changed");
+  const changed = run("artwork", "options", recordId);
+  assert.equal(changed.restoration.state, "different_bytes");
+  assert.deepEqual(changed.choice, pin);
+  webJson(stack.running.web, media.url, { status: 404, digest: true });
+  state("original");
+  const restored = run("artwork", "show", recordId);
+  assert.equal(restored.restoration.state, "restored");
+  assert.deepEqual(restored.choice, pin);
+  state("offline");
+  assert.deepEqual(webJson(stack.running.web, media.url, { digest: true }), expectedMedia);
+  await start(candidate, stack, libraries, ["notification-worker"]);
+  await stop(candidate, stack, libraries);
+  console.log("Verified pinned artwork after restart, outage, missing bytes and digest-matched restoration with ordinary intake.");
+}
+
 async function rehearse(prior, candidate) {
   const libraries = { originals: volume("originals"), movies: volume("movies") };
   const legacy = { data: volume("legacy"), running: {} };
   // Fresh named volumes are initialized as root, then all operations run as the image user.
-  docker(["run", "--rm", ...containerArgs("deployment-tools", legacy.data, libraries, { writeLibraries: true }),
-    "--user", "0:0", "--entrypoint", "chown", prior["deployment-tools"], "1000:1000", "/data", "/media/originals", "/media/movies"]);
+  ownFixtureVolumeRoots(prior, legacy.data, libraries, true);
   const ids = JSON.parse(tools(prior, legacy.data, libraries, "node", ["--input-type=module"],
     { input: fixture, writeLibraries: true }));
   await start(prior, legacy, libraries, ["web"]);
@@ -440,6 +542,7 @@ async function rehearse(prior, candidate) {
   console.log("Candidate migration passed. Injected offline verification failed. No-go restored the matched prior release.");
 
   const priorCopy = volume("prior-copy");
+  ownFixtureVolumeRoots(prior, priorCopy, libraries);
   restore(prior, priorCopy, libraries, snapshot);
   const live = { data: legacy.data, running: {} };
   const plan = stage(candidate, live, libraries, { interrupt: true });
@@ -461,15 +564,54 @@ async function rehearse(prior, candidate) {
   assert.equal(history.items[0].migration?.status, "linked");
   assert.deepEqual(webJson(live.running.web,
     `/api/archive-reviews/${ids.archiveId}/history?collection=legacy-selections&historyId=${ids.selectionId}`), history);
+  const forecast = plan.units.flatMap((unit) => unit.eligibility).find(({ archiveId }) => archiveId === ids.archiveId);
+  assert.equal(forecast?.replacement, "cataloging_incomplete");
+  const showReview = ["archive-review", "show", ids.archiveId];
+  const reviewPath = `/api/archive-reviews/${ids.archiveId}`;
+  const archiveReview = cli(candidate, live.data, libraries, showReview);
+  assert.deepEqual(archiveReview.encodingReadiness, forecast.readiness);
+  assert.deepEqual(webJson(live.running.web, reviewPath), archiveReview);
+  for (const historyGroup of ["not_encoded", "re_encode"]) {
+    const queue = cli(candidate, live.data, libraries, ["encode-queue", "--history-group", historyGroup,
+      "--encoding-profile-id", job.encodingProfileId]);
+    assert.deepEqual(queue.selections, []);
+    const queueQuery = new URLSearchParams({ historyGroup, encodingProfileId: job.encodingProfileId });
+    assert.deepEqual(webJson(live.running.web, `/api/encode-jobs?${queueQuery}`), queue);
+  }
+  const legacyMutation = cli(candidate, live.data, libraries,
+    ["catalog-review", "archive-only", ids.archiveId, "--key", "synthetic-retired-cli-review"], { expectedStatus: 2 });
+  assert.equal(legacyMutation.error?.code, "LEGACY_COMMAND_RETIRED");
+  const retiredReview = webJson(live.running.web, `/api/catalog-reviews/${ids.archiveId}`, {
+    body: { action: "archive_only", mutationKey: "synthetic-retired-http-review" }, status: 410,
+  });
+  assert.equal(retiredReview.error?.code, "LEGACY_CATALOG_REVIEW_RETIRED");
+  const { draftRevisionId } = archiveReview.cataloging;
+  assert.ok(draftRevisionId);
+  const staleInput = { bindingId: ids.selectionId, completedRevisionId: draftRevisionId,
+    encodingProfileId: job.encodingProfileId, outputPath: "/media/movies/synthetic-stale-binding.mkv" };
+  const staleCli = cli(candidate, live.data, libraries, ["encode-enqueue", "--key", "synthetic-stale-cli-binding",
+    "--binding-id", staleInput.bindingId, "--completed-revision-id", staleInput.completedRevisionId,
+    "--encoding-profile-id", staleInput.encodingProfileId, "--output-path", staleInput.outputPath], { expectedStatus: 2 });
+  assert.equal(staleCli.error?.code, "STALE_ENCODE_BINDING");
+  const staleHttp = webJson(live.running.web, "/api/encode-jobs", {
+    body: { ...staleInput, mutationKey: "synthetic-stale-http-binding" }, status: 409,
+  });
+  assert.equal(staleHttp.error?.code, staleCli.error.code);
+  assert.deepEqual(cli(candidate, live.data, libraries, showReview), archiveReview);
+  assert.deepEqual(legacyRows(candidate, live.data, libraries), baseline.rows);
   const jobHistory = cli(candidate, live.data, libraries, ["archive-review", "history", ids.archiveId,
     "--collection", "encode-jobs", "--history-id", ids.publishedJobId]);
   assert.equal(jobHistory.count, 1);
+  const jobHistoryPath = `/api/archive-reviews/${ids.archiveId}/history?collection=encode-jobs&historyId=${ids.publishedJobId}`;
+  assert.deepEqual(webJson(live.running.web, jobHistoryPath), jobHistory);
 
   await repairForward(candidate, live, libraries, ids, 0, baseline);
   await repairForward(candidate, live, libraries, ids, 1, baseline);
   assert.deepEqual(cli(candidate, live.data, libraries, ["archive-review", "history", ids.archiveId,
     "--collection", "encode-jobs", "--history-id", ids.publishedJobId]), jobHistory);
+  assert.deepEqual(webJson(live.running.web, jobHistoryPath), jobHistory);
   await stop(candidate, live, libraries);
+  await verifyArtwork(candidate, live, libraries, ids.artworkRecordId);
   assert.equal(libraryDigests(candidate, live.data, libraries), baseline.digests);
 }
 
