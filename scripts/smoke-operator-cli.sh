@@ -5,11 +5,13 @@ set -eu
 script_directory="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 repository_root="$(CDPATH= cd -- "$script_directory/.." && pwd)"
 project_name="rip-dvd-cli-smoke-$$"
+rescue_fixture_image="$project_name-rescue-fixture"
 temporary_directory="$(mktemp -d "${TMPDIR:-/tmp}/rip-dvd-cli-smoke.XXXXXX")"
 
 cleanup() {
   docker compose --project-name "$project_name" --profile maintenance \
     down --volumes --remove-orphans >/dev/null 2>&1 || true
+  docker image rm "$rescue_fixture_image" >/dev/null 2>&1 || true
   rm -rf "$temporary_directory"
 }
 trap cleanup EXIT HUP INT TERM
@@ -267,6 +269,84 @@ printf '%s\n' "$movie_result" | assert_json_fields 'error.code=CATALOG_SOURCE_IN
 
 archive_review_list="$(invoke archive-review list --limit 1)"
 printf '%s\n' "$archive_review_list" | assert_json_fields 'schemaVersion=1' 'view=needs_review'
+
+# Use the authored DVD fixture so the installed CLI runs its native inspector.
+# Only the fixture writer gets write access to this project's originals volume.
+docker build --target handbrake-dvd-scan-test --tag "$rescue_fixture_image" --file docker/runtime.Dockerfile .
+docker run --rm --user root --entrypoint cp \
+  --mount "type=volume,source=${project_name}_rip-dvd-originals,target=/media/originals" \
+  "$rescue_fixture_image" /tmp/saved-dvd-rescue-fixtures/proved.iso /media/originals/synthetic-installed-rescue.iso
+
+handoff_archive="$(docker compose --project-name "$project_name" --profile maintenance run --rm --no-deps --no-TTY \
+  --entrypoint node operator-cli --input-type=module <<'JAVASCRIPT'
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createLegacySidecarDataAccess } from './apps/operator-cli/node_modules/@rip-dvd/data-access/dist/legacy-sidecars.js';
+import { loadConfig } from './apps/operator-cli/node_modules/@rip-dvd/config/dist/index.js';
+const config = loadConfig();
+const access = createLegacySidecarDataAccess(config);
+try {
+  const archivePath = join(config.originalsLibraryPath, 'synthetic-installed-rescue.iso');
+  const bytes = readFileSync(archivePath);
+  const sectorSizeBytes = 2048;
+  const totalSectorCount = bytes.length / sectorSizeBytes;
+  const sourceSha256 = createHash('sha256').update(bytes).digest('hex');
+  const fingerprint = 'sha256:' + sourceSha256;
+  const drive = access.catalog.upsertOpticalDrive({ devicePath: '/dev/synthetic-installed-rescue', isPresent: true });
+  const disc = access.catalog.registerDetectedDisc({ opticalDriveId: drive.id, discKind: 'dvd', fingerprint, sizeBytes: bytes.length });
+  access.catalog.updateDetectedDiscStatus(disc.id, 'scanned');
+  const request = access.archiveRequests.create({ detectedDiscId: disc.id });
+  const archive = access.catalog.createOriginalDiscArchive({ detectedDiscId: disc.id, discKind: 'dvd', archiveFormat: 'iso',
+    archivePath, fingerprint, sizeBytes: bytes.length });
+  const archiveId = archive.id;
+  const archiveJobId = 'synthetic-installed-rescue-job';
+  const sqlite = new DatabaseSync(config.databasePath);
+  try {
+    sqlite.prepare("UPDATE archive_requests SET status = 'fulfilled', fulfilled_at = 2000, updated_at = 2000 WHERE id = ?")
+      .run(request.id);
+    sqlite.prepare(`INSERT INTO archive_jobs
+      (id, archive_request_id, detected_disc_id, original_disc_archive_id, attempt_ordinal, status,
+       last_progress_at, started_at, completed_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 1, 'completed', 2000, 1000, 2000, 1000, 2000)`)
+      .run(archiveJobId, request.id, disc.id, archiveId);
+  } finally {
+    sqlite.close();
+  }
+  const bitmap = Buffer.alloc(Math.ceil(totalSectorCount / 8));
+  bitmap[0] = 1; // Sector zero in the authored fixture is zero fill.
+  const rescueMapJson = JSON.stringify({
+    schemaVersion: 1, archiveRequestId: request.id, fingerprint,
+    declaredByteCount: bytes.length, sectorSizeBytes, totalSectorCount, imageFilesystemIdentity: '1:2',
+    recoveryPolicyVersion: 'dvd-recovery-v1',
+    recoveryProtocol: { protocolVersion: 1, declaredByteCount: bytes.length, recoveredByteCount: bytes.length - sectorSizeBytes,
+      recoveryPolicyVersion: 'dvd-recovery-v1', badSectorCount: 1, badAreaCount: 1, badSectorBitmapHex: bitmap.toString('hex') },
+  });
+  const rescueMapSha256 = createHash('sha256').update(rescueMapJson).digest('hex');
+  process.stdout.write(JSON.stringify({
+    action: 'handoff_saved_rescue_approval',
+    evidence: { schemaVersion: 1, archiveId, archiveJobId, sourceSha256, rescueMapJson, rescueMapSha256 },
+    approval: { accepted: true, operator: 'Synthetic Operator', sourceSha256, rescueMapSha256,
+      selections: [{ titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1 }] },
+  }));
+} finally {
+  access.close();
+}
+JAVASCRIPT
+)"
+handoff_file="$temporary_directory/synthetic-handoff.json"
+printf '%s\n' "$handoff_archive" > "$handoff_file"
+handoff_archive_id="$(node -p 'require(process.argv[1]).evidence.archiveId' "$handoff_file")"
+handoff_result="$(invoke archive-review commit "$handoff_archive_id" --key synthetic-installed-approval --file "$handoff_file")"
+printf '%s\n' "$handoff_result" | assert_json_fields 'rescue.inspection.paths.0.state=proved' \
+  'decisions.length=1' 'decisions.0.selection.titleNumber=1' 'decisions.0.selection.chapterEnd=1'
+test "$(invoke archive-review commit "$handoff_archive_id" --key synthetic-installed-approval --file "$handoff_file")" = "$handoff_result"
+handoff_decision_id="$(printf '%s\n' "$handoff_result" | node -pe 'JSON.parse(require("node:fs").readFileSync(0)).decisions[0].id')"
+invoke archive-review history "$handoff_archive_id" --collection committed-outcomes --history-id "$handoff_decision_id" |
+  assert_json_fields "items.0.outcome.decisions.0.id=$handoff_decision_id"
+invoke archive-review show "$handoff_archive_id" | assert_json_fields 'archive.integrity=unknown' 'cataloging.completedRevisionId=null'
+invoke inspect encode-jobs | assert_json_fields 'items.length=0'
 
 archiving_default="$(invoke archiving-settings get)"
 printf '%s\n' "$archiving_default" | assert_json_fields \

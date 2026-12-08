@@ -2,13 +2,14 @@ import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import type { DiscSelection, OriginalDiscArchiveId } from "../types.js";
-import { savedDvdRescueAcceptanceOperation, savedDvdRescueOperation } from "./saved-dvd-rescue-store.js";
+import { savedDvdRescueAcceptanceOperation, savedDvdRescueHandoffOperation, savedDvdRescueOperation } from "./saved-dvd-rescue-store.js";
 import { discSelections, encodeJobs, legacyCatalogSelectionLinks, mutationInvocations } from "./schema.js";
 
 type Reader = Pick<ReturnType<typeof drizzle>, "select">;
 
 const archiveOperations = [
   "archive_review.archive_only", "archive_review.reopen", savedDvdRescueOperation, savedDvdRescueAcceptanceOperation,
+  savedDvdRescueHandoffOperation,
   "archive_review.confirm_legacy_review", "archive_review.queue_replacements",
   "catalog_review.archive_only", "catalog_review.reopen", "disc_selection.create",
   "disc_selection.update", "disc_selection.repair", "disc_selection.correct", "disc_selection.delete",
@@ -45,7 +46,12 @@ export function createLegacyCatalogHistory(reader: Reader) {
           sql`json_extract(${outcome}, '$.id') = ${historyId}`,
           sql`json_extract(${outcome}, '$.choiceId') = ${historyId}`,
           sql`json_extract(${outcome}, '$.decision.id') = ${historyId}`,
-          and(eq(operation, savedDvdRescueOperation), sql`json_extract(${outcome}, '$.rescue.id') = ${historyId}`),
+          and(inArray(operation, [savedDvdRescueOperation, savedDvdRescueHandoffOperation]),
+            sql`json_extract(${outcome}, '$.rescue.id') = ${historyId}`),
+          and(eq(operation, savedDvdRescueHandoffOperation), sql`exists (
+            select 1 from json_each(${outcome}, '$.decisions') as decision
+            where json_extract(decision.value, '$.id') = ${historyId}
+          )`),
           sql`json_extract(${outcome}, '$.discSelection.id') = ${historyId}`,
           and(eq(operation, "mapping_proposal.episodic"), sql`exists (
             select 1 from json_each(${outcome}, '$.episodes') as episode

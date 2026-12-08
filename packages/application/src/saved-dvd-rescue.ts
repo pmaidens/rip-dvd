@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { constants, fstatSync } from "node:fs";
 import { open } from "node:fs/promises";
 
-import { createSavedRescueDamageReader, proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity, savedRescueDamageImpact, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
+import {
+  createSavedRescueDamageReader, proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity,
+  savedRescueDamageImpact, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId,
+  type SavedDvdRescueEvidence, type SavedDvdRescueInspection, type SavedDvdRescueRecord,
+} from "@rip-dvd/data-access";
 
 
 import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
@@ -64,7 +68,14 @@ export async function commitSavedDvdRescue(
   if (previewToken !== tokenFor(id, expected, evidenceDigest)) {
     throw new ArchiveReviewError("STALE_ARCHIVE_REVIEW", "The saved source or its rescue evidence changed. Preview again.");
   }
-  const path = archive.archivePath;
+  return verifySavedDvdRescue(archive.archivePath, evidence, expected.sourceRevision, getOriginals, (verified, assertCurrentFile) =>
+    access.savedDvdRescue.record(key, id, previewToken, evidenceDigest, expected, verified, assertCurrentFile));
+}
+
+export async function verifySavedDvdRescue<Result>(
+  path: string, evidence: SavedDvdRescueEvidence, sourceRevision: string, getOriginals: (() => string) | undefined,
+  commit: (verified: SavedDvdRescueRecord, assertCurrentFile: () => void) => Result,
+) {
   const changed = () => new ArchiveReviewError("RESCUE_SOURCE_MISMATCH", "The saved ISO does not match the retained rescue's SHA-256 and extent.");
   // These legacy publications have no checkpoint and cannot enter Archive Recovery.
   // Keep the same regular file open for hashing and navigation and recheck its
@@ -108,8 +119,7 @@ export async function commitSavedDvdRescue(
     assertCurrentFile();
     const inspection = await inspectSavedDvdRescue(file.fd, evidence.rescueMap.totalSectorCount);
     verifyObservation(evidence.playbackObservation, inspection);
-    return access.savedDvdRescue.record(key, id, previewToken, evidenceDigest, expected,
-      { evidence, sourceRevision: expected.sourceRevision, fileIdentity: identity, inspection }, assertCurrentFile);
+    return commit({ evidence, sourceRevision, fileIdentity: identity, inspection }, assertCurrentFile);
   } finally {
     await file.close();
   }

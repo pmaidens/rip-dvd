@@ -12613,7 +12613,7 @@ export function createDataAccessInternal(
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
     readArchivePlayback: (id, reader) => archivePlayback.read(id, reader),
     retainArchivePlayback: (transaction, id, timestamp, previous) => archivePlayback.retain(transaction, id, timestamp, previous),
-    materializeUnaffectedRescue: materializeSavedRescue,
+    materializeSavedRescue,
   });
   function materializeSavedRescue(transaction: CatalogTransaction, id: OriginalDiscArchiveId, timestamp: Date, bindingId?: string) {
     if (bindingId === undefined && !transaction.select({ id: savedDvdRescueReviews.id }).from(savedDvdRescueReviews)
@@ -12623,7 +12623,7 @@ export function createDataAccessInternal(
       const rescue = source.savedRescueByBinding?.get(item.id);
       if (!rescue || source.ambiguousSelectionBindings.has(item.id) || !source.selectionSourcesByBinding.has(item.id)) return false;
       return bindingId === undefined
-        ? item.readinessReasons.length === 0 && savedRescueDamageImpact(rescue.damage) === "unaffected"
+        ? item.readinessReasons.length === 0 && (rescue.acceptance !== null || savedRescueDamageImpact(rescue.damage) === "unaffected")
         : item.id === bindingId;
     });
     if (bindings.length === 0 && bindingId !== undefined) {
@@ -12637,7 +12637,8 @@ export function createDataAccessInternal(
     }));
     const selections = materializeBindings(transaction, archive, inputs, source.selectionSourcesByBinding, timestamp);
     const automaticRescueSelections = bindingId === undefined ? new Map(inputs
-      .filter(({ replacementDiscSelectionId }) => replacementDiscSelectionId === null)
+      .filter(({ bindingId, replacementDiscSelectionId }) => replacementDiscSelectionId === null &&
+        !source.savedRescueByBinding?.get(bindingId)?.acceptance)
       .map(({ bindingId }) => [bindingId, selections.get(bindingId)!])) : undefined;
     archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: bindings }, automaticRescueSelections);
   }

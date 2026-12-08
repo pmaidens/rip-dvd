@@ -248,7 +248,7 @@ export { suggestedMediaOutputRelativePath } from "./media-output-name.js";
 
 export type {
   SavedDvdRescueAcceptance, SavedDvdRescueBindingSource, SavedDvdRescueDamage, SavedDvdRescueEvidence, SavedDvdRescueInspection,
-  SavedDvdRescuePath, SavedDvdRescueSourceRanges,
+  SavedDvdRescuePath, SavedDvdRescueRecord, SavedDvdRescueSelection, SavedDvdRescueSourceRanges,
 } from "./saved-dvd-rescue.js";
 export { currentSavedRescueFileIdentity, openSavedRescueSource, savedRescueFileIdentity, SavedRescueSourceChangedError } from "./saved-dvd-rescue-file.js";
 export { createSavedRescueDamageReader, proveSavedRescueMapping } from "./saved-dvd-rescue-playback.js";
