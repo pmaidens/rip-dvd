@@ -278,14 +278,22 @@ mapping proves that an approved selection is unaffected, the handoff retains
 the prior approval with a `not_required` outcome. Encoding uses the automatic
 eligibility rules for that selection. [CLI handoff example](../../apps/operator-cli/README.md#record-approval-after-manual-publication)
 
+An acceptance covers proved chapter selections within the reviewed bounds on
+the same playback path and angle while the verified ISO and rescue evidence
+remain current. Catalog edits preserve that coverage. A wider range or a
+different path, angle, or evidence receipt requires applicable approval for
+known overlap or incomplete mapping. Archive Review shows the current selection
+alongside its reviewed bounds or explains the missing coverage.
+
 Selections with complete mapping and zero overlap appear in the Encoding picker
 and `encode-queue` as soon as the saved rescue and completed Catalog establish
-the binding and the archive is open for review. Accepted selections within
-the approved range on the same saved path and angle appear there too.
-Pass the binding and completed revision to `encode-resolve`.
-When approvals for different ranges cover the same binding, the range
-approved first remains applicable. A later approval of that same range
-supersedes its earlier decision.
+the binding and the archive is open for review. These selections use their
+source proof independently of any overlapping approval. When approvals for
+different ranges cover the same binding, the range approved first remains
+applicable. A later approval of that same range supersedes its earlier
+decision. On upgrade, Rip DVD creates missing Disc Selections for already
+completed Catalog revisions from the same saved review evidence. Pass the
+binding and current completed revision to `encode-resolve`.
 Use its `expectedSourceDecision` JSON with `--source-decision` when enqueueing
 or requeueing. Enqueue, requeue, and worker claim check the current Catalog
 binding, saved source, and eligibility. Claim verifies the ISO checksum.
@@ -293,8 +301,8 @@ The worker passes the verified ISO descriptor to the subtitle scan and
 encode and checks the file throughout the read. For unaffected chapter
 ranges, the subtitle scan uses the same preview count as the encode so a
 single preview outside the selection cannot prevent it from starting.
-Output inspection retains
-the source evidence, playback selection, and any acceptance separately from validation.
+The claim and output inspection retain the actual chapter range, source
+evidence, and any covering acceptance alongside independent validation.
 Complete validation failures follow the existing failed-output Keep rules.
 
 ## Archive Review and encoding admission

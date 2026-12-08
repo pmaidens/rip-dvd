@@ -202,8 +202,10 @@ export function ArchiveReviewSavedRescue({
             ? <>{`Compatible with title ${mapping.titleNumber}, angle ${mapping.effectiveAngle}, chapters ${mapping.chapterStart}–${mapping.chapterEnd}`}
               <RescueDamage damage={mapping.damage} />
               {mapping.damageImpact === "unaffected" && mapping.blockingReasons.length === 0 && <> · Eligible for Encoding</>}
-              {mapping.acceptance && <> · Title Damage Acceptance recorded by {mapping.acceptance.operator}</>}
-              <RescueIntersections damage={mapping.damage} /></>
+              {mapping.acceptance && <> · Title Damage Acceptance recorded by {mapping.acceptance.operator}
+                {" · "}Reviewed chapters {mapping.acceptance.selection.chapterStart}–{mapping.acceptance.selection.chapterEnd}</>}
+              <RescueIntersections damage={mapping.damage} />
+              {mapping.blockingReasons.map(({ code, message }) => <p key={code}>{message}</p>)}</>
             : mapping.reason.message}
         </li>)}</ul>
       </>}

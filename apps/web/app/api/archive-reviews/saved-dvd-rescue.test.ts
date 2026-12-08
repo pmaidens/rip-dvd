@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
 import {
-  completeSyntheticSavedRescueCatalog, nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector,
+  completeSyntheticSavedRescueCatalog, correctSyntheticSavedRescueCatalog, nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector,
 } from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
 import { createEncodeJobsRoute } from "../encode-jobs/route";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
@@ -208,6 +208,135 @@ it.each([false, true])("uses the same saved rescue Encoding decision over HTTP a
     const changed = await enqueue("synthetic-parity-changed");
     expect(changed.status).toBe(409);
     expect(await changed.json()).toEqual((await enqueueCli("synthetic-parity-changed")).result);
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
+it.each(["whole title", "chapter range"] as const)("shares approval coverage for a %s between HTTP and the JSON CLI", async (scope) => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath, undefined,
+      { titleChapters: [2, 4] });
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true, secondChapters: 4 });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    completeSyntheticSavedRescueCatalog(access, movie);
+    const changeRange = (chapterStart: number, chapterEnd: number, key: string) => {
+      const binding = access.archivePlayback.read(id).items.find(({ mapping }) => mapping.role === "bonus_feature")!;
+      const { source: { layoutTitleId }, mappingId, mediaItemId } = binding.mapping;
+      return correctSyntheticSavedRescueCatalog(cli, access, movie, [
+        { action: "remove_disposition", layoutTitleId, mappingId },
+        { action: "map", role: "bonus_feature", source: { kind: "chapter_range", layoutTitleId, chapterStart, chapterEnd },
+          target: { mediaItemId } },
+      ], key);
+    };
+    if (scope === "chapter range") await changeRange(2, 3, "synthetic-parity-reviewed-range");
+    const profile = access.encodingProfiles.create({ key: "synthetic-rescue-parity", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const origin = "http://operator.example";
+    const request = (path: string, body: unknown) => new Request(origin + path, { method: "POST",
+      headers: { Origin: origin, Host: "operator.example", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const archivePathname = `/api/archive-reviews/${id}`;
+    const archiveCli = (verb: string, body: unknown, key?: string) =>
+      cli.run(["archive-review", verb, id, "--stdin", ...(key ? ["--key", key] : [])], undefined, JSON.stringify(body));
+    const importInput = { action: "record_saved_rescue", evidence };
+    const importPreview = (await archiveCli("preview", importInput)).result as { previewToken: string };
+    expect(await archiveCli("commit", { ...importInput, previewToken: importPreview.previewToken, acknowledge: true }, "synthetic-parity-rescue"))
+      .toMatchObject({ exitCode: 0 });
+    const initial = access.archivePlayback.read(id).items.find(({ mapping }) => mapping.role === "bonus_feature")!;
+    const input = { action: "accept_saved_rescue_title_damage", mappingId: initial.mapping.mappingId,
+      operator: "Synthetic Operator", observedPlaybackDamage: true };
+    const post = (verb: "preview" | "commit", body: unknown) => archiveReviewDecisionRoute(
+      request(`${archivePathname}/${verb === "preview" ? "preview" : "decisions"}`, body), id, verb,
+      () => access, () => origin, () => cli.mediaLibraryPath, () => cli.originalsLibraryPath);
+    const preview = await post("preview", input);
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json();
+    expect(previewBody).toEqual((await archiveCli("preview", input)).result);
+    const confirmed = { ...input, previewToken: previewBody.previewToken, acknowledge: true };
+    const key = "synthetic-parity-acceptance";
+    const accepted = await post("commit", { ...confirmed, mutationKey: key });
+    expect(accepted.status).toBe(200);
+    const acceptance = await accepted.json();
+    expect(acceptance).toEqual((await archiveCli("commit", confirmed, key)).result);
+    const showParity = async () => {
+      const response = await readArchiveReviewRoute(new Request(origin + archivePathname), { view: "show", id },
+        () => access, () => cli.originalsLibraryPath);
+      expect(response.status).toBe(200);
+      const review = await response.json();
+      expect(review).toEqual((await cli.run(["archive-review", "show", id])).result);
+      return review;
+    };
+    await changeRange(2, 2, "synthetic-parity-narrower-range");
+    const narrowed = await showParity();
+    expect(narrowed.rescue.mappings).toMatchObject([
+      { titleNumber: 1, acceptance: null, blockingReasons: [{ code: "TITLE_DAMAGE_REVIEW_REQUIRED", message: expect.stringMatching(/path and angle/) }] },
+      { titleNumber: 2, chapterStart: 2, chapterEnd: 2, acceptance: acceptance.decision, blockingReasons: [] },
+    ]);
+    const [feature, extra] = access.archivePlayback.read(id).items;
+    const completed = await correctSyntheticSavedRescueCatalog(cli, access, movie, [
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.mapping.source.layoutTitleId },
+        target: { identifiedMovie: true }, label: "Synthetic HTTP edit" },
+    ], "synthetic-parity-unrelated-change");
+    const edited = await showParity();
+    expect(edited.rescue).toMatchObject({ completedRevisionId: completed.id, mappings: expect.arrayContaining([
+      expect.objectContaining({ titleNumber: 2, acceptance: acceptance.decision, blockingReasons: [] }),
+    ]) });
+    const updated = access.archivePlayback.read(id).items.find(({ mapping }) => mapping.mappingId === extra!.mapping.mappingId)!;
+    const pair = { bindingId: updated.id, completedRevisionId: completed.id };
+    const pairArgs = ["--binding-id", pair.bindingId, "--completed-revision-id", pair.completedRevisionId];
+    const profileArgs = ["--encoding-profile-id", profile.id];
+    const resolved = (await cli.run(["encode-resolve", ...profileArgs, ...pairArgs])).result as {
+      resolvedBindings: [{ current: { expectedSourceDecision: unknown } }];
+    };
+    const expectedSourceDecision = resolved.resolvedBindings[0].current.expectedSourceDecision;
+    const outputPath = join(cli.mediaLibraryPath, "synthetic-http-rescue.mkv");
+    const enqueue = (mutationKey: string, binding = pair, decision = expectedSourceDecision) => createEncodeJobsRoute(request("/api/encode-jobs",
+      { ...binding, mutationKey, outputPath, ...(decision ? { expectedSourceDecision: decision } : {}), encodingProfileId: profile.id }),
+    () => access, () => ({ ...cli, webTrustedOrigin: origin }));
+    const enqueueCli = (mutationKey: string, binding = pair, decision = expectedSourceDecision) => cli.run([
+      "encode-enqueue", "--binding-id", binding.bindingId, "--completed-revision-id", binding.completedRevisionId, ...profileArgs,
+      "--key", mutationKey, "--output-path", outputPath, ...(decision ? ["--source-decision", JSON.stringify(decision)] : []),
+    ]);
+    const scheduled = await enqueue("synthetic-parity-encode");
+    expect(scheduled.ok).toBe(true);
+    const cliScheduled = await enqueueCli("synthetic-parity-encode");
+    expect(cliScheduled).toMatchObject({ exitCode: 0, result: await scheduled.json() });
+    if (scope === "chapter range") {
+      await changeRange(1, 3, "synthetic-parity-expanded-range");
+      const expanded = await showParity();
+      expect(expanded.rescue.mappings).toEqual(expect.arrayContaining([
+        expect.objectContaining({ titleNumber: 2, acceptance: null, blockingReasons: [
+          expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED", message: expect.stringMatching(/extends beyond/) }),
+        ] }),
+      ]));
+      const expandedBinding = { bindingId: expanded.rescue.mappings.find(({ titleNumber }: { titleNumber: number }) => titleNumber === 2).bindingId,
+        completedRevisionId: expanded.rescue.completedRevisionId };
+      const refused = await enqueue("synthetic-parity-expand", expandedBinding, null);
+      expect(refused.status).toBe(409);
+      const rejection = await refused.json();
+      expect(rejection).toMatchObject({ error: { code: "TITLE_DAMAGE_REVIEW_REQUIRED" } });
+      expect(rejection).toEqual((await enqueueCli("synthetic-parity-expand", expandedBinding, null)).result);
+    } else {
+      const updatedEvidence = { ...importInput, evidence: { ...evidence,
+        playbackObservation: { ...evidence.playbackObservation, sampleDecode: "failed" } } };
+      const refreshed = (await archiveCli("preview", updatedEvidence)).result as { previewToken: string };
+      expect(await archiveCli("commit", { ...updatedEvidence, previewToken: refreshed.previewToken, acknowledge: true },
+        "synthetic-parity-new-evidence")).toMatchObject({ exitCode: 0 });
+      expect((await showParity()).rescue.mappings).toEqual(expect.arrayContaining([
+        expect.objectContaining({ titleNumber: 2, chapterStart: 2, chapterEnd: 2, acceptance: null, blockingReasons: [
+          expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED", message: expect.stringMatching(/earlier saved rescue evidence/) }),
+        ] }),
+      ]));
+    }
+    writeFileSync(archivePath, Buffer.alloc(bytes.length, 7));
+    const changed = await enqueue("synthetic-parity-changed");
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toEqual((await enqueueCli("synthetic-parity-changed")).result);
+    expect((await showParity()).rescue).toMatchObject({ state: "stale", reason: { code: "RESCUE_SOURCE_CHANGED" } });
   } finally {
     vi.unstubAllEnvs();
     access.close();
