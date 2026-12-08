@@ -1,15 +1,52 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type ExecFileSyncOptions } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 
+import { createNodeDvdSubtitleScanner } from "../src/dvd-subtitle-scanner.js";
 import { createHandBrakeSubtitleProvenanceParser } from "../src/handbrake-subtitle-provenance.js";
 import { createNodeEncodeOutputValidator } from "../src/encode-output-validator.js";
 import { syntheticBitmapSubtitle } from "./browser-rendition-media.test-support.js";
 
 function run(executable: string, args: string[]) {
   return execFileSync(executable, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024, stdio: "pipe" });
+}
+
+function dvdWithLargeCaptions(directory: string): string {
+  const options: ExecFileSyncOptions = {
+    cwd: directory, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, stdio: "pipe",
+    env: { ...process.env, VIDEO_FORMAT: "NTSC" },
+  };
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=s=720x480:r=30000/1001",
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "6",
+    "-target", "ntsc-dvd", "-threads", "1", "video.mpg"], options);
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
+    "color=black:s=160x32,drawbox=x=4:y=4:w=152:h=24:color=white:t=fill",
+    "-frames:v", "1", "-threads", "1", "subtitle.png"], options);
+
+  // The English large-caption track has a forced cue so search can select it
+  // without relying on relative hit counts on this short DVD. The French
+  // track has the same display type and stays outside the search.
+  let video = readFileSync(join(directory, "video.mpg"));
+  for (const [track, cueCount] of [20, 1, 1].entries()) {
+    const cues = Array.from({ length: cueCount }, (_, cue) => {
+      const start = 0.5 + cue * 0.25;
+      const forced = track === 1 ? ' force="yes"' : "";
+      return `<spu start="00:00:0${start.toFixed(3)}" end="00:00:0${(start + 0.1).toFixed(3)}" image="subtitle.png" xoffset="280" yoffset="400"${forced} />`;
+    });
+    writeFileSync(join(directory, "subtitles.xml"), `<subpictures><stream>${cues.join("")}</stream></subpictures>`);
+    video = Buffer.from(execFileSync("spumux", ["-s", String(track), "subtitles.xml"], { ...options, input: video }));
+  }
+  writeFileSync(join(directory, "subtitled.mpg"), video);
+  writeFileSync(join(directory, "dvd.xml"),
+    '<dvdauthor dest="dvd"><vmgm /><titleset><titles><video format="ntsc" aspect="4:3" />'
+    + '<audio lang="en" /><subpicture lang="en" /><subpicture lang="en" content="large_cc" />'
+    + '<subpicture lang="fr" content="large_cc" /><pgc><vob file="subtitled.mpg" /></pgc>'
+    + '</titles></titleset></dvdauthor>');
+  execFileSync("dvdauthor", ["-x", "dvd.xml"], options);
+  execFileSync("genisoimage", ["-quiet", "-udf", "-dvd-video", "-V", "SYNTHETIC", "-o", "source.iso", "dvd"], options);
+  return join(directory, "source.iso");
 }
 
 // Generate VobSub with FFmpeg, then change its SPU display-start command to
@@ -87,7 +124,8 @@ it.runIf(process.env.RIP_DVD_TEST_HANDBRAKE_SUBTITLE_MEDIA === "true")(
         ];
         const provenance = parser.finish(expectedVobSubStreams);
         expect(provenance).toHaveLength(scenario.outputs);
-        expect(provenance[0]).toEqual({ sourceTrackNumber: 2, kind: scenario.kind, forcedOnly: scenario.forcedOnly, default: scenario.defaultTrack });
+        expect(provenance[0]).toEqual({ sourceTrackNumber: 2, kind: scenario.kind, selectedBySearch: true,
+          forcedOnly: scenario.forcedOnly, default: scenario.defaultTrack });
         const probe = JSON.parse(run("ffprobe", ["-v", "error", "-select_streams", "s", "-count_packets",
           "-show_entries", "stream=nb_read_packets:stream_disposition=default,forced", "-of", "json", output]));
         expect(probe.streams).toHaveLength(scenario.outputs);
@@ -101,6 +139,72 @@ it.runIf(process.env.RIP_DVD_TEST_HANDBRAKE_SUBTITLE_MEDIA === "true")(
           { expectedVobSubStreams, vobSubProvenance: provenance, expectedDurationSeconds: 9 }))
           .resolves.toMatchObject({ decode: { completed: true } });
       }
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
+    }
+  }, 120_000,
+);
+
+it.runIf(process.env.RIP_DVD_TEST_HANDBRAKE_SUBTITLE_MEDIA === "true")(
+  "restores a DVD VobSub title dropped by Foreign Audio Search without changing its packets or flags",
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), "synthetic-dvd-subtitles-"));
+    try {
+      const source = dvdWithLargeCaptions(directory);
+      const output = join(directory, "output.mkv");
+      const signal = new AbortController().signal;
+      const scanner = createNodeDvdSubtitleScanner({
+        runCommand: async (_, args) => ({ stdout: run("HandBrakeCLI", args.slice(args.indexOf("--no-dvdnav"))) }),
+      });
+      const title = "Closed Caption, Large Type";
+      const expectedVobSubStreams = await scanner.scan(source, 1, signal);
+      expect(expectedVobSubStreams).toEqual([
+        { sourceTrackNumber: 1, languageCode: "eng", title: null },
+        { sourceTrackNumber: 2, languageCode: "eng", title },
+        { sourceTrackNumber: 3, languageCode: "fra", title },
+      ]);
+      const encoded = spawnSync("HandBrakeCLI", ["--no-dvdnav", "-t", "1", "--min-duration", "0",
+        "-i", source, "-o", output, "--format", "av_mkv", "--preset", "HQ 480p30 Surround",
+        "--all-subtitles", "--subtitle-burned=none"], { encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
+      expect(encoded.status, encoded.stderr).toBe(0);
+      const scanEvidence = encoded.stderr.split("\n").filter((line) => /hits \(|subtitle candidate/.test(line));
+      expect(scanEvidence).toEqual(expect.arrayContaining([
+        expect.stringMatching(/Subtitle track 1 \(id 0x21bd\) .*: 1 hits \(1 forced\)$/),
+        expect.stringContaining("Found a subtitle candidate with id 0x21bd (contains forced subs)"),
+      ]));
+      const finalPass = encoded.stderr.split("Starting Task: Encoding Pass").at(-1)!;
+      expect(finalPass).toMatch(/subtitle track 1, .*\(track 1, id 0x21bd, Picture\).*\n\[\d\d:\d\d:\d\d\]\s+\* subtitle track 2,/);
+      const parser = createHandBrakeSubtitleProvenanceParser();
+      parser.push(encoded.stderr);
+      const vobSubProvenance = parser.finish(expectedVobSubStreams);
+      expect(vobSubProvenance.map((track) => [track.sourceTrackNumber, track.kind])).toEqual([
+        [2, "source"], [1, "source"], [3, "source"],
+      ]);
+      expect(vobSubProvenance[0]).toMatchObject({ selectedBySearch: true, forcedOnly: true, default: true });
+      const probe = () => JSON.parse(run("ffprobe", ["-v", "error", "-select_streams", "s", "-count_packets",
+        "-show_entries", "stream=nb_read_packets:stream_tags=language,title:stream_disposition=default,forced",
+        "-of", "json", output])).streams;
+      const before = probe();
+      expect(before).toEqual([
+        { nb_read_packets: "1", tags: { language: "eng" }, disposition: { default: 1, forced: 1 } },
+        { nb_read_packets: "20", tags: { language: "eng" }, disposition: { default: 0, forced: 0 } },
+        { nb_read_packets: "1", tags: { language: "fre", title }, disposition: { default: 0, forced: 0 } },
+      ]);
+      const packetHashes = () => {
+        const { packets }: { packets: { stream_index: number; data_hash: string }[] } = JSON.parse(run("ffprobe", [
+          "-v", "error", "-select_streams", "s", "-show_packets", "-show_data_hash", "sha256",
+          "-show_entries", "packet=stream_index,data_hash", "-of", "json", output,
+        ]));
+        return packets.sort((first, second) => first.stream_index - second.stream_index);
+      };
+      const originalPackets = packetHashes();
+      await expect(createNodeEncodeOutputValidator().prepareAndValidate(output, signal,
+        { expectedVobSubStreams, vobSubProvenance, expectedDurationSeconds: 6 }))
+        .resolves.toMatchObject({ decode: { completed: true } });
+      expect(probe()).toEqual([
+        { ...before[0], tags: { ...before[0].tags, title } }, before[1], before[2],
+      ]);
+      expect(packetHashes()).toEqual(originalPackets);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }

@@ -12,16 +12,21 @@ A non-filtered search selection preserves a complete source, including when
 HandBrake clears the filter after finding no forced hits. A filtered selection
 preserves a complete source only when positive forced hits equal total hits.
 A partial search result is additional and cannot replace its complete source.
-Source count, language and title checks apply before empty-stream cleanup.
-Cleanup needs a successful complete packet-count probe, preserves retained
-container flags, and validates the remux against the original source mapping
-after indexes change.
+
+HandBrake replaces the search candidate's subtitle configuration and drops its
+name. When the final encode log and scan statistics identify the search
+output and it contains packets, the worker can restore its missing title from
+the DVD scan. It checks source count, mapping, language, disposition and other
+titles first. A conflicting title fails validation. The worker requires a
+complete packet count before stream-copying the output, and it removes any empty
+VobSub streams in the same remux. It preserves the retained subtitle flags and
+checks the remuxed tracks against the source mapping, title expectations and
+packet coverage rules.
 
 The pinned behavior is in HandBrake's
-[scan and sanitization](https://github.com/HandBrake/HandBrake/blob/1.9.2/libhb/work.c#L900-L1059),
-[default selection](https://github.com/HandBrake/HandBrake/blob/1.9.2/libhb/muxavformat.c#L784-L803)
-and [container flags](https://github.com/HandBrake/HandBrake/blob/1.9.2/libhb/muxavformat.c#L971-L978).
-Changing subtitle selection or burning policy is separate work.
+[candidate selection and config replacement](https://github.com/HandBrake/HandBrake/blob/1.9.2/libhb/work.c#L854-L928),
+[track reuse](https://github.com/HandBrake/HandBrake/blob/1.9.2/libhb/work.c#L945-L999)
+and [Matroska subtitle flags and titles](https://github.com/HandBrake/HandBrake/blob/1.9.2/libhb/muxavformat.c#L901-L918).
 
 ## Review a retained validation failure
 
@@ -39,7 +44,7 @@ cp /exports/synthetic-baseline.mkv /exports/synthetic-working.mkv
 ```
 
 Preserve the exact exported baseline and its export metadata. Run any validator
-that may remux empty streams only against the separate working copy. Never
+that may remux the output only against the separate working copy. Never
 point it at the retained canonical artifact or overwrite the exported baseline.
 Byte hashes can confirm the baseline stays unchanged. Recheck stream indexes
 and dispositions after any diagnostic remux.
@@ -73,9 +78,10 @@ failed job, or promote it to a normal published output.
 Run `pnpm check` with the supported Node and pnpm versions. Focused coverage
 lives in the encode worker's provenance parser, output validator, worker and
 repairer tests. Run `pnpm test:subtitle-media` separately in an environment with
-HandBrake 1.9.2, ffmpeg and ffprobe, such as the pinned encode-worker runtime
-with test dependencies. It generates only synthetic bitmap subtitles and
-checks actual scan hits, candidate selection, sanitized mapping and Matroska
-validation for no-forced-hits reuse, all-forced reuse and partial search without
-default. The regular test suite skips this gate unless explicitly enabled;
-a skipped test is not a native gate pass.
+HandBrake 1.9.2, ffmpeg, ffprobe, `dvdauthor`, `spumux` and `genisoimage`, such as
+the `handbrake-dvd-scan-test` image with test dependencies. The gate authors a
+synthetic DVD and checks that the worker restores a dropped large-caption title
+while preserving the subtitle packets and Matroska flags. It also checks actual
+scan hits, candidate selection, sanitized mapping and Matroska validation for
+no-forced-hits reuse, all-forced reuse and partial search without default. The
+regular test suite skips the native gate unless explicitly enabled.

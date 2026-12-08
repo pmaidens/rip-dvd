@@ -8,7 +8,7 @@ import { createNodeEncodeOutputRepairer } from "./encode-output-repairer.js";
 const directories: string[] = [];
 afterEach(() => directories.splice(0).forEach((directory) => rmSync(directory, { recursive: true, force: true })));
 
-it("stream-copies retained subtitles with their existing dispositions", async () => {
+it("stream-copies retained subtitles with their dispositions and restores a requested title", async () => {
   const directory = mkdtempSync(join(tmpdir(), "synthetic-subtitle-repair-")); directories.push(directory);
   const outputPath = join(directory, "subtitled.mkv");
   writeFileSync(outputPath, "synthetic original output");
@@ -22,12 +22,12 @@ it("stream-copies retained subtitles with their existing dispositions", async ()
     runMediaTool,
   });
 
-  const completion = await repairer.removeEmptyVobSubStreams({
+  const completion = await repairer.repairVobSubStreams({
     emptyStreamIndexes: [9, 10],
     outputPath,
-    retainedSubtitleDispositions: [
+    retainedSubtitles: [
       { default: true, forced: true },
-      { default: false, forced: false },
+      { default: false, forced: false, restoreTitle: "Closed Caption, Large Type" },
     ],
     signal: new AbortController().signal,
     timeoutMs: 300_000,
@@ -54,6 +54,11 @@ it("stream-copies retained subtitles with their existing dispositions", async ()
       timeoutMs: 300_000,
     }),
   );
+  const args = runMediaTool.mock.calls[0]![0].arguments_;
+  const titleOption = args.indexOf("-metadata:s:s:1");
+  expect(titleOption).toBeGreaterThan(0);
+  expect(args[titleOption + 1]).toBe("title=Closed Caption, Large Type");
+  expect(args).not.toContain("-metadata:s:s:0");
   expect(replaceOutput).toHaveBeenCalledWith(
     expect.stringMatching(
       /subtitled\.mkv\..+\.rip-dvd-subtitle-remux$/,
