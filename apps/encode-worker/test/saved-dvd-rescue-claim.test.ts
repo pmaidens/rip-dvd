@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { encodeOutputArtifactIdentity, type EncodeQueueBindingResolution } from "@rip-dvd/application";
+import { encodeOutputArtifactIdentity, type EncodeOutputKeepPreflight, type EncodeQueueBindingResolution } from "@rip-dvd/application";
 import type { EncodeJobId } from "@rip-dvd/data-access";
 import { expect, it, vi } from "vitest";
 
@@ -48,7 +48,10 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
       const { job: { id: jobId } } = enqueue.result as { job: { id: EncodeJobId } };
       const assertDescriptor = (path: string, descriptor: number | undefined) => {
         expect(descriptor).toEqual(expect.any(Number));
-        const child = spawnSync(process.execPath, ["-e", "process.stdout.write(require('fs').readFileSync(process.argv[1]))", path],
+        const read = "const fs = require('fs'); const fd = fs.openSync(process.argv[1], 'r');" +
+          "const bytes = Buffer.alloc(Number(process.argv[2])); const count = fs.readSync(fd, bytes, 0, bytes.length, 0);" +
+          "process.stdout.write(bytes.subarray(0, count));";
+        const child = spawnSync(process.execPath, ["-e", read, path, String(bytes.length)],
           { stdio: ["ignore", "pipe", "pipe", descriptor!] });
         expect(child.status).toBe(0);
         expect(child.stdout).toEqual(bytes);
@@ -81,7 +84,7 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         expect(prepareAndValidate).not.toHaveBeenCalled();
       } else {
         expect(runner.run).toHaveBeenCalledOnce();
-        expect(prepareAndValidate).toHaveBeenCalledOnce();
+        expect(prepareAndValidate, JSON.stringify(access.encodeJobs.listFailureReports([jobId]))).toHaveBeenCalledOnce();
       }
       const listed = await cli.run(["inspect", "encode-jobs", jobId]);
       expect(listed).toMatchObject({ exitCode: 0, result: { item: { status: scenario === "passes validation" ? "completed" : "failed" } } });
@@ -94,6 +97,18 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         validation: { result: scenario === "passes validation" ? "passed" : "failed" },
         provenance: { sourceSnapshot: { source: { acceptance: decision } } },
       } } });
+      if (scenario === "fails validation") {
+        const options = { encodeOutputMediaProbe: async () => ({ durationSeconds: 10, streams: [] }) };
+        const preview = await cli.run(["encode-output", "keep-preflight", identity], undefined, undefined, options);
+        expect(preview).toMatchObject({ exitCode: 0, result: { eligible: true } });
+        const { current, previewToken } = preview.result as EncodeOutputKeepPreflight;
+        expect(await cli.run(["encode-output", "keep", identity, "--key", "synthetic-keep-rescue", "--json", JSON.stringify({
+          validationIdentity: current.validationIdentity, previewToken, acknowledged: true,
+        })], undefined, undefined, options)).toMatchObject({ exitCode: 0, result: {
+          kept: { artifactIdentity: identity },
+        } });
+        expect(access.encodeJobs.find(jobId)?.status).toBe("failed");
+      }
     } finally {
       vi.unstubAllEnvs();
       access.close();

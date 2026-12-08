@@ -6,6 +6,7 @@ import { claimNextEncodeJob, encodeOutputArtifactIdentity, type EncodeQueueBindi
 import { expect, it, vi } from "vitest";
 
 import { withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
+import { seedReviewedMovieEncoding } from "./archive-playback.test-support.js";
 import { retainSyntheticFailedOutput } from "./encode-output-failed.test-support.js";
 import { publishSyntheticClaim } from "./encode-output-provenance.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -102,6 +103,17 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
     };
     expect(await preview({ ...acceptance, mappingId: reviewState.rescue.mappings[1]!.mappingId }))
       .toMatchObject({ exitCode: 0, result: { previewToken: null, blockingReasons: [{ code: "RESCUE_ANGLE_UNSUPPORTED" }] } });
+    const priorPreview = await preview(acceptance);
+    for (const action of ["archive_only", "reopen"]) {
+      const { expected } = (await show()).result as { expected: unknown };
+      const choice = { action, expected };
+      const planned = await preview(choice);
+      expect(planned).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+      const { previewToken } = planned.result as { previewToken: string };
+      expect(await commit({ ...choice, previewToken, acknowledge: true }, `synthetic-rescue-${action}`)).toMatchObject({ exitCode: 0 });
+    }
+    expect(await commit({ ...acceptance, previewToken: (priorPreview.result as { previewToken: string }).previewToken,
+      acknowledge: true }, "synthetic-old-acceptance")).toMatchObject({ exitCode: 2, result: { error: { code: "STALE_ARCHIVE_REVIEW" } } });
     const acceptedPreview = await preview(acceptance);
     expect(acceptedPreview).toMatchObject({ exitCode: 0, result: {
       previewToken: expect.any(String), damageImpact: "unknown",
@@ -137,8 +149,17 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
     expect(scheduled).toMatchObject({ exitCode: 0, result: { job: { status: "queued" } } });
     const { job } = scheduled.result as { job: { id: string } };
     expect(access.encodeJobs.claimNext("synthetic-legacy-worker")).toBeNull();
+    const ordinary = await seedReviewedMovieEncoding(cli, "-order");
+    const lowerPriority = ordinary.access.encodeJobs.enqueue({ discSelectionId: ordinary.selection.id,
+      encodingProfileId: ordinary.profile.id, priority: -5, outputPath: join(cli.mediaLibraryPath, "synthetic-ordinary.mkv") });
+    ordinary.access.close();
+    access.encodingProfiles.setActive({ id: profile.id, mediaDomain: "dvd_video", isActive: false });
     const claim = await claimNextEncodeJob(access, "synthetic-rescue-worker", cli.originalsLibraryPath);
     expect(claim).toMatchObject({ id: job.id });
+    access.encodingProfiles.setActive({ id: profile.id, mediaDomain: "dvd_video", isActive: true });
+    const ordinaryClaim = await claimNextEncodeJob(access, "synthetic-rescue-worker", cli.originalsLibraryPath);
+    expect(ordinaryClaim).toMatchObject({ id: lowerPriority.id });
+    access.encodeJobs.fail(ordinaryClaim!, "Synthetic ordinary queue comparison");
     const failed = retainSyntheticFailedOutput(access, claim!, cli.mediaLibraryPath);
     const inspectOutput = (identity: string) => cli.run(["encode-output", "inspect", identity], undefined, undefined, {
       encodeOutputMediaProbe: async () => ({ durationSeconds: 10, streams: [] }),
@@ -172,6 +193,18 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
       .toMatchObject({ exitCode: 0, result: { job: { status: "cancelled" } } });
     expect(await cli.run([...requeue, "--key", "synthetic-rescue-stale-requeue"]))
       .toMatchObject({ exitCode: 2, result: { error: { code: "STALE_ENCODE_BINDING" } } });
+    const refreshedAcceptance = await preview(acceptance);
+    expect(await commit({ ...acceptance, previewToken: (refreshedAcceptance.result as { previewToken: string }).previewToken,
+      acknowledge: true }, "synthetic-refreshed-acceptance")).toMatchObject({ exitCode: 0 });
+    const refreshedRetry = await cli.run(["encode-requeue-preview", "--encode-job-id", job.id]);
+    expect(refreshedRetry).toMatchObject({ exitCode: 0, result: { available: true } });
+    const retry = refreshedRetry.result as { bindingId: string; revision: string; expectedSourceDecision: unknown };
+    expect(retry.bindingId).not.toBe(bindingId);
+    expect(await cli.run(["encode-requeue", "--encode-job-id", job.id, "--binding-id", retry.bindingId,
+      "--completed-revision-id", completed.id, "--key", "synthetic-rescue-current-requeue",
+      "--source-decision", JSON.stringify(retry.expectedSourceDecision), "--revision", retry.revision, "--acknowledge"]))
+      .toMatchObject({ exitCode: 0, result: { job: { id: job.id, status: "queued", catalogBinding: { bindingId: retry.bindingId } } } });
+    expect(await claimNextEncodeJob(access, "synthetic-rescue-worker", cli.originalsLibraryPath)).toMatchObject({ id: job.id });
     const { rescue: { id: receiptId } } = saved.result as { rescue: { id: string } };
     expect(await cli.run(["archive-review", "history", id, "--collection", "committed-outcomes", "--history-id", receiptId]))
       .toMatchObject({ exitCode: 0, result: { items: [{ operation: "archive_review.record_saved_rescue", outcome: saved.result }] } });

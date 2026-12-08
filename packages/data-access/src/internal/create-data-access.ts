@@ -5993,6 +5993,8 @@ export function createDataAccessInternal(
     list: listEncodeJobs,
     claim: (workerId, token, timestamp, options?: EncodeJobClaimOptions) =>
       database.transaction((transaction) => {
+        const guarded = options && "jobId" in options ? options : undefined;
+        const before = options && "before" in options ? options.before : undefined;
         const nextReviewedJob = transaction
           .select({
             id: encodeJobs.id,
@@ -6025,12 +6027,19 @@ export function createDataAccessInternal(
           .where(
             and(
               eq(encodeJobs.status, "queued"),
-              options === undefined ? undefined : eq(encodeJobs.id, options.jobId),
+              guarded ? eq(encodeJobs.id, guarded.jobId) : undefined,
+              before ? or(
+                gt(encodeJobs.priority, before.priority),
+                and(eq(encodeJobs.priority, before.priority), or(
+                  lt(encodeJobs.createdAt, before.createdAt),
+                  and(eq(encodeJobs.createdAt, before.createdAt), lt(encodeJobs.id, before.id)),
+                )),
+              ) : undefined,
               isNull(encodeJobs.partialCleanupClaimToken),
               isNull(encodeJobs.partialCleanupOutputPath),
               isNull(encodeJobs.partialCleanupLeaseToken),
               eq(discSelections.isCatalogActive, true),
-              options === undefined
+              guarded === undefined
                 ? and(eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"), sql`not ${savedRescueJob}`)
                 : or(eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"), savedRescueJob),
               eq(originalDiscArchives.legacyCutoverPending, false),
@@ -6038,7 +6047,7 @@ export function createDataAccessInternal(
                 transaction,
                 originalDiscArchives.id,
               ),
-              options === undefined
+              guarded === undefined
                 ? sql`not ${dvdRecoveryEvidenceMarkerCondition(transaction, originalDiscArchives.id)}`
                 : dvdRecoveryEvidenceEncodeExclusion.forArchive(transaction),
               noWithdrawnTitleDamageAcceptanceForSelection(
@@ -6073,8 +6082,8 @@ export function createDataAccessInternal(
         ) !== null;
         // Legacy callers cannot claim new-format work without checkpoint preparation.
         const savedRescue = isSavedDvdRescueSourceDecision(queued.expectedSourceDecision);
-        if ((newFormat || savedRescue) && options === undefined) return undefined;
-        const source = newFormat || savedRescue ? options!.snapshotSource(queued) : null;
+        if ((newFormat || savedRescue) && guarded === undefined) return undefined;
+        const source = newFormat || savedRescue ? guarded!.snapshotSource(queued) : null;
         if (source !== null && (source.archive.id !== selection.originalDiscArchiveId ||
           source.selection.id !== queued.discSelectionId || source.profile.id !== queued.encodingProfileId ||
           canonicalPublicationJson(source.decision) !== canonicalPublicationJson(queued.expectedSourceDecision))) {
@@ -6300,6 +6309,7 @@ export function createDataAccessInternal(
             requeueGeneration: current.requeueGeneration + 1,
             completedAt: current.completedAt,
             expectedSourceDecision: options?.expectedSourceDecision ?? null,
+            ...(savedRescue ? { catalogBinding: options?.catalogBinding } : {}),
             outputPath: effectiveOutputPath,
             reservesOutputPath: true,
             priority: options?.priority,

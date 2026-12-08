@@ -20,15 +20,16 @@ export function rescueSidecarInput(map: unknown) {
 
 export const nativeRescueFixtures = process.env.RIP_DVD_TEST_SAVED_RESCUE_FIXTURES;
 
-export function writeSyntheticSavedRescueInspector(directory: string, { secondProved = false } = {}) {
+export function writeSyntheticSavedRescueInspector(directory: string, { secondProved = false, includeSecond = true } = {}) {
   const path = (titleNumber: number, durationSeconds: number) => ({
     titleNumber, chapterEnd: 2, durationSeconds, audioStreamIds: [], subtitleStreamIds: [],
     navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: titleNumber, programChainNumber: titleNumber },
   });
   const second = secondProved ? path(2, 45) : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
+  const paths = [path(1, 2500), ...(includeSecond ? [second] : [])];
   writeFileSync(join(directory, "rip-dvd-preview-title"), [
-    "#!/bin/sh", "cat <<'INSPECTION'", "SAVED_DVD_RESCUE_TITLES 2",
-    ...[path(1, 2500), second].map((result) => `SAVED_DVD_RESCUE_PATH ${JSON.stringify(result)}`),
+    "#!/bin/sh", "cat <<'INSPECTION'", `SAVED_DVD_RESCUE_TITLES ${paths.length}`,
+    ...paths.map((result) => `SAVED_DVD_RESCUE_PATH ${JSON.stringify(result)}`),
     "INSPECTION", "",
   ].join("\n"), { mode: 0o700 });
 }

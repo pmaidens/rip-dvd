@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import {
   canonicalPublicationJson, decodeArchivedDvdTitles, DomainInvariantError,
   DvdCheckpointReadFault, dvdRecoveryEvidenceFormatForArchive,
-  encodingProfileQueueBlockingReasons, encodingProfileSettingsBlockingReasons, isSavedDvdRescueSourceDecision, openSavedRescueSource,
+  encodingProfileSettingsBlockingReasons, isSavedDvdRescueSourceDecision, openSavedRescueSource,
   readCommittedDvdCheckpoint, SavedRescueSourceChangedError,
   type DataAccess, type EncodeClaimSource, type EncodeJob, type RunningEncodeJob, type SavedRescueEncodeClaimSource,
 } from "@rip-dvd/data-access";
@@ -76,7 +76,7 @@ function snapshotSavedRescueClaim(access: DataAccess, job: EncodeJob, originalsL
     const [profile] = snapshot.encodingProfiles.list({ ids: [job.encodingProfileId] });
     const [archive] = snapshot.catalog.listOriginalDiscArchives({ ids: [id] });
     if (!source?.acceptance || !job.expectedSourceDecision || !archive || !profile ||
-      encodingProfileQueueBlockingReasons(profile).length > 0) {
+      profile.mediaDomain !== "dvd_video" || encodingProfileSettingsBlockingReasons(profile.settings).length > 0) {
       throw new DomainInvariantError("Saved rescue claim source or Encoding Profile is unavailable");
     }
     const { title, selection: resolvedSource, acceptance } = source;
@@ -99,17 +99,20 @@ function snapshotSavedRescueClaim(access: DataAccess, job: EncodeJob, originalsL
 }
 
 async function claimSavedRescue(access: DataAccess, workerId: string, queued: EncodeJob, originalsLibraryPath: string,
-  ownership: ArchiveImageOwnership) {
+  ownership: ArchiveImageOwnership, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const prepared = snapshotSavedRescueClaim(access, queued, originalsLibraryPath, ownership);
   const { file, assertCurrent } = await openSavedRescueSource(prepared.archive.archivePath, originalsLibraryPath,
     prepared.savedRescue.fileIdentity);
   try {
     const hash = createHash("sha256");
     try {
-      for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+      for await (const chunk of file.createReadStream({ autoClose: false, signal })) hash.update(chunk);
     } catch {
+      signal?.throwIfAborted();
       throw new SavedRescueSourceChangedError();
     }
+    signal?.throwIfAborted();
     if (hash.digest("hex") !== prepared.acceptance.source.sha256) throw new SavedRescueSourceChangedError();
     return access.encodeJobs.claimNext(workerId, { jobId: queued.id, snapshotSource(job) {
       const current = snapshotSavedRescueClaim(access, job, originalsLibraryPath, ownership);
@@ -129,14 +132,18 @@ async function claimSavedRescue(access: DataAccess, workerId: string, queued: En
 export async function claimNextEncodeJob(
   access: DataAccess, workerId: string, originalsLibraryPath: string,
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
+  signal?: AbortSignal,
 ): Promise<RunningEncodeJob | null> {
-  // Preserve the indexed historical queue path while new-format admission is closed.
-  const historical = access.encodeJobs.claimNext(workerId);
-  if (historical) return historical;
   for (let offset = 0;; offset += 100) {
+    signal?.throwIfAborted();
     const candidates = access.encodeJobs.listSourceClaimCandidates({ limit: 100, offset });
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) return access.encodeJobs.claimNext(workerId);
     for (const queued of candidates) {
+      signal?.throwIfAborted();
+      // Compare both queues in priority and creation order before preparing
+      // expensive source proof. A blocked source cannot hold up later jobs.
+      const historical = access.encodeJobs.claimNext(workerId, { before: queued });
+      if (historical) return historical;
       const selection = access.catalog.listDiscSelections({ ids: [queued.discSelectionId] })[0];
       if (!selection) continue;
       const newFormat = dvdRecoveryEvidenceFormatForArchive(
@@ -145,7 +152,7 @@ export async function claimNextEncodeJob(
       ) !== null;
       try {
         if (isSavedDvdRescueSourceDecision(queued.expectedSourceDecision)) {
-          const claim = await claimSavedRescue(access, workerId, queued, originalsLibraryPath, ownership);
+          const claim = await claimSavedRescue(access, workerId, queued, originalsLibraryPath, ownership, signal);
           if (claim) return claim;
           continue;
         }

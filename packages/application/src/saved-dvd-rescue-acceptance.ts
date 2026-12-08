@@ -41,16 +41,17 @@ function reviewAcceptance(snapshot: ConsistentReadAccess, id: OriginalDiscArchiv
     blockingReasons.push({ code: "PLAYBACK_BINDING_UNRESOLVED", message: "Choose a proved playback path in the completed Disc Catalog." });
   }
   const previewToken = source && blockingReasons.length === 0 ? evidenceBinding([
-    action, id, binding!.id, request, source.evidence, source.selection, source.acceptance?.id,
+    action, id, current?.playback.expected, binding!.id, request, source.evidence, source.selection, source.acceptance?.id,
   ]) : null;
-  return { binding, source, previewToken, blockingReasons };
+  return { binding, source, previewToken, blockingReasons, expected: current?.playback.expected ?? null };
 }
 
 export function previewSavedDvdRescueAcceptance(access: DataAccess, id: OriginalDiscArchiveId, input: unknown, getOriginals?: () => string) {
   const { request } = acceptanceInput(input);
-  const { source, previewToken, blockingReasons } = access.readConsistentSnapshot((snapshot) =>
+  const { source, previewToken, blockingReasons, expected } = access.readConsistentSnapshot((snapshot) =>
     reviewAcceptance(snapshot, id, request, getOriginals));
-  return { schemaVersion: 1 as const, action: action as typeof action, originalDiscArchiveId: id, ...request, previewToken, blockingReasons,
+  return { schemaVersion: 1 as const, action: action as typeof action, originalDiscArchiveId: id, ...request, previewToken, blockingReasons, expected,
+    acknowledgementRequired: previewToken !== null, affectedIds: { originalDiscArchiveId: id, mappingId: request.mappingId },
     evidence: source?.evidence ?? null, selection: source?.selection ?? null, damageImpact: "unknown" as const };
 }
 

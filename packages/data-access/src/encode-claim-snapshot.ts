@@ -64,7 +64,9 @@ export interface EncodeClaimSnapshot {
 }
 
 /** Called only inside the winning immediate transaction, under prepared source ownership. */
-export interface EncodeJobClaimOptions {
+export type EncodeJobClaimOptions = {
   jobId: EncodeJobId;
   snapshotSource(job: EncodeJob): EncodeClaimSource;
-}
+} | {
+  before: Pick<EncodeJob, "priority" | "createdAt" | "id">;
+};

@@ -60,7 +60,7 @@ test("records and revisits rescue evidence before Cataloging", async ({ page }, 
 test("accepts one saved rescue selection and queues it through the Encoding picker", async ({ page }, info) => {
   const { createDataAccess } = await import("@rip-dvd/data-access");
   const { createApplicationOperations } = await import("@rip-dvd/application");
-  const { completeSyntheticSavedRescueCatalog, seedSavedDvdRescue, writeSyntheticSavedRescueInspector } =
+  const { publishSavedDvdRescueFixture, savedDvdRescueFixtureImage, writeSyntheticSavedRescueInspector } =
     await import("../../../operator-cli/src/saved-dvd-rescue.test-support.js");
   const root = resolve("test-results/catalog-review-browser-data");
   const originals = resolve(root, "originals");
@@ -69,11 +69,23 @@ test("accepts one saved rescue selection and queues it through the Encoding pick
   const path = process.env.PATH;
   try {
     const title = `Synthetic Reviewed Rescue ${info.project.name}`;
-    const { id, evidence, movie } = seedSavedDvdRescue(access, originals, title);
-    completeSyntheticSavedRescueCatalog(access, movie);
+    const image = savedDvdRescueFixtureImage();
+    image.bytes.write(title, 1);
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-accepted-rescue-${info.project.name}`, isPresent: true, isEnabled: true });
+    const inspected = await inspectDvd(access, drive.id, title, 2500, image.bytes.length);
+    const { id, evidence } = publishSavedDvdRescueFixture(access, originals, inspected, image);
+    const discRecordId = inspected.inspection.discRecordId!;
+    access.discIdentification.save({ discRecordId, mutationKey: `synthetic-rescue-identify-${info.project.name}`,
+      expectedDecisionRevision: 0, identity: { kind: "movie", title, seasonNumber: null } });
+    const movie = access.catalog.createMediaItem({ kind: "movie", title });
+    const catalog = access.discCatalog.read(discRecordId);
+    access.discCatalog.save({ discRecordId, expected: catalog.expected, mutationKey: `synthetic-rescue-catalog-${info.project.name}`,
+      kind: "movie", intent: "complete", subject: { mediaItemId: movie.id },
+      edits: [{ action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: catalog.layout!.titles[0]!.layoutTitleId },
+        target: { identifiedMovie: true } }] });
     const profile = access.encodingProfiles.create({ key: `synthetic-rescue-${info.project.name}`, displayName: "Synthetic Rescue DVD",
       mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
-    writeSyntheticSavedRescueInspector(scripts, { secondProved: true });
+    writeSyntheticSavedRescueInspector(scripts, { includeSecond: false });
     process.env.PATH = [scripts, path].join(delimiter);
     const app = createApplicationOperations(access);
     const input = { action: "record_saved_rescue", evidence };
