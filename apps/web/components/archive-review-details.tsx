@@ -11,6 +11,7 @@ import { archiveDetailHref, archiveDetailOptions, archiveReviewHref, archiveRevi
 import { playbackLabel } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import { useDiscIntakeRead } from "../lib/use-disc-intake-read";
+import { ArchiveReviewSavedRescue } from "./archive-review-saved-rescue";
 import { ArchiveReviewCompletion } from "./archive-review-completion";
 import { ArchiveReviewDamageDecision, DamageDecisionPaths } from "./archive-review-damage-decision";
 import { submitRearchiveRequest } from "../lib/rearchive-request";
@@ -510,6 +511,7 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         </div>
       </section>
 
+      {review.rescue && <ArchiveReviewSavedRescue api={api} rescue={review.rescue} stale={stale} refresh={read.reload} />}
       {review.rearchive && <ArchiveReviewRearchive api={api} review={review} refresh={read.reload} stale={stale} />}
       <ReviewDecision api={api} review={review} refresh={read.reload} stale={stale} />
 

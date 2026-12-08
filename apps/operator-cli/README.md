@@ -179,6 +179,33 @@ rip-dvd archive-review history <archive-id> --collection encode-jobs --history-i
 rip-dvd archive-review history <archive-id> --collection committed-outcomes --history-id <outcome-id-or-key>
 ```
 
+### Review a published DVD rescue
+
+Build a private JSON object with `action` set to `record_saved_rescue` and an
+`evidence` object containing:
+
+- `schemaVersion` set to `1`.
+- `archiveId` and `archiveJobId` from the publication.
+- `sourceSha256` as the 64 lowercase hexadecimal characters of the retained
+  ISO's SHA-256 recorded at publication.
+- `rescueMap` containing the version 1 retained rescue sidecar, including
+  the complete `recoveryProtocol` bitmap and counts for the saved extent.
+- Optional `playbackObservation` containing `titleNumber`, `effectiveAngle`,
+  inclusive `chapterStart` and `chapterEnd`, and `sampleDecode` set to
+  `succeeded` or `failed`.
+
+```sh
+rip-dvd archive-review preview synthetic-archive --file rescue-preview.json
+rip-dvd archive-review commit synthetic-archive --key synthetic-rescue-review --file rescue-confirmed.json
+rip-dvd archive-review show synthetic-archive
+```
+
+For the commit file, copy the preview input and add its returned `previewToken`
+and `acknowledge: true`. Use the same key and input to retry an interrupted
+request. The `rescue` result shows the checksum, evidence counts, playback
+findings and completed Catalog mappings, when available. A stale review
+retains the historical receipt and has no current mapping compatibility.
+
 Use the `expected` object from `archive-review show` with the decision inputs
 in `rip-dvd help archive-review`. Preview the decision first. Commit with the
 returned token, `acknowledge: true`, and a mutation key. Re-archive Acceptance

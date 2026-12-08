@@ -177,10 +177,12 @@ RUN mkdir --parents /data && chown node:node /data
 
 FROM runtime-base AS encode-output-inspection-runtime
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends ffmpeg \
+  && apt-get install --yes --no-install-recommends ffmpeg libdvdread8 \
   && rm -rf /var/lib/apt/lists/* \
   && ffprobe -version >/dev/null \
   && flock --version >/dev/null
+
+COPY --from=handbrake-dvd-label-builder /usr/local/bin/rip-dvd-preview-title /usr/local/bin/rip-dvd-preview-title
 
 FROM runtime-base AS deployment-tools
 RUN apt-get update \

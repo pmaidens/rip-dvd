@@ -1,6 +1,6 @@
 export class ArchiveReviewError extends Error {
   constructor(
-    readonly code: "INVALID_ARGUMENTS" | "STALE_CURSOR" | "STALE_ARCHIVE_REVIEW" | "STALE_CATALOG_REVISION" | "ARCHIVE_REVIEW_CHOICE_UNAVAILABLE",
+    readonly code: "INVALID_ARGUMENTS" | "STALE_CURSOR" | "STALE_ARCHIVE_REVIEW" | "STALE_CATALOG_REVISION" | "ARCHIVE_REVIEW_CHOICE_UNAVAILABLE" | "RESCUE_SOURCE_MISMATCH",
     message: string,
     readonly details: Record<string, unknown> = {},
   ) {

@@ -1,0 +1,41 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { createDataAccess } from "@rip-dvd/data-access";
+import { expect, test } from "@playwright/test";
+
+import { seedSavedDvdRescue } from "../../../operator-cli/src/saved-dvd-rescue.test-support";
+
+test("records and revisits rescue evidence before Cataloging", async ({ page }, info) => {
+  const root = resolve("test-results/catalog-review-browser-data");
+  const originals = resolve(root, "originals");
+  const access = createDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite"), originalsLibraryPath: originals });
+  try {
+    const { id, evidence, archivePath, bytes } = seedSavedDvdRescue(access, originals, `Synthetic Rescue ${info.project.name}`);
+    await page.goto(`/discs/archives/${id}/review`);
+    const rescue = page.getByRole("region", { name: "Saved DVD rescue" });
+    await rescue.getByLabel("Rescue evidence JSON").setInputFiles({
+      name: "synthetic-rescue-evidence.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(evidence)),
+    });
+    const confirm = rescue.getByRole("button", { name: "Verify and record rescue" });
+    await expect(confirm).toBeEnabled();
+
+    const captures = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+    if (captures) {
+      mkdirSync(captures, { recursive: true });
+      await rescue.screenshot({ path: resolve(captures, `saved-rescue-confirm-${info.project.name}.png`) });
+    }
+    await confirm.click();
+    await expect(rescue.getByText(evidence.sourceSha256, { exact: true })).toBeVisible();
+    await expect(rescue.getByText(/Playback Observation · Sample succeeded/)).toBeVisible();
+    if (captures) await rescue.screenshot({ path: resolve(captures, `saved-rescue-recorded-${info.project.name}.png`) });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+
+    writeFileSync(archivePath, Buffer.alloc(bytes.length, 1));
+    await page.reload();
+    await expect(rescue.getByText(/recorded playback findings are historical/)).toBeVisible();
+    if (captures) await rescue.screenshot({ path: resolve(captures, `saved-rescue-stale-${info.project.name}.png`) });
+  } finally {
+    access.close();
+  }
+});

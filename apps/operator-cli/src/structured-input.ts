@@ -14,6 +14,7 @@ export class StructuredInputError extends Error {
 export function readStructuredObject(
   options: ReadonlyMap<string, string>,
   io: StructuredInputIO,
+  limit = 1_000_000,
 ): unknown | undefined {
   const forms = ["--json", "--stdin", "--file"].filter((name) => options.has(name));
   if (forms.length > 1) {
@@ -28,7 +29,7 @@ export function readStructuredObject(
   } catch {
     throw new StructuredInputError("INVALID_INPUT", "Structured input could not be read.");
   }
-  if (text.length > 1_000_000) {
+  if (text.length > limit) {
     throw new StructuredInputError("INVALID_ARGUMENTS", "Structured input is too large.");
   }
   let value: unknown;

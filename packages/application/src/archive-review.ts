@@ -17,6 +17,7 @@ import {
   normalizeMediaItemSearchTitle,
   MutationKeyConflictError,
   RecordNotFoundError,
+  SavedDvdRescueConflictError,
   StaleCatalogRevisionError,
   withAuthoritativeDvdArchiveIntegrity,
   type ArchiveReviewHistoryCollection,
@@ -41,6 +42,8 @@ import { detailPageLimit, DiscIntakeEvidenceError, evidenceBinding, pageBoundEvi
 import { InvalidMutationKeyError, parseMutationKey } from "./mutation-key.js";
 import { InvalidDvdTitleDamageAcceptancePreviewInputError } from "./dvd-title-damage-acceptance-preview.js";
 import { legacyHistoryCollection, readLegacyArchiveHistory } from "./legacy-archive-history.js";
+
+import { commitSavedDvdRescue, isSavedDvdRescueDecision, previewSavedDvdRescue, readSavedDvdRescue } from "./saved-dvd-rescue.js";
 
 export const ARCHIVE_REVIEW_UNAVAILABLE = "Archive Review is temporarily unavailable.";
 
@@ -161,7 +164,7 @@ function replacementCursor(raw: string | null, id: OriginalDiscArchiveId) {
   }
 }
 
-export function readArchiveReview(access: DataAccess, archiveId: string, params = new URLSearchParams()) {
+export function readArchiveReview(access: DataAccess, archiveId: string, params = new URLSearchParams(), getOriginals?: () => string) {
   queryFields(params, ["replacementCursor", "limit"]);
   const id = validateArchiveId(archiveId);
   const cursor = replacementCursor(params.get("replacementCursor"), id);
@@ -216,6 +219,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
         continuityRisk: recovery && checkpoint ? snapshot.catalog.hasDvdSourceContinuityRisk(recovery, checkpoint.revision) : null,
       },
       ...catalog,
+      rescue: readSavedDvdRescue(snapshot, id, catalog.association.discRecordId, getOriginals),
       binding: { ...binding, reviewEvidence: playback.reviewEvidence },
       rearchive: archive.rearchiveSourceArchiveId === null ? null : snapshot.archiveReviewRearchive.read(id),
       evidence: {
@@ -594,6 +598,7 @@ function parseCompletion(input: unknown, committing: boolean): ArchiveReviewComp
 
 export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown, getMediaLibraryPath?: () => string) {
   const id = validateArchiveId(archiveId);
+  if (isSavedDvdRescueDecision(input)) return previewSavedDvdRescue(access, id, input);
   const rearchive = parseRearchive(input, false);
   if (rearchive) return access.archiveReviewRearchive.preview(id, rearchive,
     () => validateReplacementDestinations(rearchive, getMediaLibraryPath));
@@ -622,8 +627,9 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
   });
 }
 
-export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown, ownership?: ArchiveImageOwnership, getMediaLibraryPath?: () => string) {
+export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown, ownership?: ArchiveImageOwnership, getMediaLibraryPath?: () => string, getOriginals?: () => string) {
   const id = validateArchiveId(archiveId);
+  if (isSavedDvdRescueDecision(input)) return commitSavedDvdRescue(access, id, input, getOriginals);
   const rearchive = parseRearchive(input, true);
   if (rearchive) {
     const body = input as Record<string, unknown>;
@@ -697,6 +703,7 @@ export function commitArchiveReview(access: DataAccess, archiveId: string, input
 export function describeArchiveReviewError(error: unknown) {
   if (error instanceof ArchiveReviewError || error instanceof ArchivePlaybackError || error instanceof ArchiveReviewRearchiveError ||
     error instanceof ArchiveReviewCompletionError) return { code: error.code, message: error.message, ...error.details };
+  if (error instanceof SavedDvdRescueConflictError) return { code: error.code, message: error.message };
   if (error instanceof DiscIntakeEvidenceError) return { code: error.code, message: error.message };
   if (error instanceof InvalidMutationKeyError) return { code: "INVALID_MUTATION_KEY", message: error.message };
   if (error instanceof MutationKeyConflictError) return { code: "MUTATION_KEY_CONFLICT", message: error.message };

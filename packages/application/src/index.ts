@@ -1,3 +1,4 @@
+export { SAVED_DVD_RESCUE_INPUT_LIMIT } from "./saved-dvd-rescue-evidence.js";
 import { createReleaseOperations } from "./release.js";
 export { describeReleaseError, RELEASE_UNAVAILABLE } from "./release.js";
 import { commitArchiveReview, listArchiveReviews, previewArchiveReview, readArchiveReview, readArchiveReviewDamage, readArchiveReviewHistory } from "./archive-review.js";
@@ -600,7 +601,8 @@ export function createApplicationOperations(
       cancelEncodeJob(access, input),
     listArchiveReviews: (params: URLSearchParams) =>
       access.readConsistentSnapshot((snapshot) => listArchiveReviews(snapshot, params)),
-    readArchiveReview: (archiveId: string, params?: URLSearchParams) => readArchiveReview(access, archiveId, params),
+    readArchiveReview: (archiveId: string, params?: URLSearchParams, getOriginals?: () => string) =>
+      readArchiveReview(access, archiveId, params, getOriginals),
     planLegacyCatalogMigration: () => planLegacyCatalogMigration(access),
     applyLegacyCatalogMigration: (input: unknown) => applyLegacyCatalogMigration(access, input),
     readArchiveReviewHistory: (archiveId: string, params: URLSearchParams) => readArchiveReviewHistory(access, archiveId, params),
@@ -608,8 +610,8 @@ export function createApplicationOperations(
       readArchiveReviewDamage(access, archiveId, params, dependencies.archiveImageOwnership),
     previewArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string) =>
       previewArchiveReview(access, archiveId, input, getMediaLibraryPath),
-    commitArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string) =>
-      commitArchiveReview(access, archiveId, input, dependencies.archiveImageOwnership, getMediaLibraryPath),
+    commitArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string, getOriginals?: () => string) =>
+      commitArchiveReview(access, archiveId, input, dependencies.archiveImageOwnership, getMediaLibraryPath, getOriginals),
     inspectArchiveEvidence: (archiveId: string, options?: { limit?: number; cursor?: string }) =>
       inspectArchiveEvidence(
         access,
