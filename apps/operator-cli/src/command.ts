@@ -223,7 +223,7 @@ const commandDefinitions = [
         "operator (damage decisions)", "excludedTitleIdentityIds and mainFeatureResolutions (optional acceptance inputs)", "acceptedDecisionId (withdrawal)"],
       savedRescue: {
         action: "record_saved_rescue",
-        evidence: ["schemaVersion: 1", "archiveId", "archiveJobId", "sourceSha256", "rescueMap", "playbackObservation (optional)"],
+        evidence: ["schemaVersion: 1", "archiveId", "archiveJobId", "sourceSha256", "rescueMapSha256", "rescueMapJson", "playbackObservation (optional)"],
         review: "Preview the evidence and repeat it on commit with previewToken, acknowledge: true and --key.",
       },
       completion: {

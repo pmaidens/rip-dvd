@@ -3,7 +3,9 @@ import { constants, fstatSync, lstatSync, realpathSync, type BigIntStats } from 
 import { open } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 
-import type { ConsistentReadAccess, DataAccess, OriginalDiscArchiveId } from "@rip-dvd/data-access";
+import { isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId } from "@rip-dvd/data-access";
+
+import type { DvdTitle } from "@rip-dvd/data-access/dvd-scan";
 
 import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
 import { evidenceBinding } from "./disc-intake-pagination.js";
@@ -39,18 +41,21 @@ function currentFileIdentity(path: string, getOriginals?: () => string) {
   }
 }
 
-function tokenFor(id: OriginalDiscArchiveId, sourceRevision: string, previousId: number | null, evidenceDigest: string) {
-  return evidenceBinding(["saved-dvd-rescue-v1", id, sourceRevision, previousId, evidenceDigest]);
+type Expected = ReturnType<DataAccess["savedDvdRescue"]["read"]>["expected"];
+
+function tokenFor(id: OriginalDiscArchiveId, expected: Expected, evidenceDigest: string) {
+  return evidenceBinding(["saved-dvd-rescue-v1", id, expected, evidenceDigest]);
 }
 
 export function previewSavedDvdRescue(access: DataAccess, id: OriginalDiscArchiveId, input: unknown) {
   const body = record(input, ["action", "evidence"]);
   const evidence = parseSavedDvdRescueEvidence(body.evidence);
-  const { sourceRevision, latest } = access.savedDvdRescue.requireSource(id, evidence);
+  const { expected } = access.savedDvdRescue.requireSource(id, evidence);
   return {
     schemaVersion: 1 as const, action: savedDvdRescueAction as typeof savedDvdRescueAction, originalDiscArchiveId: id,
-    previewToken: tokenFor(id, sourceRevision, latest?.id ?? null, evidenceBinding(evidence)),
-    source: { sha256: evidence.sourceSha256, sizeBytes: evidence.rescueMap.declaredByteCount },
+    previewToken: tokenFor(id, expected, evidenceBinding(evidence)), expected,
+    acknowledgementRequired: true, blockingReasons: [], affectedIds: { originalDiscArchiveId: id },
+    source: { sha256: evidence.sourceSha256, sizeBytes: evidence.rescueMap.imageByteCount },
     badSectorCount: evidence.rescueMap.recoveryProtocol.badSectorCount,
     badAreaCount: evidence.rescueMap.recoveryProtocol.badAreaCount,
   };
@@ -70,9 +75,8 @@ export async function commitSavedDvdRescue(
   const prepared = access.savedDvdRescue.prepare(key, id, previewToken, evidenceDigest, evidence);
   if (prepared.replay) return prepared.replay;
 
-  const { archive, sourceRevision, latest } = prepared.source;
-  const previousId = latest?.id ?? null;
-  if (previewToken !== tokenFor(id, sourceRevision, previousId, evidenceDigest)) {
+  const { archive, expected } = prepared.source;
+  if (previewToken !== tokenFor(id, expected, evidenceDigest)) {
     throw new ArchiveReviewError("STALE_ARCHIVE_REVIEW", "The saved source or its rescue evidence changed. Preview again.");
   }
   const path = archive.archivePath;
@@ -89,14 +93,37 @@ export async function commitSavedDvdRescue(
         currentFileIdentity(path, getOriginals) !== identity) throw changed();
     };
     assertCurrentFile();
-    if ((await file.stat()).size !== evidence.rescueMap.declaredByteCount) throw changed();
+    const { imageByteCount, sectorSizeBytes, recoveryProtocol } = evidence.rescueMap;
+    if ((await file.stat()).size !== imageByteCount) throw changed();
+    const bitmap = Buffer.from(recoveryProtocol.badSectorBitmapHex, "hex");
+    const buffer = Buffer.alloc(1024 * sectorSizeBytes);
     const hash = createHash("sha256");
-    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) hash.update(chunk);
+    let nonzeroBadSector = false;
+    for (let offset = 0; offset < imageByteCount; offset += buffer.length) {
+      const chunk = buffer.subarray(0, Math.min(buffer.length, imageByteCount - offset));
+      let filled = 0;
+      while (filled < chunk.length) {
+        const { bytesRead } = await file.read(chunk, filled, chunk.length - filled, offset + filled);
+        if (bytesRead === 0) throw changed();
+        filled += bytesRead;
+      }
+      hash.update(chunk);
+      if (nonzeroBadSector) continue;
+      for (let position = 0; position < chunk.length; position += sectorSizeBytes) {
+        const lba = (offset + position) / sectorSizeBytes;
+        if (isBadSector(bitmap, lba) && chunk.subarray(position, position + sectorSizeBytes).some((byte) => byte !== 0)) {
+          nonzeroBadSector = true;
+          break;
+        }
+      }
+    }
     if (hash.digest("hex") !== evidence.sourceSha256) throw changed();
+    if (nonzeroBadSector) throw new ArchiveReviewError("RESCUE_PROVENANCE_MISMATCH",
+      "The rescue map marks sectors that do not contain the rescue reader's zero fill in the saved ISO.");
     assertCurrentFile();
     const inspection = await inspectSavedDvdRescue(file.fd);
-    return access.savedDvdRescue.record(key, id, previewToken, evidenceDigest, previousId,
-      { evidence, sourceRevision, fileIdentity: identity, inspection }, assertCurrentFile);
+    return access.savedDvdRescue.record(key, id, previewToken, evidenceDigest, expected,
+      { evidence, sourceRevision: expected.sourceRevision, fileIdentity: identity, inspection }, assertCurrentFile);
   } finally {
     await file.close();
   }
@@ -106,15 +133,27 @@ function sameStreams(left: readonly number[], right: readonly number[]) {
   return left.length === right.length && left.every((id) => right.includes(id));
 }
 
+function matchesTitle(title: DvdTitle, chapters: number, durationSeconds: number,
+  audioStreamIds: readonly number[], subtitleStreamIds: readonly number[]) {
+  return title.chapters === chapters && title.durationSeconds === durationSeconds &&
+    sameStreams(audioStreamIds, title.audioStreams.map(({ id }) => id)) &&
+    sameStreams(subtitleStreamIds, title.subtitles.map(({ id }) => id));
+}
+
+function sameTitleMetadata(left: DvdTitle, right: DvdTitle) {
+  return matchesTitle(left, right.chapters, right.durationSeconds,
+    right.audioStreams.map(({ id }) => id), right.subtitles.map(({ id }) => id));
+}
+
 export function readSavedDvdRescue(
   access: ConsistentReadAccess, id: OriginalDiscArchiveId, discRecordId: Parameters<ConsistentReadAccess["discCatalog"]["read"]>[0] | null,
   getOriginals?: () => string,
 ) {
-  const { archive, latest, sourceRevision, available } = access.savedDvdRescue.read(id);
+  const { archive, latest, expected, available } = access.savedDvdRescue.read(id);
   if (!latest) return available ? { state: "not_recorded" as const } : null;
   const { rescue } = access.savedDvdRescue.present(id, latest);
   const evidence = latest.record.evidence;
-  if (!available || latest.record.sourceRevision !== sourceRevision ||
+  if (!available || latest.record.sourceRevision !== expected.sourceRevision ||
     currentFileIdentity(archive.archivePath, getOriginals) !== latest.record.fileIdentity) {
     return { ...rescue, state: "stale" as const, mappings: [],
       reason: { code: "RESCUE_SOURCE_CHANGED", message: "The saved ISO changed or could not be verified. The recorded playback findings are historical." } };
@@ -132,19 +171,20 @@ export function readSavedDvdRescue(
       ({ mappingId, mediaItemId, label, state: "unresolved" as const, reason: { code, message } });
     if (!title || !origin?.originalInspection || origin.fingerprint !== evidence.rescueMap.fingerprint ||
       layout?.revision !== completed.layoutRevision || !origin.titles.some((entry) =>
-        entry.number === title.number && entry.chapters === title.chapters && entry.durationSeconds === title.durationSeconds &&
-        sameStreams(entry.audioStreams.map(({ id }) => id), title.audioStreams.map(({ id }) => id)) &&
-        sameStreams(entry.subtitles.map(({ id }) => id), title.subtitles.map(({ id }) => id)))) {
+        entry.number === title.number && sameTitleMetadata(title, entry))) {
       return unresolved("RESCUE_CATALOG_ORIGIN_UNPROVED", "The original publication inspection cannot establish the completed Catalog layout for this mapping.");
     }
     if (!path || path.state === "unresolved") {
       const reason = path?.reason ?? rescue.inspection.reason;
       return unresolved(reason?.code ?? "RESCUE_TITLE_UNAVAILABLE", reason?.message ?? "This title was not found in the saved ISO.");
     }
-    if (path.chapterEnd !== title.chapters || path.durationSeconds !== title.durationSeconds ||
-      !sameStreams(path.audioStreamIds, title.audioStreams.map(({ id }) => id)) ||
-      !sameStreams(path.subtitleStreamIds, title.subtitles.map(({ id }) => id))) {
+    if (!matchesTitle(title, path.chapterEnd, path.durationSeconds, path.audioStreamIds, path.subtitleStreamIds)) {
       return unresolved("RESCUE_TITLE_LAYOUT_MISMATCH", "The saved title's chapters, duration or streams differ from the original inspection.");
+    }
+    if (origin.titles.filter((entry) => sameTitleMetadata(title, entry)).length !== 1 ||
+      rescue.inspection.paths.filter((entry) => entry.state === "proved" &&
+        matchesTitle(title, entry.chapterEnd, entry.durationSeconds, entry.audioStreamIds, entry.subtitleStreamIds)).length !== 1) {
+      return unresolved("RESCUE_TITLE_LAYOUT_AMBIGUOUS", "More than one title shares this chapter, duration and stream evidence.");
     }
     const chapterStart = source.kind === "chapter_range" ? source.chapterStart : path.chapterStart;
     const chapterEnd = source.kind === "chapter_range" ? source.chapterEnd : path.chapterEnd;

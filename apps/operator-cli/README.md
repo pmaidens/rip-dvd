@@ -188,8 +188,11 @@ Build a private JSON object with `action` set to `record_saved_rescue` and an
 - `archiveId` and `archiveJobId` from the publication.
 - `sourceSha256` as the 64 lowercase hexadecimal characters of the retained
   ISO's SHA-256 recorded at publication.
-- `rescueMap` containing the version 1 retained rescue sidecar, including
-  the complete `recoveryProtocol` bitmap and counts for the saved extent.
+- `rescueMapSha256` as the 64 lowercase hexadecimal characters of the
+  original retained rescue sidecar's SHA-256 recorded at publication.
+- `rescueMapJson` containing the original sidecar contents as a JSON string.
+  Keep the original whitespace and trailing newline so its checksum matches.
+  The complete `recoveryProtocol` bitmap and counts must cover the saved extent.
 - Optional `playbackObservation` containing `titleNumber`, `effectiveAngle`,
   inclusive `chapterStart` and `chapterEnd`, and `sampleDecode` set to
   `succeeded` or `failed`.
@@ -200,11 +203,18 @@ rip-dvd archive-review commit synthetic-archive --key synthetic-rescue-review --
 rip-dvd archive-review show synthetic-archive
 ```
 
+Record both checksums in the same private publication receipt before making
+the copy. To review an older publication, use the sidecar preserved in that
+receipt to establish the map's checksum. With `jq`, use `--rawfile` to include
+the sidecar text without reformatting.
+
 For the commit file, copy the preview input and add its returned `previewToken`
 and `acknowledge: true`. Use the same key and input to retry an interrupted
 request. The `rescue` result shows the checksum, evidence counts, playback
 findings and completed Catalog mappings, when available. A stale review
 retains the historical receipt and has no current mapping compatibility.
+Look up prior receipts with `archive-review history <archive-id> --collection
+committed-outcomes --history-id <rescue-receipt-id>`.
 
 Use the `expected` object from `archive-review show` with the decision inputs
 in `rip-dvd help archive-review`. Preview the decision first. Commit with the

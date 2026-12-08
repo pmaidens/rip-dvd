@@ -1,3 +1,4 @@
+import type { OutOfRangeDvdReadFailureResult } from "./dvd-read-failure-protocol.js";
 import type { OriginalDiscArchiveId } from "./types.js";
 
 export interface SavedDvdRescueEvidence {
@@ -5,11 +6,14 @@ export interface SavedDvdRescueEvidence {
   archiveId: OriginalDiscArchiveId;
   archiveJobId: string;
   sourceSha256: string;
+  rescueMapSha256: string;
   rescueMap: {
-    schemaVersion: 1;
+    schemaVersion: 1 | 2 | 3;
     archiveRequestId: string;
     fingerprint: string;
     declaredByteCount: number;
+    imageByteCount: number;
+    boundaryFailureProtocol: OutOfRangeDvdReadFailureResult | null;
     sectorSizeBytes: 2048;
     totalSectorCount: number;
     imageFilesystemIdentity: string;

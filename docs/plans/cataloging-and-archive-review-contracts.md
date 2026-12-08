@@ -226,11 +226,13 @@ file.
 
 Use Archive Review on the published Original Disc Archive, including before
 Cataloging, to preview and record `record_saved_rescue`. It requires the
-legacy publication job and request, retained rescue sidecar, and the retained
-ISO's SHA-256 recorded at publication. The saved file must match the receipt's
+legacy publication job and request, the original retained sidecar text, and
+the ISO and sidecar SHA-256 values from the same publication receipt. The saved file must match the receipt's
 extent and SHA-256. The sidecar must account for every sector in that extent
-and agree with its unreadable sector and area counts. The keyed receipt
-retains the map and playback inspection. Exact retries return the receipt.
+and agree with its unreadable sector and area counts. Marked sectors must
+contain the zero fill written by the rescue reader. For a corrected extent,
+the saved archive must record the same verified end boundary. The keyed receipt
+retains the map and playback inspection. Exact retries return the receipt. Prior receipts appear in committed outcomes history.
 Archive Review checks the named file's identity and change timestamps on read.
 A changed or unavailable file makes the receipt historical and removes current
 mapping compatibility.

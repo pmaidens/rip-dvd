@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -111,6 +111,10 @@ try {
     'SAVED_DVD_RESCUE_PATH {"titleNumber":1,"reason":"RESCUE_NAVIGATION_UNREADABLE"}',
   ]);
 
+  const rescueFixtures = "/tmp/saved-dvd-rescue-fixtures";
+  mkdirSync(rescueFixtures, { recursive: true });
+  writeFileSync(join(rescueFixtures, "proved.iso"), original);
+  writeFileSync(join(rescueFixtures, "unresolved.iso"), damaged);
   for (const label of ["TEST_DVD", "Café des étoiles", "Ã©", "ÿ".repeat(30)]) {
     const path = join(directory, "label.iso");
     const fixture = withLabel(original, label);

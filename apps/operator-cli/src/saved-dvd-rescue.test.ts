@@ -4,13 +4,13 @@ import { delimiter, join } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
-import { seedSavedDvdRescue } from "./saved-dvd-rescue.test-support.js";
+import { nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue } from "./saved-dvd-rescue.test-support.js";
 
 it("records a retained rescue before Cataloging and invalidates its evidence when the saved bytes change", async () => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();
   try {
-    const { id, evidence, archivePath, bytes, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    const { id, evidence, rescueMap, archivePath, bytes, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
     const sha256 = evidence.sourceSha256;
     const input = { action: "record_saved_rescue", evidence };
     const preview = (payload: unknown) => cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(payload));
@@ -18,15 +18,30 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
       cli.run(["archive-review", "commit", id, "--key", key, "--stdin"], undefined, JSON.stringify(payload));
     const show = () => cli.run(["archive-review", "show", id]);
 
-    const malformed = structuredClone(input);
-    malformed.evidence.rescueMap.recoveryProtocol.badSectorBitmapHex = "82";
+    const invalidBitmap = structuredClone(rescueMap);
+    invalidBitmap.recoveryProtocol.badSectorBitmapHex = "82";
+    const malformed = { ...input, evidence: { ...evidence, ...rescueSidecarInput(invalidBitmap) } };
     expect(await preview(malformed)).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
     const mismatch = structuredClone(input);
     mismatch.evidence.archiveJobId = "different-job" as typeof evidence.archiveJobId;
     expect(await preview(mismatch)).toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
 
+    const transplantedMap = structuredClone(rescueMap);
+    transplantedMap.imageFilesystemIdentity = "1:3";
+    transplantedMap.recoveryProtocol.badSectorBitmapHex = "01";
+    const transplanted = rescueSidecarInput(transplantedMap);
+    expect(await preview({ ...input, evidence: { ...evidence, rescueMapJson: transplanted.rescueMapJson } }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
+    const wrongPlaceholders = { ...input, evidence: { ...evidence, ...transplanted } };
+    const placeholderPreview = (await preview(wrongPlaceholders)).result as { previewToken: string };
+    expect(await commit({ ...wrongPlaceholders, previewToken: placeholderPreview.previewToken, acknowledge: true },
+      "synthetic-wrong-placeholders")).toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
+
     const review = await preview(input);
-    expect(review).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    expect(review).toMatchObject({ exitCode: 0, result: {
+      previewToken: expect.any(String), expected: { archiveReviewRevision: expect.any(String), checkpoint: null },
+      acknowledgementRequired: true, affectedIds: { originalDiscArchiveId: id }, blockingReasons: [],
+    } });
     const confirmed = { ...input, previewToken: (review.result as { previewToken: string }).previewToken, acknowledge: true };
     const differentBytes = { ...input, evidence: { ...evidence, sourceSha256: "a".repeat(64) } };
     const different = await preview(differentBytes);
@@ -74,6 +89,15 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
         ] },
       encodingReadiness: { sourceReady: false },
     } });
+    const next = { ...input, evidence: { ...evidence,
+      playbackObservation: { ...evidence.playbackObservation, sampleDecode: "failed" } } };
+    const nextPreview = (await preview(next)).result as { previewToken: string };
+    expect(await commit({ ...next, previewToken: nextPreview.previewToken, acknowledge: true }, "synthetic-rescue-next"))
+      .toMatchObject({ exitCode: 0 });
+    const { rescue: { id: receiptId } } = saved.result as { rescue: { id: string } };
+    expect(await cli.run(["archive-review", "history", id, "--collection", "committed-outcomes", "--history-id", receiptId]))
+      .toMatchObject({ exitCode: 0, result: { items: [{ operation: "archive_review.record_saved_rescue", outcome: saved.result }] } });
+
     const replacement = `${archivePath}.synthetic-replacement`;
     writeFileSync(replacement, Buffer.alloc(bytes.length, 1));
     renameSync(replacement, archivePath);
@@ -87,6 +111,58 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
     });
   } finally {
     vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
+it.runIf(Boolean(nativeRescueFixtures)).each(["proved", "unresolved"] as const)(
+  "records the actual native inspection of a %s DVD in the public CLI", async (nativeFixture) => {
+    const cli = createOperatorWorkflowFixture();
+    const access = cli.openAccess();
+    try {
+      const { id, evidence } = seedSavedDvdRescue(access, cli.originalsLibraryPath, "Synthetic Authored Rescue", { nativeFixture });
+      const input = { action: "record_saved_rescue", evidence };
+      const review = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(input));
+      expect(review.exitCode).toBe(0);
+      const { previewToken } = review.result as { previewToken: string };
+      const recorded = await cli.run(["archive-review", "commit", id, "--key", "synthetic-native-rescue", "--stdin"], undefined,
+        JSON.stringify({ ...input, previewToken, acknowledge: true }));
+      const path = nativeFixture === "proved"
+        ? { state: "proved", titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1, damageImpact: "unknown" }
+        : { state: "unresolved", titleNumber: 1, reason: { code: "RESCUE_NAVIGATION_UNREADABLE" } };
+      expect(recorded).toMatchObject({ exitCode: 0, result: { rescue: { inspection: { paths: [path] } } } });
+      expect(await cli.run(["archive-review", "show", id])).toMatchObject({
+        exitCode: 0, result: { archive: { integrity: "unknown" }, rescue: { state: "verified", inspection: { paths: [path] } } },
+      });
+    } finally {
+      access.close();
+      cli.dispose();
+    }
+  },
+);
+
+it("accepts a complete legacy version 2 map retained after an out-of-range resume", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, rescueMap, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    const versionTwoMap = { ...rescueMap, schemaVersion: 2, imageByteCount: bytes.length,
+      boundaryFailureProtocol: {
+        protocolVersion: 1, classifierVersion: "scsi-read-classifier-v2", category: "out_of_range",
+        declaredByteCount: bytes.length, retainedImageByteCount: bytes.length,
+        firstFailingLba: 1, informationLba: 1, requestedLba: 1, requestedBlockCount: 1, retryOrdinal: 1,
+        scsiStatus: 2, hostStatus: 0, driverStatus: 8, senseResponseCode: 112, senseKey: 5, asc: 33, ascq: 0,
+      } };
+    const input = { action: "record_saved_rescue", evidence: { ...evidence, ...rescueSidecarInput(versionTwoMap) } };
+    const preview = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(input));
+    expect(preview.exitCode).toBe(0);
+    const { previewToken } = preview.result as { previewToken: string };
+    expect(await cli.run(["archive-review", "commit", id, "--key", "synthetic-legacy-resume", "--stdin"], undefined,
+      JSON.stringify({ ...input, previewToken, acknowledge: true }))).toMatchObject({
+      exitCode: 0, result: { rescue: { provenance: { rescueMapVersion: 2 } } },
+    });
+  } finally {
     access.close();
     cli.dispose();
   }

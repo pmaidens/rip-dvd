@@ -79,15 +79,20 @@ static const char *verify_rescue_path(dvd_reader_t *dvd, const title_info_t *inf
     dvd_file_t *vobs = DVDOpenFile(dvd, info->title_set_nr, DVD_READ_TITLE_VOBS);
     if (!vobs) return "RESCUE_TITLE_VOBS_UNAVAILABLE";
     ssize_t blocks = DVDFileSize(vobs);
-    DVDCloseFile(vobs);
-    if (blocks <= 0) return "RESCUE_TITLE_VOBS_UNAVAILABLE";
-    for (unsigned cell = 0; cell < path.pgc->nr_of_cells; cell++) {
+    const char *reason = blocks <= 0 ? "RESCUE_TITLE_VOBS_UNAVAILABLE" : NULL;
+    unsigned char sector[2048];
+    for (unsigned cell = 0; !reason && cell < path.pgc->nr_of_cells; cell++) {
         const cell_playback_t *playback = &path.pgc->cell_playback[cell];
         if (playback->first_sector > playback->last_sector || playback->last_sector >= (uint64_t)blocks ||
             path.pgc->cell_position[cell].vob_id_nr == 0 || path.pgc->cell_position[cell].cell_nr == 0)
-            return "RESCUE_CELL_BOUNDS_UNPROVED";
+            reason = "RESCUE_CELL_BOUNDS_UNPROVED";
+        else if (DVDReadBlocks(vobs, (int)playback->first_sector, 1, sector) != 1 ||
+            (playback->last_sector != playback->first_sector &&
+             DVDReadBlocks(vobs, (int)playback->last_sector, 1, sector) != 1))
+            reason = "RESCUE_CELL_BOUNDS_UNPROVED";
     }
-    return NULL;
+    DVDCloseFile(vobs);
+    return reason;
 }
 
 static unsigned bcd(unsigned value) {

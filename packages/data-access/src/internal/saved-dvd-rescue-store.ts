@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { and, desc, eq } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
@@ -13,7 +15,7 @@ import {
 
 type Database = ReturnType<typeof drizzle>;
 type Reader = Pick<Database, "select">;
-const operation = "archive_review.record_saved_rescue";
+export const savedDvdRescueOperation = "archive_review.record_saved_rescue";
 
 export class SavedDvdRescueConflictError extends Error {
   constructor(readonly code: "RESCUE_SOURCE_UNAVAILABLE" | "RESCUE_PROVENANCE_MISMATCH" | "STALE_ARCHIVE_REVIEW", message: string) {
@@ -31,14 +33,23 @@ export function createSavedDvdRescueStore(database: Database) {
       .where(eq(dvdArchiveEvidenceHeaders.originalDiscArchiveId, id)).get();
     const jobs = reader.select({ job: archiveJobs, request: archiveRequests }).from(archiveJobs)
       .innerJoin(archiveRequests, eq(archiveRequests.id, archiveJobs.archiveRequestId))
-      .where(eq(archiveJobs.originalDiscArchiveId, id)).all();
+      .where(eq(archiveJobs.originalDiscArchiveId, id)).orderBy(archiveJobs.id).all();
     const available = archive.discKind === "dvd" && archive.archiveFormat === "iso" && archive.integrity === "unknown" &&
       !recovery && !checkpoint && jobs.length > 0 && jobs.every(({ job, request }) =>
         job.evidenceFormat === null && request.evidenceFormat === null && job.status === "completed" &&
         request.status === "fulfilled");
     const latest = reader.select().from(savedDvdRescueReviews).where(eq(savedDvdRescueReviews.archiveId, id))
       .orderBy(desc(savedDvdRescueReviews.id)).limit(1).get() ?? null;
-    return { archive, sourceRevision: archiveReviewSourceRevision(archive, null), available, latest };
+    const sourceRevision = createHash("sha256").update(JSON.stringify([
+      archiveReviewSourceRevision(archive, null), archive.boundaryPolicyVersion, archive.boundaryReportedSizeBytes,
+      archive.boundaryPublishedSizeBytes, archive.boundaryFirstExcludedLba, archive.boundaryMaximumReferencedLba,
+      jobs.map(({ job, request }) => [job.id, job.detectedDiscId, request.id, request.detectedDiscId]),
+    ])).digest("hex");
+    return {
+      archive, available, latest,
+      expected: { archiveReviewRevision: archive.updatedAt.toISOString(),
+        sourceRevision, checkpoint: null, receiptId: latest?.id ?? null },
+    };
   }
 
   function requireSource(reader: Reader, id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence) {
@@ -49,9 +60,19 @@ export function createSavedDvdRescueStore(database: Database) {
     }
     const job = reader.select().from(archiveJobs).where(and(eq(archiveJobs.originalDiscArchiveId, id),
       eq(archiveJobs.id, evidence.archiveJobId as typeof archiveJobs.$inferSelect.id))).get();
+    const map = evidence.rescueMap;
+    const correctedExtent = map.schemaVersion === 3;
+    const boundaryMatches = !correctedExtent || (
+      source.archive.boundaryPolicyVersion === "dvd-archive-boundary-v2" &&
+      source.archive.boundaryReportedSizeBytes === map.declaredByteCount &&
+      source.archive.boundaryPublishedSizeBytes === map.imageByteCount &&
+      source.archive.boundaryFirstExcludedLba === map.totalSectorCount &&
+      source.archive.boundaryMaximumReferencedLba !== null &&
+      source.archive.boundaryMaximumReferencedLba < map.totalSectorCount
+    );
     if (evidence.archiveId !== id || !job || job.detectedDiscId !== source.archive.detectedDiscId ||
       job.archiveRequestId !== evidence.rescueMap.archiveRequestId ||
-      source.archive.fingerprint !== evidence.rescueMap.fingerprint || source.archive.sizeBytes !== evidence.rescueMap.declaredByteCount) {
+      source.archive.fingerprint !== evidence.rescueMap.fingerprint || source.archive.sizeBytes !== map.imageByteCount || !boundaryMatches) {
       throw new SavedDvdRescueConflictError("RESCUE_PROVENANCE_MISMATCH",
         "The rescue map does not match the saved archive, publication job, request, fingerprint, and extent.");
     }
@@ -66,10 +87,11 @@ export function createSavedDvdRescueStore(database: Database) {
     return {
       schemaVersion: 1 as const, originalDiscArchiveId: id,
       rescue: {
-        id: receipt.id, recordedAt: receipt.createdAt.toISOString(),
-        source: { sha256: evidence.sourceSha256, sizeBytes: protocol.declaredByteCount },
+        id: `saved-dvd-rescue-${receipt.id}`, recordedAt: receipt.createdAt.toISOString(),
+        source: { sha256: evidence.sourceSha256, sizeBytes: rescueMap.imageByteCount },
         provenance: { archiveJobId: evidence.archiveJobId, archiveRequestId: rescueMap.archiveRequestId,
-          fingerprint: rescueMap.fingerprint, rescueMapVersion: rescueMap.schemaVersion, recoveryPolicy: rescueMap.recoveryPolicyVersion },
+          fingerprint: rescueMap.fingerprint, rescueMapVersion: rescueMap.schemaVersion, rescueMapSha256: evidence.rescueMapSha256,
+          recoveryPolicy: rescueMap.recoveryPolicyVersion },
         unrecoveredSource: { totalSectorCount, sectorSizeBytes, badSectorCount: protocol.badSectorCount, badAreaCount: protocol.badAreaCount },
         inspection: { ...inspection, paths: inspection.paths.map((path) =>
           path.state === "proved" ? { ...path, damageImpact: "unknown" as const } : path) },
@@ -89,15 +111,16 @@ export function createSavedDvdRescueStore(database: Database) {
     present: result,
     prepare(key: string, id: OriginalDiscArchiveId, previewToken: string, evidenceDigest: string, evidence: SavedDvdRescueEvidence) {
       return database.transaction((reader) => {
-        const prior = readKeyedOutcome<Result>(reader, key, operation, { id, previewToken, evidenceDigest });
+        const prior = readKeyedOutcome<Result>(reader, key, savedDvdRescueOperation, { originalDiscArchiveId: id, previewToken, evidenceDigest });
         return prior ? { replay: prior.outcome, source: null } : { replay: null, source: requireSource(reader, id, evidence) };
       });
     },
     record(key: string, id: OriginalDiscArchiveId, previewToken: string, evidenceDigest: string,
-      previousId: number | null, verified: SavedDvdRescueRecord, assertCurrentFile: () => void) {
-      return runKeyedWrite(database, key, operation, { id, previewToken, evidenceDigest }, (transaction, timestamp) => {
+      expected: ReturnType<typeof read>["expected"], verified: SavedDvdRescueRecord, assertCurrentFile: () => void) {
+      return runKeyedWrite(database, key, savedDvdRescueOperation, { originalDiscArchiveId: id, previewToken, evidenceDigest }, (transaction, timestamp) => {
         const source = requireSource(transaction, id, verified.evidence);
-        if (source.sourceRevision !== verified.sourceRevision || (source.latest?.id ?? null) !== previousId) {
+        if (source.expected.archiveReviewRevision !== expected.archiveReviewRevision ||
+          source.expected.sourceRevision !== expected.sourceRevision || source.expected.receiptId !== expected.receiptId) {
           throw new SavedDvdRescueConflictError("STALE_ARCHIVE_REVIEW", "The saved source or its rescue evidence changed. Preview again.");
         }
         assertCurrentFile();

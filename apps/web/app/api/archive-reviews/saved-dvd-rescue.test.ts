@@ -2,20 +2,21 @@ import { writeFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
-import { seedSavedDvdRescue } from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
+import { nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue } from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 
-it("uses the same saved-rescue evidence, validation and invalidation as the JSON CLI", async () => {
+const fixtures = nativeRescueFixtures ? (["proved", "unresolved"] as const) : [undefined];
+it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidation as the JSON CLI (%s)", async (nativeFixture) => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();
   try {
-    const { id, evidence, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    const { id, evidence, rescueMap, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath, undefined, { nativeFixture });
     const origin = "http://operator.example";
     const url = `${origin}/api/archive-reviews/${id}`;
     const options = [() => access, () => origin, () => cli.mediaLibraryPath, () => cli.originalsLibraryPath] as const;
     const post = (operation: "preview" | "commit", input: unknown) => archiveReviewDecisionRoute(new Request(
       `${url}/${operation === "preview" ? "preview" : "decisions"}`, { method: "POST",
-        headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(input) },
+        headers: { Origin: origin, Host: "operator.example", "Content-Type": "application/json" }, body: JSON.stringify(input) },
     ), id, operation, ...options);
     const show = async () => {
       const response = await readArchiveReviewRoute(new Request(url), { view: "show", id }, () => access, () => cli.originalsLibraryPath);
@@ -24,8 +25,9 @@ it("uses the same saved-rescue evidence, validation and invalidation as the JSON
     };
 
     const input = { action: "record_saved_rescue", evidence };
-    const malformed = structuredClone(input);
-    malformed.evidence.rescueMap.recoveryProtocol.badAreaCount = 2;
+    const wrongCounts = structuredClone(rescueMap);
+    wrongCounts.recoveryProtocol.badAreaCount = 2;
+    const malformed = { ...input, evidence: { ...evidence, ...rescueSidecarInput(wrongCounts) } };
     const rejected = await post("preview", malformed);
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toEqual((await cli.run(["archive-review", "preview", id, "--stdin"],
@@ -42,7 +44,15 @@ it("uses the same saved-rescue evidence, validation and invalidation as the JSON
     expect(saved.status).toBe(200);
     expect(await saved.json()).toEqual((await cli.run(["archive-review", "commit", id, "--key", key, "--stdin"],
       undefined, JSON.stringify(confirmed))).result);
-    expect(await show()).toEqual((await cli.run(["archive-review", "show", id])).result);
+    const projected = await show();
+    expect(projected).toEqual((await cli.run(["archive-review", "show", id])).result);
+    if (nativeFixture) expect(projected).toMatchObject({ rescue: { inspection: { paths: [{ state: nativeFixture }] } } });
+    const history = new URLSearchParams({ collection: "committed-outcomes", historyId: projected.rescue.id });
+    const historyResponse = await readArchiveReviewRoute(new Request(`${url}/history?${history}`),
+      { view: "history", id }, () => access);
+    expect(historyResponse.status).toBe(200);
+    expect(await historyResponse.json()).toEqual((await cli.run(["archive-review", "history", id,
+      "--collection", "committed-outcomes", "--history-id", projected.rescue.id])).result);
 
     writeFileSync(archivePath, Buffer.alloc(bytes.length, 7));
     const changed = await show();

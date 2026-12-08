@@ -4,14 +4,15 @@ import { resolve } from "node:path";
 import { createDataAccess } from "@rip-dvd/data-access";
 import { expect, test } from "@playwright/test";
 
-import { seedSavedDvdRescue } from "../../../operator-cli/src/saved-dvd-rescue.test-support";
+import { nativeRescueFixtures, seedSavedDvdRescue } from "../../../operator-cli/src/saved-dvd-rescue.test-support";
 
 test("records and revisits rescue evidence before Cataloging", async ({ page }, info) => {
   const root = resolve("test-results/catalog-review-browser-data");
   const originals = resolve(root, "originals");
   const access = createDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite"), originalsLibraryPath: originals });
   try {
-    const { id, evidence, archivePath, bytes } = seedSavedDvdRescue(access, originals, `Synthetic Rescue ${info.project.name}`);
+    const { id, evidence, archivePath, bytes } = seedSavedDvdRescue(access, originals, `Synthetic Rescue ${info.project.name}`,
+      { nativeFixture: nativeRescueFixtures ? "proved" : undefined });
     await page.goto(`/discs/archives/${id}/review`);
     const rescue = page.getByRole("region", { name: "Saved DVD rescue" });
     await rescue.getByLabel("Rescue evidence JSON").setInputFiles({
@@ -28,6 +29,7 @@ test("records and revisits rescue evidence before Cataloging", async ({ page }, 
     await confirm.click();
     await expect(rescue.getByText(evidence.sourceSha256, { exact: true })).toBeVisible();
     await expect(rescue.getByText(/Playback Observation · Sample succeeded/)).toBeVisible();
+    if (nativeRescueFixtures) await expect(rescue.getByText(/Title 1 · Angle 1 · Chapters 1–1 · Damage impact unknown/)).toBeVisible();
     if (captures) await rescue.screenshot({ path: resolve(captures, `saved-rescue-recorded-${info.project.name}.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
 

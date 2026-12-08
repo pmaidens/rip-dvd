@@ -5,7 +5,7 @@ import { beginSettledDiscInspectionForTest } from "@rip-dvd/data-access/test-sup
 
 export function inspectSyntheticDvd(access: DataAccess, {
   driveName, durationSeconds = 2700, volumeLabel = "Synthetic feature disc", fingerprint: observedFingerprint,
-  titleDurationsSeconds = [durationSeconds], titleChapters = [],
+  titleDurationsSeconds = [durationSeconds], titleChapters = [], mediaCapacityBytes = 4096,
 }: {
   driveName: string;
   durationSeconds?: number;
@@ -13,11 +13,11 @@ export function inspectSyntheticDvd(access: DataAccess, {
   fingerprint?: string;
   titleDurationsSeconds?: readonly number[];
   titleChapters?: readonly number[];
+  mediaCapacityBytes?: number;
 }) {
   const drive = access.catalog.upsertOpticalDrive({
     devicePath: `/dev/synthetic-${driveName}`, isEnabled: true, isPresent: true,
   });
-  const mediaCapacityBytes = 4096;
   const titles = titleDurationsSeconds.map((durationSeconds, index) => ({
     number: index + 1, durationSeconds, chapters: titleChapters[index] ?? 2, audioStreams: [], subtitles: [],
   }));

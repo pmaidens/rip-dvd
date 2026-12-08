@@ -37,6 +37,32 @@ export async function readArchiveReviewRoute(
   }
 }
 
+async function readDecisionBody(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return { payload: null };
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > SAVED_DVD_RESCUE_INPUT_LIMIT) {
+        void reader.cancel().catch(() => undefined);
+        return { tooLarge: true } as const;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    const payload: unknown = JSON.parse(text + decoder.decode());
+    return { payload };
+  } catch {
+    return { payload: null };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function archiveReviewDecisionRoute(
   request: Request,
   id: string,
@@ -53,12 +79,11 @@ export async function archiveReviewDecisionRoute(
       if (new URL(request.url).searchParams.size !== 0) {
         return noStoreJsonResponse({ error: { code: "INVALID_ARGUMENTS", message: "Unexpected decision query parameters." } }, 400);
       }
-      const raw = await request.text();
-      if (raw.length > SAVED_DVD_RESCUE_INPUT_LIMIT) {
+      const body = await readDecisionBody(request);
+      if (body.tooLarge) {
         return noStoreJsonResponse({ error: { code: "INVALID_ARGUMENTS", message: "Archive Review decision input is too large." } }, 400);
       }
-      let input: unknown;
-      try { input = JSON.parse(raw); } catch { input = null; }
+      const input = body.payload;
       const operations = createApplicationOperations(getAccess());
       return noStoreJsonResponse(operation === "preview"
         ? operations.previewArchiveReview(id, input, getMediaLibraryPath)
