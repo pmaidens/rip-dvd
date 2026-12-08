@@ -59,6 +59,7 @@ import {
   archiveReadFailureEvidence,
   ARCHIVE_PHASE_LABELS,
   describeArchiveJobFailure,
+  describeEncodeClaimBlocks,
   formatFailureDetail,
 } from "@rip-dvd/application";
 import type {
@@ -192,6 +193,7 @@ export interface DashboardEncodeJob {
   };
   requeueable?: boolean;
   requeueReason?: string | null;
+  claimBlockingReason?: { code: string; message: string };
   failureDetail?: string | null;
   investigations?: readonly DashboardInvestigation[];
   verificationStatus?: FilesystemVerificationStatus | null;
@@ -1087,6 +1089,8 @@ function readDashboardSnapshotRecords(
       },
     ),
   );
+  const encodeClaimBlockSource = readSource(() =>
+    describeEncodeClaimBlocks(access, encodeJobSource.status === "loaded" ? encodeJobSource.value : []));
   const encodeJobFailureReportSource = readSource(() =>
     !includeInvestigations || encodeJobSource.status === "error"
       ? []
@@ -1470,6 +1474,7 @@ function readDashboardSnapshotRecords(
 
   const encodeJobs =
     encodeJobSource.status === "error" ||
+    encodeClaimBlockSource.status === "error" ||
     encodeJobFailureReportSource.status === "error" ||
     encodeJobLinkSource.status === "error" ||
     retainedEncodeOutputSource.status === "error" ||
@@ -1604,6 +1609,7 @@ function readDashboardSnapshotRecords(
               const affectingSuccessor = successor?.outputPath === job.outputPath
                 ? successor
                 : undefined;
+              const claimBlockingReason = encodeClaimBlockSource.value.get(job.id);
               return {
                 id: job.id,
                 activityRevision: job.updatedAt.toISOString(),
@@ -1697,6 +1703,7 @@ function readDashboardSnapshotRecords(
                     }
                   : {}),
                 failureDetail: formatFailureDetail(job.errorMessage),
+                ...(claimBlockingReason ? { claimBlockingReason } : {}),
                 ...(investigations.length === 0 ? {} : { investigations }),
                 verificationStatus: job.verificationStatus,
                 verificationMessage: job.verificationMessage,

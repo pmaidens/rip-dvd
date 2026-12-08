@@ -4,7 +4,7 @@ export function encodeContender(script: URL, data: Record<string, unknown>) {
   const worker = new Worker(script, { workerData: data });
   const events = new Map<string, () => void>();
   const received = new Set<string>();
-  const result = new Promise<{ outcome: string; code?: string; reasons?: string[]; claimToken?: string }>((resolve, reject) => {
+  const result = new Promise<{ outcome: string; code?: string; reasons?: string[]; claimToken?: string; jobId?: string }>((resolve, reject) => {
     worker.on("error", reject);
     worker.on("message", (message) => {
       received.add(message.type); events.get(message.type)?.();

@@ -7,6 +7,7 @@ import {
   completeSyntheticSavedRescueCatalog, correctSyntheticSavedRescueCatalog, nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector,
 } from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
 import { createEncodeJobsRoute } from "../encode-jobs/route";
+import { createOperationsResponse } from "../operations/route";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 
 const fixtures = nativeRescueFixtures ? (["proved", "unresolved", "corrected"] as const) : (["synthetic", "corrected"] as const);
@@ -337,6 +338,140 @@ it.each(["whole title", "chapter range"] as const)("shares approval coverage for
     expect(changed.status).toBe(409);
     expect(await changed.json()).toEqual((await enqueueCli("synthetic-parity-changed")).result);
     expect((await showParity()).rescue).toMatchObject({ state: "stale", reason: { code: "RESCUE_SOURCE_CHANGED" } });
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("withdraws the same exact decision over HTTP and the JSON CLI", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const completed = completeSyntheticSavedRescueCatalog(access, movie);
+    const profile = access.encodingProfiles.create({ key: "synthetic-rescue-parity", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const origin = "http://operator.example";
+    const request = (path: string, body: unknown) => new Request(origin + path, { method: "POST",
+      headers: { Origin: origin, Host: "operator.example", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const archivePathname = `/api/archive-reviews/${id}`;
+    const archiveCli = (verb: string, body: unknown, key?: string) =>
+      cli.run(["archive-review", verb, id, "--stdin", ...(key ? ["--key", key] : [])], undefined, JSON.stringify(body));
+    const importInput = { action: "record_saved_rescue", evidence };
+    const importPreview = (await archiveCli("preview", importInput)).result as { previewToken: string };
+    expect(await archiveCli("commit", { ...importInput, previewToken: importPreview.previewToken, acknowledge: true }, "synthetic-parity-rescue"))
+      .toMatchObject({ exitCode: 0 });
+    const [first, second] = access.archivePlayback.read(id).items;
+    const input = { action: "accept_saved_rescue_title_damage", mappingId: first!.mapping.mappingId,
+      operator: "Synthetic Operator", observedPlaybackDamage: true };
+    const post = (verb: "preview" | "commit", body: unknown) => archiveReviewDecisionRoute(
+      request(`${archivePathname}/${verb === "preview" ? "preview" : "decisions"}`, body), id, verb,
+      () => access, () => origin, () => cli.mediaLibraryPath, () => cli.originalsLibraryPath);
+    const preview = await post("preview", input);
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json();
+    expect(previewBody).toEqual((await archiveCli("preview", input)).result);
+    const confirmed = { ...input, previewToken: previewBody.previewToken, acknowledge: true };
+    const key = "synthetic-parity-acceptance";
+    const accepted = await post("commit", { ...confirmed, mutationKey: key });
+    expect(accepted.status).toBe(200);
+    const acceptance = await accepted.json();
+    expect(acceptance).toEqual((await archiveCli("commit", confirmed, key)).result);
+    const pair = { bindingId: first!.id, completedRevisionId: completed.id };
+    const pairArgs = ["--binding-id", pair.bindingId, "--completed-revision-id", pair.completedRevisionId];
+    const profileArgs = ["--encoding-profile-id", profile.id];
+    const resolved = (await cli.run(["encode-resolve", ...profileArgs, ...pairArgs,
+      "--binding-id", second!.id, "--completed-revision-id", completed.id])).result as {
+        resolvedBindings: [{ current: { expectedSourceDecision: unknown } }, { blockingReasons: unknown[] }];
+      };
+    expect(resolved.resolvedBindings[1].blockingReasons).toEqual([expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED" })]);
+    const independentInput = { ...input, mappingId: second!.mapping.mappingId };
+    const independentPreview = (await archiveCli("preview", independentInput)).result as { previewToken: string };
+    expect(await archiveCli("commit", { ...independentInput, previewToken: independentPreview.previewToken, acknowledge: true },
+      "synthetic-parity-independent-acceptance")).toMatchObject({ exitCode: 0 });
+    const independentArgs = ["--binding-id", second!.id, "--completed-revision-id", completed.id, ...profileArgs];
+    const independent = await cli.run(["encode-resolve", ...independentArgs]);
+    const { resolvedBindings: [{ current: independentSource }] } = independent.result as {
+      resolvedBindings: [{ current: { expectedSourceDecision: unknown } }];
+    };
+    const independentPath = join(cli.mediaLibraryPath, "synthetic-independent-rescue.mkv");
+    const independentScheduled = await cli.run(["encode-enqueue", ...independentArgs, "--key", "synthetic-parity-independent",
+      "--output-path", independentPath,
+      "--source-decision", JSON.stringify(independentSource.expectedSourceDecision)]);
+    expect(independentScheduled).toMatchObject({ exitCode: 0 });
+    const expectedSourceDecision = resolved.resolvedBindings[0].current.expectedSourceDecision;
+    const outputPath = join(cli.mediaLibraryPath, "synthetic-http-rescue.mkv");
+    const enqueue = (mutationKey: string) => createEncodeJobsRoute(request("/api/encode-jobs",
+      { ...pair, mutationKey, outputPath, expectedSourceDecision, encodingProfileId: profile.id }),
+    () => access, () => ({ ...cli, webTrustedOrigin: origin }));
+    const enqueueCli = (mutationKey: string) => cli.run(["encode-enqueue", ...pairArgs, ...profileArgs, "--key", mutationKey,
+      "--output-path", outputPath, "--source-decision", JSON.stringify(expectedSourceDecision)]);
+    const scheduled = await enqueue("synthetic-parity-encode");
+    expect(scheduled.ok).toBe(true);
+    const cliScheduled = await enqueueCli("synthetic-parity-encode");
+    expect(cliScheduled).toMatchObject({ exitCode: 0, result: await scheduled.json() });
+    const { job } = cliScheduled.result as { job: { id: string } };
+    const withdrawal = { action: "withdraw_saved_rescue_title_damage", acceptedDecisionId: acceptance.decision.id, operator: input.operator };
+    const malformed = { ...withdrawal, acceptedDecisionId: "" };
+    const invalid = await post("preview", malformed);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual((await archiveCli("preview", malformed)).result);
+    const reviewed = await post("preview", withdrawal);
+    expect(reviewed.status).toBe(200);
+    const reviewedBody = await reviewed.json();
+    expect(reviewedBody).toMatchObject({ acceptedDecision: acceptance.decision, affectedWork: [{ id: job.id, status: "queued" }] });
+    expect(reviewedBody).toEqual((await archiveCli("preview", withdrawal)).result);
+    const withdrawalInput = { ...withdrawal, previewToken: reviewedBody.previewToken, acknowledge: true };
+    const withdrawalKey = "synthetic-parity-withdrawal";
+    const staleInput = { ...withdrawalInput, previewToken: "0".repeat(64) };
+    const stale = await post("commit", { ...staleInput, mutationKey: withdrawalKey });
+    expect(stale.status).toBe(409);
+    const staleBody = await stale.json();
+    expect(staleBody).toMatchObject({ error: {
+      code: "STALE_ARCHIVE_REVIEW",
+      affectedIds: { originalDiscArchiveId: id, acceptedDecisionId: acceptance.decision.id },
+      current: { acceptedDecisionId: acceptance.decision.id, affectedWork: [{ id: job.id, status: "queued" }] },
+      reasons: [{ code: "STALE_ARCHIVE_REVIEW" }],
+    } });
+    expect(staleBody).toEqual((await archiveCli("commit", staleInput, withdrawalKey)).result);
+    const withdrawn = await post("commit", { ...withdrawalInput, mutationKey: withdrawalKey });
+    expect(withdrawn.status).toBe(200);
+    expect(await withdrawn.json()).toEqual((await archiveCli("commit", withdrawalInput, withdrawalKey)).result);
+    const status = await createOperationsResponse(access, new Request(`${origin}/api/operations?kind=encode-jobs&id=${job.id}`),
+      cli.originalsLibraryPath, cli.mediaLibraryPath);
+    expect(status.status).toBe(200);
+    const statusBody = await status.json();
+    expect(statusBody).toMatchObject({ item: { status: "queued", claimBlockingReason: { code: "TITLE_DAMAGE_ACCEPTANCE_WITHDRAWN" } } });
+    expect(statusBody).toEqual((await cli.run(["inspect", "encode-jobs", job.id])).result);
+    const { job: independentJob } = independentScheduled.result as { job: { id: string } };
+    const independentStatus = await createOperationsResponse(access, new Request(`${origin}/api/operations?kind=encode-jobs&id=${independentJob.id}`),
+      cli.originalsLibraryPath, cli.mediaLibraryPath);
+    const independentBody = await independentStatus.json();
+    expect(independentStatus.status).toBe(200);
+    expect(independentBody).toMatchObject({ item: { id: independentJob.id, status: "queued" } });
+    expect(independentBody.item).not.toHaveProperty("claimBlockingReason");
+    expect(independentBody).toEqual((await cli.run(["inspect", "encode-jobs", independentJob.id])).result);
+    const blocked = await enqueue("synthetic-parity-blocked");
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toEqual((await enqueueCli("synthetic-parity-blocked")).result);
+
+    writeFileSync(archivePath, Buffer.alloc(bytes.length, 7));
+    const changedKey = "synthetic-parity-changed";
+    const changed = await createEncodeJobsRoute(request("/api/encode-jobs", {
+      bindingId: second!.id, completedRevisionId: completed.id, encodingProfileId: profile.id,
+      expectedSourceDecision: independentSource.expectedSourceDecision, outputPath: independentPath, mutationKey: changedKey,
+    }), () => access, () => ({ ...cli, webTrustedOrigin: origin }));
+    expect(changed.status).toBe(409);
+    const changedBody = await changed.json();
+    expect(changedBody).toMatchObject({ error: {
+      blockingReasons: expect.arrayContaining([expect.objectContaining({ code: "RESCUE_SOURCE_CHANGED" })]),
+    } });
+    expect(changedBody).toEqual((await cli.run(["encode-enqueue", ...independentArgs, "--key", changedKey,
+      "--output-path", independentPath, "--source-decision", JSON.stringify(independentSource.expectedSourceDecision)])).result);
   } finally {
     vi.unstubAllEnvs();
     access.close();

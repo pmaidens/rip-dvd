@@ -85,9 +85,43 @@ it("carries a publication approval into Encoding after Cataloging without reques
     expect(enqueued).toMatchObject({ exitCode: 0, result: { job: { status: "queued", id: expect.any(String) } } });
     const { job } = enqueued.result as { job: { id: string } };
     const additionalRange = { ...selection, chapterStart: 2 };
-    expect(await submit({ ...input, approval: { ...input.approval, selections: [additionalRange] } }, "synthetic-overlapping-approval"))
-      .toMatchObject({ exitCode: 0, result: { decisions: [{ selection: additionalRange }] } });
+    const overlapping = await submit({ ...input, approval: { ...input.approval, selections: [additionalRange] } }, "synthetic-overlapping-approval");
+    expect(overlapping).toMatchObject({ exitCode: 0, result: { decisions: [{ selection: additionalRange }] } });
+    const { decisions: [independent] } = overlapping.result as { decisions: [{ id: string }] };
     expect(await claimNextEncodeJob(access, "synthetic-handoff-worker", cli.originalsLibraryPath)).toMatchObject({ id: job.id });
+
+    const alternate = access.encodingProfiles.create({ key: "synthetic-alternate-handoff", displayName: "Synthetic Alternate DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const queued = await cli.run(["encode-enqueue", "--binding-id", bindingId, "--completed-revision-id", completed.id,
+      "--encoding-profile-id", alternate.id, "--source-decision", JSON.stringify(expectedSourceDecision),
+      "--output-path", join(cli.mediaLibraryPath, "synthetic-alternate-handoff.mkv"), "--key", "synthetic-request-alternate-encode"]);
+    expect(queued).toMatchObject({ exitCode: 0, result: { job: { status: "queued", id: expect.any(String) } } });
+    const { job: alternateJob } = queued.result as { job: { id: string } };
+
+    const withdrawal = { action: "withdraw_saved_rescue_title_damage", acceptedDecisionId: decision.id, operator: "Synthetic Reviewer" };
+    const preview = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(withdrawal));
+    expect(preview).toMatchObject({ exitCode: 0, result: { affectedWork: expect.arrayContaining([
+      expect.objectContaining({ id: job.id, status: "running" }),
+      expect.objectContaining({ id: alternateJob.id, status: "queued" }),
+    ]) } });
+    const { previewToken } = preview.result as { previewToken: string };
+    expect(await submit({ ...withdrawal, previewToken, acknowledge: true }, "synthetic-withdraw-handoff"))
+      .toMatchObject({ exitCode: 0, result: { decision: { decision: "withdrawn", acceptedDecisionId: decision.id } } });
+    expect(await cli.run(["inspect", "encode-jobs", job.id])).toMatchObject({ exitCode: 0, result: { item: {
+      status: "running", claimSnapshots: [{ source: { acceptance: { id: decision.id } } }],
+    } } });
+    expect(await claimNextEncodeJob(access, "synthetic-handoff-worker", cli.originalsLibraryPath)).toBeNull();
+    expect(await cli.run(["inspect", "encode-jobs", alternateJob.id])).toMatchObject({ exitCode: 0, result: { item: {
+      status: "queued", claimBlockingReason: { code: "TITLE_DAMAGE_ACCEPTANCE_WITHDRAWN" }, claimSnapshots: [],
+    } } });
+
+    expect(await submit()).toEqual(recorded);
+    const independentlyEligible = { exitCode: 0, result: {
+      resolvedBindings: [{ current: { expectedSourceDecision: { acceptanceIdentity: independent.id } }, blockingReasons: [] }],
+    } };
+    expect(await cli.run(["encode-resolve", ...binding])).toMatchObject(independentlyEligible);
+    expect(await submit(input, "synthetic-new-approval-after-withdrawal")).toMatchObject({ exitCode: 0 });
+    expect(await cli.run(["encode-resolve", ...binding])).toMatchObject(independentlyEligible);
   } finally {
     vi.unstubAllEnvs();
     access.close();

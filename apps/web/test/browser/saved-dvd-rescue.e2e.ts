@@ -58,7 +58,10 @@ test("records and revisits rescue evidence before Cataloging", async ({ page }, 
 });
 
 for (const unaffected of [false, true]) {
-  test(`${unaffected ? "queues an unaffected" : "accepts and queues a damaged"} saved rescue selection through the Encoding picker`, async ({ page }, info) => {
+  const title = unaffected ? "queues an unaffected saved rescue selection through the Encoding picker"
+    : "queues an accepted saved rescue selection and withdraws its acceptance";
+  test(title, async ({ page }, info) => {
+    if (!unaffected) test.setTimeout(60_000);
     const { createDataAccess } = await import("@rip-dvd/data-access");
     const { createApplicationOperations } = await import("@rip-dvd/application");
     const { publishSavedDvdRescueFixture, savedDvdRescueFixtureImage, writeSyntheticSavedRescueInspector } =
@@ -137,7 +140,42 @@ for (const unaffected of [false, true]) {
       if (captures && unaffected) await picker.screenshot({ path: resolve(captures, `rescue-encoding-picker-${info.project.name}.png`) });
       await queue.click();
       await expect(picker.getByText(/1 new job queued/)).toBeVisible();
-      expect(access.encodeJobs.list().filter(({ encodingProfileId }) => encodingProfileId === profile.id)).toMatchObject([{ status: "queued" }]);
+      const jobs = access.encodeJobs.list().filter(({ encodingProfileId }) => encodingProfileId === profile.id);
+      expect(jobs).toMatchObject([{ status: "queued" }]);
+      if (unaffected) return;
+      const reviewPath = `/discs/archives/${id}/review?drive=${encodeURIComponent(drive.id)}&from=intake`;
+      await page.goto(reviewPath);
+      const backHref = await page.getByRole("link", { name: "Back to Disc intake" }).getAttribute("href");
+      const previewWithdrawal = async () => {
+        await rescue.getByLabel("Accepted selection").selectOption({ label: "Title 1, angle 1, chapters 1–2" });
+        await rescue.getByLabel("Withdrawing operator").fill("Synthetic Reviewer");
+        await rescue.getByRole("button", { name: "Preview withdrawal" }).click();
+        await expect(rescue.getByRole("heading", { name: "Reviewed withdrawal" })).toBeFocused();
+      };
+      await previewWithdrawal();
+      await rescue.getByRole("list", { name: "Affected Encode Jobs" }).getByRole("link", { name: `Encode Job ${jobs[0]!.id}` }).click();
+      await expect(page.getByRole("group", { name: "Encode Job history" }).getByText(jobs[0]!.id, { exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Back to Disc intake" })).toHaveAttribute("href", backHref!);
+      await page.goto(reviewPath);
+      await page.getByText("Committed outcomes", { exact: true }).click();
+      const history = page.getByRole("group", { name: "Committed outcomes" });
+      await expect(history.getByText("archive review accept saved rescue title damage", { exact: true })).toBeVisible();
+      await previewWithdrawal();
+      const withdraw = rescue.getByRole("button", { name: "Withdraw damage acceptance" });
+      await expect(rescue.getByRole("list", { name: "Affected Encode Jobs" }).getByRole("link", { name: `Encode Job ${jobs[0]!.id}` })).toBeVisible();
+      await expect(withdraw).toBeEnabled();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+      if (captures) await rescue.screenshot({ path: resolve(captures, `withdrawal-confirmation-${info.project.name}.png`) });
+      await withdraw.click();
+      await expect(rescue.getByRole("status")).toHaveText("Title Damage Acceptance withdrawn.");
+      await expect(rescue.getByRole("status")).toBeFocused();
+      await expect(history.getByText("archive review withdraw saved rescue title damage", { exact: true })).toBeVisible();
+
+      await page.goto("/encoding");
+      const blockedJob = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title }) });
+      await expect(blockedJob.getByText("Title Damage Acceptance was withdrawn for this Encode Job.")).toBeVisible();
+      await expect(blockedJob.getByRole("button", { name: "Cancel queued encode" })).toBeVisible();
+      if (captures) await blockedJob.screenshot({ path: resolve(captures, `withdrawal-blocked-job-${info.project.name}.png`) });
     } finally {
       if (path === undefined) delete process.env.PATH;
       else process.env.PATH = path;

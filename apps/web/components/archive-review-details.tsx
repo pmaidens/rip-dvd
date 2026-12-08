@@ -259,6 +259,10 @@ type TitleEvidencePage = Extract<ArchiveReviewDamage, { collection: "title-asses
 
 type ReviewHref = (query?: Record<string, string>) => string;
 
+function encodeJobHistoryHref(href: ReviewHref, id: string) {
+  return `${href({ legacyHistory: "encode-jobs", historyId: id })}#archive-review-history`;
+}
+
 function ReviewHistory({ api, href, hasRecovery, reviewRevision, playbackRevision }: {
   api: string; href: ReviewHref; hasRecovery: boolean; reviewRevision: string; playbackRevision: string;
 }) {
@@ -352,7 +356,7 @@ function LegacyHistory({ api, href, reviewRevision }: { api: string; href: Revie
               {item.migration && <p>{words(item.migration.status)}
                 {"reason" in item.migration && ` · ${words(item.migration.reason)}`}</p>}
               {item.encodeJobIds.map((jobId) => <p key={jobId}>
-                <Link href={`${href({ legacyHistory: "encode-jobs", historyId: jobId })}#archive-review-history`}>
+                <Link href={encodeJobHistoryHref(href, jobId)}>
                   View Encode Job {jobId}
                 </Link>
               </p>)}
@@ -511,7 +515,8 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         </div>
       </section>
 
-      {review.rescue && <ArchiveReviewSavedRescue api={api} rescue={review.rescue} stale={stale} refresh={read.reload} />}
+      {review.rescue && <ArchiveReviewSavedRescue api={api} rescue={review.rescue} stale={stale} refresh={read.reload}
+        jobHistoryHref={(jobId) => encodeJobHistoryHref(href, jobId)} />}
       {review.rearchive && <ArchiveReviewRearchive api={api} review={review} refresh={read.reload} stale={stale} />}
       <ReviewDecision api={api} review={review} refresh={read.reload} stale={stale} />
 
@@ -557,7 +562,8 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
       </>}
       <ReviewHistory api={api} href={href} hasRecovery={review.recovery !== null}
         reviewRevision={JSON.stringify([review.expected, review.binding.reviewEvidence.titleDamage,
-          review.legacySourceReview.replacementChoices, review.rescue && "id" in review.rescue ? review.rescue.id : null])}
+          review.legacySourceReview.replacementChoices, review.rescue && "id" in review.rescue ? review.rescue.id : null,
+          review.rescue?.state === "verified" ? review.rescue.currentAcceptances.map(({ id }) => id) : null])}
         playbackRevision={JSON.stringify([review.expected, review.binding.items])} />
     </>}
   </main>;

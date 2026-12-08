@@ -554,6 +554,7 @@ function DashboardJobItem({
 }
 
 function encodeProgressDetail(job: DashboardEncodeJob): string | null {
+  if (job.claimBlockingReason) return job.claimBlockingReason.message;
   if (
     job.status === "queued" &&
     job.correctedReplacement?.predecessorStatus !== undefined &&

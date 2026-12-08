@@ -20,6 +20,7 @@ import {
   dvdRecoveryEvidenceFormatForArchive,
   dvdDiscVerificationCheckpointIsCurrent,
   dvdDiscVerificationInsertionIsCurrent,
+  isSavedDvdRescueSourceDecision,
   type DvdArchiveEvidenceHeader,
   DVD_RECOVERY_EVIDENCE_FORMAT,
   WORKER_KINDS,
@@ -299,6 +300,21 @@ function inBatches<T, R>(
   return results;
 }
 
+export function describeEncodeClaimBlocks(access: ConsistentReadAccess, jobs: readonly EncodeJob[]) {
+  const candidates = jobs.flatMap(({ id, status, expectedSourceDecision }) => {
+    const acceptedId = expectedSourceDecision?.acceptanceIdentity;
+    return status === "queued" && acceptedId && isSavedDvdRescueSourceDecision(expectedSourceDecision)
+      ? [{ id, acceptedId }] : [];
+  });
+  const withdrawnIds = new Set(inBatches([...new Set(candidates.map(({ acceptedId }) => acceptedId))],
+    (ids) => access.savedDvdRescue.withdrawnAcceptanceIds(ids)));
+  const reason = {
+    code: "TITLE_DAMAGE_ACCEPTANCE_WITHDRAWN",
+    message: "Title Damage Acceptance was withdrawn for this Encode Job.",
+  };
+  return new Map(candidates.filter(({ acceptedId }) => withdrawnIds.has(acceptedId)).map(({ id }) => [id, reason]));
+}
+
 function correctionLinksForJobs(
   access: ConsistentReadAccess,
   ids: readonly EncodeJobId[],
@@ -351,10 +367,15 @@ function visibleEncodeJobs(
     options.truncatedSourceEncodeJobIds ??
       retainedPage?.truncatedSourceEncodeJobIds ?? [],
   );
+  const claimBlocks = describeEncodeClaimBlocks(access, jobs);
   return jobs.map((job) => {
     const failedOutputs = access.encodeJobs.listValidationFailedOutputSummaries(job.id, { limit: 101 });
-    return presentEncodeJob(job, correctionLinks, retainedOutputs,
-      truncatedJobIds.has(job.id) || failedOutputs.length > 100, failedOutputs.slice(0, 100));
+    const claimBlockingReason = claimBlocks.get(job.id);
+    return {
+      ...presentEncodeJob(job, correctionLinks, retainedOutputs,
+        truncatedJobIds.has(job.id) || failedOutputs.length > 100, failedOutputs.slice(0, 100)),
+      ...(claimBlockingReason ? { claimBlockingReason } : {}),
+    };
   });
 }
 

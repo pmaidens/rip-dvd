@@ -297,7 +297,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   readEvidence: RecordedEvidence;
   legacyEncodingSource: SQL;
   savedRescue: Pick<ReturnType<typeof createSavedDvdRescueStore>,
-    "read" | "readAcceptances" | "readEarlierAcceptedSelections" | "playbackLayout">;
+    "read" | "readCurrentDecisions" | "readEarlierAcceptedSelections" | "playbackLayout">;
   isRearchiveSourceSuperseded: (reader: Reader, id: OriginalDiscArchiveId) => boolean;
 } & InitialPlaybackEvidence) {
   function latestReview(reader: Reader, archiveId: OriginalDiscArchiveId, sourceRevision: string, mappingId: string) {
@@ -371,7 +371,9 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const rescueLayout = rescueInspectionAvailable && receipt
       ? dependencies.savedRescue.playbackLayout(id, receipt.record.evidence, catalog.discRecordId) : null;
     const rescueTitles = rescueLayout?.revision === completed.layoutRevision ? rescueLayout?.titles : undefined;
-    const rescueAcceptances = rescueInspectionAvailable && receipt ? dependencies.savedRescue.readAcceptances(receipt.id, reader) : [];
+    const rescueDecisions = rescueInspectionAvailable && receipt ? dependencies.savedRescue.readCurrentDecisions(receipt.id, reader) : null;
+    const rescueAcceptances = rescueDecisions
+      ? [...rescueDecisions.values()].filter((decision) => decision.decision === "accepted").reverse() : [];
     const readRescueDamage = rescueInspectionAvailable && receipt ? createSavedRescueDamageReader(receipt.record) : undefined;
     let earlierAcceptedSelections: SavedDvdRescueSelection[] | undefined;
     const targets = mappings.length ? reader.select({ id: mediaItems.id, title: mediaItems.title }).from(mediaItems)
@@ -422,6 +424,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         savedRescueByBinding.set(bindingId, {
           evidence: savedDvdRescueReviewedEvidence(receipt),
           acceptance: review?.acceptance ?? null, fileIdentity: receipt.record.fileIdentity, selection, title, damage,
+          decisionId: rescueDecisions?.get(canonicalJson(selection))?.id ?? null,
         });
       }
       const playback = path?.playback;

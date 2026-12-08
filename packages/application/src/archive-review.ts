@@ -46,6 +46,7 @@ import { legacyHistoryCollection, readLegacyArchiveHistory } from "./legacy-arch
 import { commitSavedDvdRescue, isSavedDvdRescueDecision, previewSavedDvdRescue, readSavedDvdRescue } from "./saved-dvd-rescue.js";
 import { commitSavedDvdRescueAcceptance, isSavedDvdRescueAcceptance, previewSavedDvdRescueAcceptance } from "./saved-dvd-rescue-acceptance.js";
 import { commitSavedDvdRescueHandoff, isSavedDvdRescueHandoff } from "./saved-dvd-rescue-handoff.js";
+import { commitSavedDvdRescueWithdrawal, isSavedDvdRescueWithdrawal, previewSavedDvdRescueWithdrawal } from "./saved-dvd-rescue-withdrawal.js";
 
 export const ARCHIVE_REVIEW_UNAVAILABLE = "Archive Review is temporarily unavailable.";
 
@@ -603,6 +604,7 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
   if (isSavedDvdRescueHandoff(input)) invalid("Submit the existing publication approval with archive-review commit and a mutation key.");
   if (isSavedDvdRescueDecision(input)) return previewSavedDvdRescue(access, id, input);
   if (isSavedDvdRescueAcceptance(input)) return previewSavedDvdRescueAcceptance(access, id, input, getOriginals);
+  if (isSavedDvdRescueWithdrawal(input)) return previewSavedDvdRescueWithdrawal(access, id, input, getOriginals);
   const rearchive = parseRearchive(input, false);
   if (rearchive) return access.archiveReviewRearchive.preview(id, rearchive,
     () => validateReplacementDestinations(rearchive, getMediaLibraryPath));
@@ -636,6 +638,7 @@ export function commitArchiveReview(access: DataAccess, archiveId: string, input
   if (isSavedDvdRescueHandoff(input)) return commitSavedDvdRescueHandoff(access, id, input, getOriginals);
   if (isSavedDvdRescueDecision(input)) return commitSavedDvdRescue(access, id, input, getOriginals);
   if (isSavedDvdRescueAcceptance(input)) return commitSavedDvdRescueAcceptance(access, id, input, getOriginals);
+  if (isSavedDvdRescueWithdrawal(input)) return commitSavedDvdRescueWithdrawal(access, id, input, getOriginals);
   const rearchive = parseRearchive(input, true);
   if (rearchive) {
     const body = input as Record<string, unknown>;

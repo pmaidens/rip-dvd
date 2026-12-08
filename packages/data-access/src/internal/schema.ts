@@ -1,4 +1,4 @@
-import type { SavedDvdRescueAcceptance, SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
+import type { SavedDvdRescueAcceptance, SavedDvdRescueRecord, SavedDvdRescueSelection, SavedDvdRescueWithdrawal } from "../saved-dvd-rescue.js";
 import type { ArchiveReviewRearchiveDecision, ArchiveReviewRearchivePlan } from "../archive-review-rearchive.js";
 import type { ArchivePlaybackHistoryItem } from "../archive-playback.js";
 import type { DiscCatalogProposal, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
@@ -1038,10 +1038,16 @@ export const discArtworkPreferences = sqliteTable("disc_artwork_preferences", {
   decidedAt: integer("decided_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+type SavedDvdRescueDecisionRecord = SavedDvdRescueAcceptance | {
+  id: "";
+  selection: SavedDvdRescueSelection;
+  withdrawal: Omit<SavedDvdRescueWithdrawal, "selection">;
+};
+
 export const savedDvdRescueAcceptances = sqliteTable("saved_dvd_rescue_acceptances", {
   sequence: integer("sequence").primaryKey({ autoIncrement: true }),
   reviewId: integer("review_id").notNull().references(() => savedDvdRescueReviews.id, { onDelete: "restrict" }),
-  decision: text("decision", { mode: "json" }).$type<SavedDvdRescueAcceptance>().notNull(),
+  decision: text("decision", { mode: "json" }).$type<SavedDvdRescueDecisionRecord>().notNull(),
 }, (table) => [index("saved_dvd_rescue_acceptances_review").on(table.reviewId, table.sequence)]);
 
 export const artworkVersions = sqliteTable("artwork_versions", {
