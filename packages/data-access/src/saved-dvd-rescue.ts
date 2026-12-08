@@ -35,6 +35,7 @@ export interface SavedDvdRescueEvidence {
     chapterStart: number;
     chapterEnd: number;
     sampleDecode: "succeeded" | "failed";
+    decoder: { name: string; version: string; settings: string[] };
   };
 }
 

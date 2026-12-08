@@ -33,6 +33,13 @@ it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidat
     expect(await rejected.json()).toEqual((await cli.run(["archive-review", "preview", id, "--stdin"],
       undefined, JSON.stringify(malformed))).result);
 
+    const oversized = { ...input, evidence: { ...evidence,
+      ...rescueSidecarInput({ ...rescueMap, preparedImageBasename: "é".repeat(1_200_000) }) } };
+    const oversizedResponse = await post("preview", oversized);
+    expect(oversizedResponse.status).toBe(400);
+    expect(await oversizedResponse.json()).toEqual((await cli.run(["archive-review", "preview", id, "--stdin"],
+      undefined, JSON.stringify(oversized))).result);
+
     const response = await post("preview", input);
     expect(response.status).toBe(200);
     const preview = await response.json();

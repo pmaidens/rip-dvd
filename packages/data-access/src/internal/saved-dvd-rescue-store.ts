@@ -6,7 +6,8 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { RecordNotFoundError } from "../errors.js";
 import type { SavedDvdRescueEvidence, SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
-import type { OriginalDiscArchiveId } from "../types.js";
+import type { DiscRecordId, OriginalDiscArchiveId } from "../types.js";
+import { catalogLayout } from "./disc-catalog-layout.js";
 import { legacyArchiveLayout } from "./disc-catalog-legacy-evidence.js";
 import { readKeyedOutcome, runKeyedWrite } from "./keyed-write.js";
 import {
@@ -95,16 +96,17 @@ export function createSavedDvdRescueStore(database: Database) {
         unrecoveredSource: { totalSectorCount, sectorSizeBytes, badSectorCount: protocol.badSectorCount, badAreaCount: protocol.badAreaCount },
         inspection: { ...inspection, paths: inspection.paths.map((path) =>
           path.state === "proved" ? { ...path, damageImpact: "unknown" as const } : path) },
-        playbackObservation: playbackObservation ?? null,
+        playbackObservation: playbackObservation ? { ...playbackObservation, provenance: "operator_reported" as const } : null,
       },
     };
   }
 
   return {
     read,
-    playbackOrigin(id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence) {
+    playbackLayout(id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence, discRecordId: DiscRecordId) {
       const { archive } = requireSource(database, id, evidence);
-      return legacyArchiveLayout(database, archive, evidence.archiveJobId as typeof archiveJobs.$inferSelect.id);
+      const origin = legacyArchiveLayout(database, archive, evidence.archiveJobId as typeof archiveJobs.$inferSelect.id);
+      return origin?.originalInspection ? catalogLayout(discRecordId, origin.fingerprint, origin.titles) : null;
     },
     requireSource: (id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence) =>
       database.transaction((reader) => requireSource(reader, id, evidence)),

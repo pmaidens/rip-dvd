@@ -3,6 +3,7 @@ import { delimiter, join } from "node:path";
 
 import { expect, it, vi } from "vitest";
 
+import { withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 import { nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue } from "./saved-dvd-rescue.test-support.js";
 
@@ -11,8 +12,14 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
   const access = cli.openAccess();
   try {
     const { id, evidence, rescueMap, archivePath, bytes, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    // Older publications stored a content fingerprint, while Cataloging uses
+    // the canonical layout of the archived job's original DVD inspection.
+    rescueMap.fingerprint = `sha256:${"a".repeat(64)}`;
+    withEvidenceGuardsDisabled(cli.databasePath, (db) => {
+      db.prepare("UPDATE original_disc_archives SET fingerprint = ? WHERE id = ?").run(rescueMap.fingerprint, id);
+    });
     const sha256 = evidence.sourceSha256;
-    const input = { action: "record_saved_rescue", evidence };
+    const input = { action: "record_saved_rescue", evidence: { ...evidence, ...rescueSidecarInput(rescueMap) } };
     const preview = (payload: unknown) => cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(payload));
     const commit = (payload: unknown, key = "synthetic-import") =>
       cli.run(["archive-review", "commit", id, "--key", key, "--stdin"], undefined, JSON.stringify(payload));
@@ -20,7 +27,7 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
 
     const invalidBitmap = structuredClone(rescueMap);
     invalidBitmap.recoveryProtocol.badSectorBitmapHex = "82";
-    const malformed = { ...input, evidence: { ...evidence, ...rescueSidecarInput(invalidBitmap) } };
+    const malformed = { ...input, evidence: { ...input.evidence, ...rescueSidecarInput(invalidBitmap) } };
     expect(await preview(malformed)).toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
     const mismatch = structuredClone(input);
     mismatch.evidence.archiveJobId = "different-job" as typeof evidence.archiveJobId;
@@ -30,9 +37,9 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
     transplantedMap.imageFilesystemIdentity = "1:3";
     transplantedMap.recoveryProtocol.badSectorBitmapHex = "01";
     const transplanted = rescueSidecarInput(transplantedMap);
-    expect(await preview({ ...input, evidence: { ...evidence, rescueMapJson: transplanted.rescueMapJson } }))
+    expect(await preview({ ...input, evidence: { ...input.evidence, rescueMapJson: transplanted.rescueMapJson } }))
       .toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
-    const wrongPlaceholders = { ...input, evidence: { ...evidence, ...transplanted } };
+    const wrongPlaceholders = { ...input, evidence: { ...input.evidence, ...transplanted } };
     const placeholderPreview = (await preview(wrongPlaceholders)).result as { previewToken: string };
     expect(await commit({ ...wrongPlaceholders, previewToken: placeholderPreview.previewToken, acknowledge: true },
       "synthetic-wrong-placeholders")).toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
@@ -43,7 +50,7 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
       acknowledgementRequired: true, affectedIds: { originalDiscArchiveId: id }, blockingReasons: [],
     } });
     const confirmed = { ...input, previewToken: (review.result as { previewToken: string }).previewToken, acknowledge: true };
-    const differentBytes = { ...input, evidence: { ...evidence, sourceSha256: "a".repeat(64) } };
+    const differentBytes = { ...input, evidence: { ...input.evidence, sourceSha256: "a".repeat(64) } };
     const different = await preview(differentBytes);
     expect(await commit({ ...differentBytes, previewToken: (different.result as { previewToken: string }).previewToken,
       acknowledge: true }, "synthetic-wrong-iso")).toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_SOURCE_MISMATCH" } } });
@@ -55,10 +62,16 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
       + 'SAVED_DVD_RESCUE_PATH {"titleNumber":1,"chapterEnd":2,"durationSeconds":2500,"audioStreamIds":[],"subtitleStreamIds":[],"navigation":{"videoTitleSetNumber":1,"titleSetTitleNumber":1,"programChainNumber":1}}\n'
       + 'SAVED_DVD_RESCUE_PATH {"titleNumber":2,"reason":"RESCUE_ANGLE_UNSUPPORTED"}\nINSPECTION\n', { mode: 0o700 });
     vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const absentTitle = { ...input, evidence: { ...input.evidence,
+      playbackObservation: { ...evidence.playbackObservation, titleNumber: 99 } } };
+    const absentTitlePreview = (await preview(absentTitle)).result as { previewToken: string };
+    expect(await commit({ ...absentTitle, previewToken: absentTitlePreview.previewToken, acknowledge: true },
+      "synthetic-rescue-absent-title")).toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_OBSERVATION_MISMATCH" } } });
     const saved = await commit(confirmed);
     expect(saved).toMatchObject({ exitCode: 0, result: { rescue: {
       source: { sha256, sizeBytes: bytes.length }, unrecoveredSource: { badSectorCount: 1, badAreaCount: 1 },
-      playbackObservation: { sampleDecode: "succeeded" },
+      playbackObservation: { sampleDecode: "succeeded", provenance: "operator_reported",
+        decoder: { name: "Synthetic DVD decoder", version: "1", settings: ["default angle"] } },
       inspection: { paths: [
         { state: "proved", titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2, damageImpact: "unknown" },
         { state: "unresolved", titleNumber: 2, reason: { code: "RESCUE_ANGLE_UNSUPPORTED" } },
@@ -89,7 +102,7 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
         ] },
       encodingReadiness: { sourceReady: false },
     } });
-    const next = { ...input, evidence: { ...evidence,
+    const next = { ...input, evidence: { ...input.evidence,
       playbackObservation: { ...evidence.playbackObservation, sampleDecode: "failed" } } };
     const nextPreview = (await preview(next)).result as { previewToken: string };
     expect(await commit({ ...next, previewToken: nextPreview.previewToken, acknowledge: true }, "synthetic-rescue-next"))

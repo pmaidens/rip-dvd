@@ -556,7 +556,8 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
         </div>
       </>}
       <ReviewHistory api={api} href={href} hasRecovery={review.recovery !== null}
-        reviewRevision={JSON.stringify([review.expected, review.binding.reviewEvidence.titleDamage, review.legacySourceReview.replacementChoices])}
+        reviewRevision={JSON.stringify([review.expected, review.binding.reviewEvidence.titleDamage,
+          review.legacySourceReview.replacementChoices, review.rescue && "id" in review.rescue ? review.rescue.id : null])}
         playbackRevision={JSON.stringify([review.expected, review.binding.items])} />
     </>}
   </main>;

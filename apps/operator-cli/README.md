@@ -195,7 +195,8 @@ Build a private JSON object with `action` set to `record_saved_rescue` and an
   The complete `recoveryProtocol` bitmap and counts must cover the saved extent.
 - Optional `playbackObservation` containing `titleNumber`, `effectiveAngle`,
   inclusive `chapterStart` and `chapterEnd`, and `sampleDecode` set to
-  `succeeded` or `failed`.
+  `succeeded` or `failed`. Include a `decoder` with its `name`, `version`
+  and `settings` as a list of strings.
 
 ```sh
 rip-dvd archive-review preview synthetic-archive --file rescue-preview.json

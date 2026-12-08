@@ -15,6 +15,9 @@ test("records and revisits rescue evidence before Cataloging", async ({ page }, 
       { nativeFixture: nativeRescueFixtures ? "proved" : undefined });
     await page.goto(`/discs/archives/${id}/review`);
     const rescue = page.getByRole("region", { name: "Saved DVD rescue" });
+    await page.getByText("Committed outcomes", { exact: true }).click();
+    const history = page.getByRole("group", { name: "Committed outcomes" });
+    await expect(history.getByText("No committed outcomes recorded.")).toBeVisible();
     await rescue.getByLabel("Rescue evidence JSON").setInputFiles({
       name: "synthetic-rescue-evidence.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(evidence)),
     });
@@ -29,6 +32,7 @@ test("records and revisits rescue evidence before Cataloging", async ({ page }, 
     await confirm.click();
     await expect(rescue.getByText(evidence.sourceSha256, { exact: true })).toBeVisible();
     await expect(rescue.getByText(/Playback Observation · Sample succeeded/)).toBeVisible();
+    await expect(history.getByText("archive review record saved rescue", { exact: true })).toBeVisible();
     if (nativeRescueFixtures) await expect(rescue.getByText(/Title 1 · Angle 1 · Chapters 1–1 · Damage impact unknown/)).toBeVisible();
     if (captures) await rescue.screenshot({ path: resolve(captures, `saved-rescue-recorded-${info.project.name}.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));

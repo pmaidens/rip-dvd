@@ -47,7 +47,8 @@ export function seedSavedDvdRescue(access: DataAccess, originals: string, label 
   };
   const evidence = {
     schemaVersion: 1, archiveId: id, archiveJobId: job.id, sourceSha256: sha256, ...rescueSidecarInput(rescueMap),
-    playbackObservation: { titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1, sampleDecode: "succeeded" },
+    playbackObservation: { titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1, sampleDecode: "succeeded",
+      decoder: { name: "Synthetic DVD decoder", version: "1", settings: ["default angle"] } },
   };
   return { id, evidence, rescueMap, archivePath, bytes, movie };
 }

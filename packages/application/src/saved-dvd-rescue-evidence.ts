@@ -116,14 +116,21 @@ function parseMap(value: unknown): SavedDvdRescueEvidence["rescueMap"] {
 
 function parseObservation(value: unknown): SavedDvdRescueEvidence["playbackObservation"] {
   if (value === undefined) return undefined;
-  if (!isRecord(value)) invalid("Provide a Playback Observation with a title, angle, inclusive chapters and sample result.");
-  const { titleNumber, effectiveAngle, chapterStart, chapterEnd, sampleDecode } = value;
+  const { titleNumber, effectiveAngle, chapterStart, chapterEnd, sampleDecode, decoder } =
+    record(value, ["titleNumber", "effectiveAngle", "chapterStart", "chapterEnd", "sampleDecode", "decoder"]);
   if (!positiveInteger(titleNumber) || titleNumber > 99 || !positiveInteger(effectiveAngle) || effectiveAngle > 9 ||
     !positiveInteger(chapterStart) || !positiveInteger(chapterEnd) || chapterEnd < chapterStart || chapterEnd > 999 ||
     (sampleDecode !== "succeeded" && sampleDecode !== "failed")) {
     invalid("Provide a Playback Observation with a title, angle, inclusive chapters and sample result.");
   }
-  return { titleNumber, effectiveAngle, chapterStart, chapterEnd, sampleDecode };
+  const { name, version, settings } = record(decoder, ["name", "version", "settings"]);
+  if (typeof name !== "string" || !name.trim() || name.length > 128 ||
+    typeof version !== "string" || !version.trim() || version.length > 128 ||
+    !Array.isArray(settings) || settings.length > 64 ||
+    !settings.every((setting): setting is string => typeof setting === "string" && setting.length <= 256)) {
+    invalid("Provide the sample decoder's name, version and settings.");
+  }
+  return { titleNumber, effectiveAngle, chapterStart, chapterEnd, sampleDecode, decoder: { name, version, settings } };
 }
 
 export function parseSavedDvdRescueEvidence(value: unknown): SavedDvdRescueEvidence {
@@ -133,7 +140,7 @@ export function parseSavedDvdRescueEvidence(value: unknown): SavedDvdRescueEvide
     typeof archiveJobId !== "string" || !reference.test(archiveJobId) ||
     typeof sourceSha256 !== "string" || !digest.test(sourceSha256) ||
     typeof rescueMapSha256 !== "string" || !digest.test(rescueMapSha256) ||
-    typeof rescueMapJson !== "string" || rescueMapJson.length > SAVED_DVD_RESCUE_INPUT_LIMIT) {
+    typeof rescueMapJson !== "string" || Buffer.byteLength(rescueMapJson) > SAVED_DVD_RESCUE_INPUT_LIMIT) {
     invalid("Provide the publication archive and job IDs, retained ISO checksum, and original rescue sidecar with its checksum.");
   }
   if (createHash("sha256").update(rescueMapJson).digest("hex") !== rescueMapSha256) {

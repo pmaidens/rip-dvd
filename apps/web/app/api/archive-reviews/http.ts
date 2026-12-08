@@ -81,7 +81,7 @@ export async function archiveReviewDecisionRoute(
       }
       const body = await readDecisionBody(request);
       if (body.tooLarge) {
-        return noStoreJsonResponse({ error: { code: "INVALID_ARGUMENTS", message: "Archive Review decision input is too large." } }, 400);
+        return noStoreJsonResponse({ error: { code: "INVALID_ARGUMENTS", message: "Structured input is too large." } }, 400);
       }
       const input = body.payload;
       const operations = createApplicationOperations(getAccess());

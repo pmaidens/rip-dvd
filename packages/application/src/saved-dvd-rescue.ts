@@ -3,7 +3,7 @@ import { constants, fstatSync, lstatSync, realpathSync, type BigIntStats } from 
 import { open } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 
-import { isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId } from "@rip-dvd/data-access";
+import { isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
 
 import type { DvdTitle } from "@rip-dvd/data-access/dvd-scan";
 
@@ -59,6 +59,15 @@ export function previewSavedDvdRescue(access: DataAccess, id: OriginalDiscArchiv
     badSectorCount: evidence.rescueMap.recoveryProtocol.badSectorCount,
     badAreaCount: evidence.rescueMap.recoveryProtocol.badAreaCount,
   };
+}
+
+function verifyObservation(observation: SavedDvdRescueEvidence["playbackObservation"], inspection: SavedDvdRescueInspection) {
+  if (!observation || inspection.reason) return;
+  const path = inspection.paths.find(({ titleNumber }) => titleNumber === observation.titleNumber);
+  if (!path || (path.state === "proved" && (path.effectiveAngle !== observation.effectiveAngle ||
+    observation.chapterStart < path.chapterStart || observation.chapterEnd > path.chapterEnd))) {
+    throw new ArchiveReviewError("RESCUE_OBSERVATION_MISMATCH", "The reported Playback Observation does not match the saved DVD navigation.");
+  }
 }
 
 export async function commitSavedDvdRescue(
@@ -122,6 +131,7 @@ export async function commitSavedDvdRescue(
       "The rescue map marks sectors that do not contain the rescue reader's zero fill in the saved ISO.");
     assertCurrentFile();
     const inspection = await inspectSavedDvdRescue(file.fd);
+    verifyObservation(evidence.playbackObservation, inspection);
     return access.savedDvdRescue.record(key, id, previewToken, evidenceDigest, expected,
       { evidence, sourceRevision: expected.sourceRevision, fileIdentity: identity, inspection }, assertCurrentFile);
   } finally {
@@ -158,20 +168,17 @@ export function readSavedDvdRescue(
     return { ...rescue, state: "stale" as const, mappings: [],
       reason: { code: "RESCUE_SOURCE_CHANGED", message: "The saved ISO changed or could not be verified. The recorded playback findings are historical." } };
   }
-  const catalog = discRecordId ? access.discCatalog.read(discRecordId) : null;
-  const completed = catalog?.completed;
-  const layout = catalog?.layout;
-  const origin = completed && access.savedDvdRescue.playbackOrigin(id, evidence);
+  const completed = discRecordId ? access.discCatalog.read(discRecordId)?.completed : null;
+  const origin = completed && discRecordId ? access.savedDvdRescue.playbackLayout(id, evidence, discRecordId) : null;
+  const originalTitles = origin?.revision === completed?.layoutRevision ? origin?.titles : undefined;
   const mappings = completed?.dispositions.filter((mapping) => mapping.action === "map").map((mapping) => {
     const { mappingId, source, mediaItemId } = mapping;
-    const title = layout?.titles.find((entry) => entry.layoutTitleId === source.layoutTitleId);
+    const title = originalTitles?.find((entry) => entry.layoutTitleId === source.layoutTitleId);
     const label = mapping.label ?? (title ? `Catalog title ${title.number}` : mapping.role.replaceAll("_", " "));
     const path = rescue.inspection.paths.find((entry) => entry.titleNumber === title?.number);
     const unresolved = (code: string, message: string) =>
       ({ mappingId, mediaItemId, label, state: "unresolved" as const, reason: { code, message } });
-    if (!title || !origin?.originalInspection || origin.fingerprint !== evidence.rescueMap.fingerprint ||
-      layout?.revision !== completed.layoutRevision || !origin.titles.some((entry) =>
-        entry.number === title.number && sameTitleMetadata(title, entry))) {
+    if (!title || !originalTitles) {
       return unresolved("RESCUE_CATALOG_ORIGIN_UNPROVED", "The original publication inspection cannot establish the completed Catalog layout for this mapping.");
     }
     if (!path || path.state === "unresolved") {
@@ -181,7 +188,7 @@ export function readSavedDvdRescue(
     if (!matchesTitle(title, path.chapterEnd, path.durationSeconds, path.audioStreamIds, path.subtitleStreamIds)) {
       return unresolved("RESCUE_TITLE_LAYOUT_MISMATCH", "The saved title's chapters, duration or streams differ from the original inspection.");
     }
-    if (origin.titles.filter((entry) => sameTitleMetadata(title, entry)).length !== 1 ||
+    if (originalTitles.filter((entry) => sameTitleMetadata(title, entry)).length !== 1 ||
       rescue.inspection.paths.filter((entry) => entry.state === "proved" &&
         matchesTitle(title, entry.chapterEnd, entry.durationSeconds, entry.audioStreamIds, entry.subtitleStreamIds)).length !== 1) {
       return unresolved("RESCUE_TITLE_LAYOUT_AMBIGUOUS", "More than one title shares this chapter, duration and stream evidence.");

@@ -72,11 +72,14 @@ export function ArchiveReviewSavedRescue({
             : path.reason.message}
         </li>)}
       </ul>}
-      {rescue.playbackObservation && <p>
-        Playback Observation · Sample {rescue.playbackObservation.sampleDecode} · Title {rescue.playbackObservation.titleNumber}
-        {" · "}Angle {rescue.playbackObservation.effectiveAngle}
-        {" · "}Chapters {rescue.playbackObservation.chapterStart}–{rescue.playbackObservation.chapterEnd}
-      </p>}
+      {rescue.playbackObservation && <details>
+        <summary>Reported Playback Observation · Sample {rescue.playbackObservation.sampleDecode}</summary>
+        <p>Title {rescue.playbackObservation.titleNumber} · Angle {rescue.playbackObservation.effectiveAngle}
+          {" · "}Chapters {rescue.playbackObservation.chapterStart}–{rescue.playbackObservation.chapterEnd}</p>
+        <p>{rescue.playbackObservation.decoder.name} {rescue.playbackObservation.decoder.version}</p>
+        {rescue.playbackObservation.decoder.settings.length > 0 &&
+          <p><code style={{ overflowWrap: "anywhere" }}>{rescue.playbackObservation.decoder.settings.join(" ")}</code></p>}
+      </details>}
       {rescue.mappings.length > 0 && <>
         <h3>Completed Catalog mappings</h3>
         <ul>{rescue.mappings.map((mapping) => <li key={mapping.mappingId}>
