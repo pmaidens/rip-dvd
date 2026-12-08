@@ -231,6 +231,13 @@ const commandDefinitions = [
         inputs: ["mappingId (from rescue.mappings in show)", "operator", "observedPlaybackDamage (optional boolean)"],
         review: "Preview the exact selection and repeat the input on commit with previewToken, acknowledge: true and --key.",
       },
+      savedRescueApprovalHandoff: {
+        action: "handoff_saved_rescue_approval",
+        evidence: "Use the record_saved_rescue evidence object from manual publication.",
+        approval: ["accepted: true", "operator", "sourceSha256", "rescueMapSha256",
+          "selections (1–99 entries, each with titleNumber, effectiveAngle, chapterStart, chapterEnd and optional observedPlaybackDamage)"],
+        commit: "Submit with --key and no preview token. Look up rescue.id and decisions[].id in committed-outcomes history.",
+      },
       completion: {
         action: ["confirm_legacy_review", "queue_replacements"],
         expected: "Copy expected from show.",

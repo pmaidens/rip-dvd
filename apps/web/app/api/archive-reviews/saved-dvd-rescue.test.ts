@@ -10,6 +10,54 @@ import { createEncodeJobsRoute } from "../encode-jobs/route";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 
 const fixtures = nativeRescueFixtures ? (["proved", "unresolved", "corrected"] as const) : (["synthetic", "corrected"] as const);
+it("shares the publication approval and its validation between the CLI and Archive Review before Cataloging", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath);
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const origin = "http://operator.example";
+    const url = `${origin}/api/archive-reviews/${id}`;
+    const key = "synthetic-publication-http";
+    const post = (body: object) => archiveReviewDecisionRoute(new Request(`${url}/decisions`, {
+      method: "POST", body: JSON.stringify({ ...body, mutationKey: key }),
+      headers: { Origin: origin, Host: "operator.example", "Content-Type": "application/json" },
+    }), id, "commit", () => access, () => origin, () => cli.mediaLibraryPath, () => cli.originalsLibraryPath);
+    const commit = (body: unknown) =>
+      cli.run(["archive-review", "commit", id, "--key", key, "--stdin"], undefined, JSON.stringify(body));
+    const selection = { titleNumber: 1, effectiveAngle: 1, chapterStart: 2, chapterEnd: 2 };
+    const input = {
+      action: "handoff_saved_rescue_approval", evidence,
+      approval: { accepted: true, operator: "Synthetic Operator", sourceSha256: evidence.sourceSha256,
+        rescueMapSha256: evidence.rescueMapSha256, selections: [selection] },
+    };
+    const invalid = { ...input, approval: { ...input.approval, selections: [{ ...selection, titleNumber: 2 }] } };
+    const denied = await post(invalid);
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toEqual((await commit(invalid)).result);
+
+    const recorded = await commit(input);
+    expect(recorded).toMatchObject({ exitCode: 0, result: { decisions: [{ id: expect.any(String), selection }] } });
+    const replay = await post(input);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(recorded.result);
+    const { decisions: [{ id: historyId }] } = recorded.result as { decisions: [{ id: string }] };
+    const history = new URLSearchParams({ collection: "committed-outcomes", historyId });
+    const receipt = await readArchiveReviewRoute(new Request(`${url}/history?${history}`), { view: "history", id }, () => access);
+    expect(receipt.status).toBe(200);
+    expect(await receipt.json()).toEqual((await cli.run(["archive-review", "history", id,
+      "--collection", "committed-outcomes", "--history-id", historyId])).result);
+    const show = await readArchiveReviewRoute(new Request(url), { view: "show", id }, () => access, () => cli.originalsLibraryPath);
+    expect(show.status).toBe(200);
+    expect(await show.json()).toEqual((await cli.run(["archive-review", "show", id])).result);
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
 it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidation as the JSON CLI (%s)", async (fixture) => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();

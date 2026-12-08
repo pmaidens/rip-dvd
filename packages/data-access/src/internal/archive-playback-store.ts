@@ -26,7 +26,7 @@ import { legacyArchiveLayout } from "./disc-catalog-legacy-evidence.js";
 import { catalogDigest } from "./disc-catalog-roster.js";
 import { runKeyedWrite } from "./keyed-write.js";
 import { requireRow } from "./persistence.js";
-import type { createSavedDvdRescueStore } from "./saved-dvd-rescue-store.js";
+import { savedDvdRescueReviewedEvidence, type createSavedDvdRescueStore } from "./saved-dvd-rescue-store.js";
 import {
   archiveJobs, archivePlaybackHistory, discCatalogRevisions, discCatalogs, dvdArchiveEvidenceManifests, discSelections, mediaItems, originalDiscArchives,
   savedDvdRescueReviews,
@@ -405,12 +405,14 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       if (rescueProof?.state === "compatible" && receipt && rescueReceiptId && readRescueDamage) {
         const { titleNumber, effectiveAngle, chapterStart, chapterEnd, path: { navigation, sourceMap }, title } = rescueProof;
         const selection = { titleNumber, effectiveAngle, chapterStart, chapterEnd, navigation };
-        const acceptance = rescueAcceptances.find((entry) => canonicalJson(entry.selection) === canonicalJson(selection)) ?? null;
-        const { sourceRevision, evidence, fileIdentity } = receipt.record;
+        const damage = readRescueDamage(sourceMap, chapterStart, chapterEnd);
+        const acceptance = savedRescueDamageImpact(damage) === "unaffected" ? null : rescueAcceptances.find(({ selection: approved }) =>
+          approved.titleNumber === titleNumber && approved.effectiveAngle === effectiveAngle &&
+          approved.chapterStart <= chapterStart && approved.chapterEnd >= chapterEnd &&
+          canonicalJson(approved.navigation) === canonicalJson(navigation)) ?? null;
         savedRescueByBinding.set(bindingId, {
-          evidence: { receiptId: rescueReceiptId, sourceRevision, rescueMapSha256: evidence.rescueMapSha256,
-            source: { sha256: evidence.sourceSha256, sizeBytes: evidence.rescueMap.imageByteCount } },
-          acceptance, fileIdentity, selection, title, damage: readRescueDamage(sourceMap, chapterStart, chapterEnd),
+          evidence: savedDvdRescueReviewedEvidence(receipt),
+          acceptance, fileIdentity: receipt.record.fileIdentity, selection, title, damage,
         });
       }
       const playback = path?.playback;

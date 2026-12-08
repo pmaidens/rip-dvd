@@ -5,10 +5,11 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { archiveBoundaryEvidenceFromRecord } from "../archive-boundary.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
+import { canonicalJson } from "../canonical-json.js";
 import { RecordNotFoundError } from "../errors.js";
 import { createSavedRescueDamageReader } from "../saved-dvd-rescue-playback.js";
 import { savedRescueDamageImpact, type SavedDvdRescueAcceptance, type SavedDvdRescueBindingSource,
-  type SavedDvdRescueEvidence, type SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
+  type SavedDvdRescueDamage, type SavedDvdRescueEvidence, type SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
 import type { DiscRecordId, OriginalDiscArchiveId } from "../types.js";
 import { catalogLayout } from "./disc-catalog-layout.js";
 import { legacyArchiveLayout } from "./disc-catalog-legacy-evidence.js";
@@ -23,6 +24,23 @@ type Reader = Pick<Database, "select">;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export const savedDvdRescueOperation = "archive_review.record_saved_rescue";
 export const savedDvdRescueAcceptanceOperation = "archive_review.accept_saved_rescue_title_damage";
+export const savedDvdRescueHandoffAction = "handoff_saved_rescue_approval";
+export const savedDvdRescueHandoffOperation = `archive_review.${savedDvdRescueHandoffAction}`;
+
+type Receipt = typeof savedDvdRescueReviews.$inferSelect;
+type Approval = Pick<SavedDvdRescueAcceptance, "selection" | "operator" | "observedPlaybackDamage"> & { damage: SavedDvdRescueDamage };
+type HandoffDecision = SavedDvdRescueAcceptance | (Omit<SavedDvdRescueAcceptance, "decision" | "damageImpact"> & {
+  decision: "not_required";
+  damageImpact: "unaffected";
+});
+
+export function savedDvdRescueReviewedEvidence({ id, record }: Receipt) {
+  const { evidence, sourceRevision } = record;
+  return {
+    receiptId: `saved-dvd-rescue-${id}`, sourceRevision, rescueMapSha256: evidence.rescueMapSha256,
+    source: { sha256: evidence.sourceSha256, sizeBytes: evidence.rescueMap.imageByteCount },
+  };
+}
 
 export class SavedDvdRescueConflictError extends Error {
   constructor(readonly code: "RESCUE_SOURCE_UNAVAILABLE" | "RESCUE_PROVENANCE_MISMATCH" | "STALE_ARCHIVE_REVIEW", message: string) {
@@ -89,17 +107,19 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
     return source;
   }
 
+  type Expected = ReturnType<typeof read>["expected"];
   type Result = ReturnType<typeof result>;
-  function result(id: OriginalDiscArchiveId, receipt: typeof savedDvdRescueReviews.$inferSelect) {
+  type HandoffResult = Result & { action: typeof savedDvdRescueHandoffAction; decisions: HandoffDecision[] };
+  function result(id: OriginalDiscArchiveId, receipt: Receipt) {
     const { evidence, inspection } = receipt.record;
     const { rescueMap, playbackObservation } = evidence;
     const { recoveryProtocol: protocol, totalSectorCount, sectorSizeBytes } = rescueMap;
     const readDamage = createSavedRescueDamageReader(receipt.record);
+    const { receiptId, source } = savedDvdRescueReviewedEvidence(receipt);
     return {
       schemaVersion: 1 as const, originalDiscArchiveId: id,
       rescue: {
-        id: `saved-dvd-rescue-${receipt.id}`, recordedAt: receipt.createdAt.toISOString(),
-        source: { sha256: evidence.sourceSha256, sizeBytes: rescueMap.imageByteCount },
+        id: receiptId, recordedAt: receipt.createdAt.toISOString(), source,
         provenance: { archiveJobId: evidence.archiveJobId, archiveRequestId: rescueMap.archiveRequestId,
           fingerprint: rescueMap.fingerprint, rescueMapVersion: rescueMap.schemaVersion, rescueMapSha256: evidence.rescueMapSha256,
           recoveryPolicy: rescueMap.recoveryPolicyVersion },
@@ -113,6 +133,40 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
         playbackObservation: playbackObservation ? { ...playbackObservation, provenance: "operator_reported" as const } : null,
       },
     };
+  }
+
+  function assertExpected(current: Expected, expected: Expected) {
+    if (current.archiveReviewRevision !== expected.archiveReviewRevision || current.sourceRevision !== expected.sourceRevision ||
+      current.receiptId !== expected.receiptId) {
+      throw new SavedDvdRescueConflictError("STALE_ARCHIVE_REVIEW", "The saved source or its rescue evidence changed.");
+    }
+  }
+
+  function requireHandoffSource(reader: Reader, id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence) {
+    const source = requireSource(reader, id, evidence);
+    if (source.latest && canonicalJson(source.latest.record.evidence) !== canonicalJson(evidence)) {
+      throw new SavedDvdRescueConflictError("RESCUE_PROVENANCE_MISMATCH",
+        "The handoff evidence differs from the recorded rescue evidence. Review the current evidence before proceeding.");
+    }
+    return source;
+  }
+
+  function insertReceipt(transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, verified: SavedDvdRescueRecord) {
+    return transaction.insert(savedDvdRescueReviews).values({ archiveId: id, record: verified, createdAt: timestamp }).returning().get()!;
+  }
+
+  function approvalReceipt(receipt: Receipt, timestamp: Date, approval: Approval) {
+    return { ...savedDvdRescueReviewedEvidence(receipt), ...approval, id: randomUUID(), recordedAt: timestamp.toISOString() };
+  }
+
+  function insertAcceptance(transaction: Transaction, receipt: Receipt, timestamp: Date, approval: Approval,
+    damageImpact: SavedDvdRescueAcceptance["damageImpact"],
+  ) {
+    const decision: SavedDvdRescueAcceptance = {
+      ...approvalReceipt(receipt, timestamp, approval), decision: "accepted", damageImpact,
+    };
+    transaction.insert(savedDvdRescueAcceptances).values({ reviewId: receipt.id, decision }).run();
+    return decision;
   }
 
   return {
@@ -136,14 +190,38 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
         if (damageImpact === "unaffected") {
           throw new SavedDvdRescueConflictError("STALE_ARCHIVE_REVIEW", "This selection is eligible without Title Damage Acceptance.");
         }
-        const decision: SavedDvdRescueAcceptance = {
-          ...evidence, selection, operator: input.operator, observedPlaybackDamage: input.observedPlaybackDamage,
-          decision: "accepted", damageImpact, damage, id: randomUUID(), recordedAt: timestamp.toISOString(),
-        };
-        transaction.insert(savedDvdRescueAcceptances).values({ reviewId: latest.id, decision }).run();
+        const decision = insertAcceptance(transaction, latest, timestamp,
+          { selection, operator: input.operator, observedPlaybackDamage: input.observedPlaybackDamage, damage }, damageImpact);
         materialize(transaction, id, timestamp, bindingId);
         return { schemaVersion: 1 as const, originalDiscArchiveId: id, action: "accept_saved_rescue_title_damage" as const, decision };
       });
+    },
+    prepareHandoff(key: string, id: OriginalDiscArchiveId, inputDigest: string, evidence: SavedDvdRescueEvidence) {
+      return database.transaction((reader) => {
+        const prior = readKeyedOutcome<HandoffResult>(reader, key, savedDvdRescueHandoffOperation, { originalDiscArchiveId: id, inputDigest });
+        return prior ? { replay: prior.outcome, source: null } : { replay: null, source: requireHandoffSource(reader, id, evidence) };
+      });
+    },
+    handoff(key: string, id: OriginalDiscArchiveId, inputDigest: string, expected: Expected,
+      verified: SavedDvdRescueRecord, selections: readonly Approval[], assertCurrentFile: () => void) {
+      return runKeyedWrite(database, key, savedDvdRescueHandoffOperation, { originalDiscArchiveId: id, inputDigest },
+        (transaction, timestamp): HandoffResult => {
+          const source = requireHandoffSource(transaction, id, verified.evidence);
+          assertExpected(source.expected, expected);
+          assertCurrentFile();
+          const latest = source.latest;
+          const receipt = latest && canonicalJson(latest.record) === canonicalJson(verified)
+            ? latest : insertReceipt(transaction, id, timestamp, verified);
+          const decisions = selections.map((approval): HandoffDecision => {
+            const damageImpact = savedRescueDamageImpact(approval.damage);
+            return damageImpact === "unaffected"
+              ? { ...approvalReceipt(receipt, timestamp, approval), decision: "not_required", damageImpact }
+              : insertAcceptance(transaction, receipt, timestamp, approval, damageImpact);
+          });
+          materialize(transaction, id, timestamp);
+          assertCurrentFile();
+          return { ...result(id, receipt), action: savedDvdRescueHandoffAction, decisions };
+        });
     },
     playbackLayout(id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence, discRecordId: DiscRecordId) {
       const { archive } = requireSource(database, id, evidence);
@@ -160,17 +238,12 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
       });
     },
     record(key: string, id: OriginalDiscArchiveId, previewToken: string, evidenceDigest: string,
-      expected: ReturnType<typeof read>["expected"], verified: SavedDvdRescueRecord, assertCurrentFile: () => void) {
+      expected: Expected, verified: SavedDvdRescueRecord, assertCurrentFile: () => void) {
       return runKeyedWrite(database, key, savedDvdRescueOperation, { originalDiscArchiveId: id, previewToken, evidenceDigest }, (transaction, timestamp) => {
         const source = requireSource(transaction, id, verified.evidence);
-        if (source.expected.archiveReviewRevision !== expected.archiveReviewRevision ||
-          source.expected.sourceRevision !== expected.sourceRevision || source.expected.receiptId !== expected.receiptId) {
-          throw new SavedDvdRescueConflictError("STALE_ARCHIVE_REVIEW", "The saved source or its rescue evidence changed. Preview again.");
-        }
+        assertExpected(source.expected, expected);
         assertCurrentFile();
-        const receipt = transaction.insert(savedDvdRescueReviews).values({
-          archiveId: id, record: verified, createdAt: timestamp,
-        }).returning().get()!;
+        const receipt = insertReceipt(transaction, id, timestamp, verified);
         materialize(transaction, id, timestamp);
         return result(id, receipt);
       });

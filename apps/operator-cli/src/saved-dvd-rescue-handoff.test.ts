@@ -1,0 +1,148 @@
+import { writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+
+import { expect, it, vi } from "vitest";
+
+import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
+import { seedSavedDvdRescue, writeSyntheticSavedRescueInspector } from "./saved-dvd-rescue.test-support.js";
+
+it("carries a publication approval into Encoding after Cataloging without requesting a job", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const selection = { titleNumber: 2, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2 };
+    const partialFeature = { titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1 };
+    const input = {
+      action: "handoff_saved_rescue_approval",
+      evidence,
+      approval: { accepted: true, operator: "Synthetic Operator",
+        sourceSha256: evidence.sourceSha256, rescueMapSha256: evidence.rescueMapSha256, selections: [selection, partialFeature] },
+    };
+    const submit = (payload: unknown = input) =>
+      cli.run(["archive-review", "commit", id, "--stdin", "--key", "synthetic-publication-approval"], undefined, JSON.stringify(payload));
+    const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
+    const jobs = () => cli.run(["inspect", "encode-jobs"]);
+    const profile = access.encodingProfiles.create({ key: "synthetic-handoff", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+
+    const recorded = await submit();
+    expect(recorded).toMatchObject({ exitCode: 0, result: {
+      rescue: { id: expect.any(String) },
+      decisions: [
+        { id: expect.any(String), operator: "Synthetic Operator", selection, damageImpact: "unknown" },
+        { id: expect.any(String), selection: partialFeature },
+      ],
+    } });
+    const { rescue, decisions: [decision] } = recorded.result as { rescue: { id: string }; decisions: [{ id: string }] };
+    expect(await cli.run(["archive-review", "show", id])).toMatchObject({ exitCode: 0, result: {
+      archive: { integrity: "unknown" }, cataloging: { completedRevisionId: null }, rescue: { id: rescue.id, state: "verified" },
+    } });
+    for (const historyId of [rescue.id, decision.id]) {
+      expect(await cli.run(["archive-review", "history", id, "--collection", "committed-outcomes", "--history-id", historyId]))
+        .toMatchObject({ exitCode: 0, result: { items: [{ outcome: recorded.result }] } });
+    }
+    expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+    expect(await jobs()).toMatchObject({ exitCode: 0, result: { items: [] } });
+
+    const catalog = access.discCatalog.read(movie.id);
+    const [feature, extra] = catalog.layout!.titles;
+    const completion = await cli.run(["disc-catalog", "save-movie", movie.id, "--key", "synthetic-handoff-catalog", "--stdin"],
+      undefined, JSON.stringify({
+        kind: "movie", intent: "complete", expected: catalog.expected, subject: { mediaItemId: movie.movie.id },
+        edits: [
+          { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+            target: { identifiedMovie: true } },
+          { action: "map", role: "bonus_feature", source: { kind: "chapter_range", layoutTitleId: extra!.layoutTitleId,
+            chapterStart: 2, chapterEnd: 2 }, target: { createExtra: { title: "Synthetic Extra" } } },
+        ],
+      }));
+    expect(completion).toMatchObject({ exitCode: 0, result: { completed: { id: expect.any(String) } } });
+    const { completed } = completion.result as { completed: { id: string } };
+    expect(await submit()).toEqual(recorded);
+    expect(await submit({ ...input, approval: { ...input.approval, operator: "Another Operator" } }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "MUTATION_KEY_CONFLICT" } } });
+    const available = await queue();
+    expect(available).toMatchObject({ exitCode: 0, result: {
+      selections: [{ bindingId: expect.any(String), completedRevisionId: completed.id, logicalJob: null }],
+    } });
+    expect(await jobs()).toMatchObject({ exitCode: 0, result: { items: [] } });
+    const { selections: [{ bindingId }] } = available.result as { selections: [{ bindingId: string }] };
+    const binding = ["--binding-id", bindingId, "--completed-revision-id", completed.id, "--encoding-profile-id", profile.id];
+    const resolved = await cli.run(["encode-resolve", ...binding]);
+    expect(resolved).toMatchObject({ exitCode: 0, result: {
+      resolvedBindings: [{ current: { playback: { titleNumber: 2, chapterStart: 2, chapterEnd: 2 },
+        expectedSourceDecision: { acceptanceIdentity: decision.id } }, blockingReasons: [] }],
+    } });
+    const { resolvedBindings: [{ current: { expectedSourceDecision } }] } = resolved.result as {
+      resolvedBindings: [{ current: { expectedSourceDecision: unknown } }];
+    };
+    expect(await cli.run(["encode-enqueue", ...binding, "--source-decision", JSON.stringify(expectedSourceDecision),
+      "--output-path", join(cli.mediaLibraryPath, "synthetic-handoff.mkv"), "--key", "synthetic-request-encode"]))
+      .toMatchObject({ exitCode: 0, result: { job: { status: "queued" } } });
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("rejects absent or mismatched approval and records a historical publication only with proved scope", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath);
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const selection = { titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2 };
+    const approval = { accepted: true, operator: "Synthetic Operator", sourceSha256: evidence.sourceSha256,
+      rescueMapSha256: evidence.rescueMapSha256, selections: [selection] };
+    const action = "handoff_saved_rescue_approval";
+    const send = (body: unknown, key = "synthetic-historical-approval") =>
+      cli.run(["archive-review", "commit", id, "--key", key, "--stdin"], undefined, JSON.stringify(body));
+    const show = () => cli.run(["archive-review", "show", id]);
+    expect(await send({ action, evidence })).toMatchObject({ exitCode: 2, result: { error: {
+      code: "INVALID_ARGUMENTS", message: expect.stringContaining("explicit prior"),
+    } } });
+    expect(await send({ action, evidence, approval: { ...approval, accepted: false } }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "INVALID_ARGUMENTS" } } });
+    expect(await send({ action, evidence, approval: { ...approval, rescueMapSha256: "a".repeat(64) } }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
+    for (const [unproved, code] of [
+      [{ ...selection, titleNumber: 2 }, "RESCUE_ANGLE_UNSUPPORTED"],
+      [{ ...selection, effectiveAngle: 2 }, "RESCUE_APPROVAL_SCOPE_UNPROVED"],
+      [{ ...selection, chapterEnd: 3 }, "RESCUE_APPROVAL_SCOPE_UNPROVED"],
+    ] as const) {
+      expect(await send({ action, evidence, approval: { ...approval, selections: [selection, unproved] } }))
+        .toMatchObject({ exitCode: 2, result: { error: { code: "ARCHIVE_REVIEW_CHOICE_UNAVAILABLE", reason: { code } } } });
+    }
+    expect(await show()).toMatchObject({ exitCode: 0, result: { rescue: { state: "not_recorded" } } });
+
+    const originalInput = { action: "record_saved_rescue", evidence };
+    const preview = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(originalInput));
+    expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+    const { previewToken } = preview.result as { previewToken: string };
+    const original = await send({ ...originalInput, previewToken, acknowledge: true }, "synthetic-existing-evidence");
+    expect(original).toMatchObject({ exitCode: 0, result: { rescue: { id: expect.any(String) } } });
+    const { rescue } = original.result as { rescue: { id: string } };
+    const input = { action, evidence, approval };
+    const recorded = await send(input);
+    expect(recorded).toMatchObject({ exitCode: 0, result: { rescue: { id: rescue.id },
+      decisions: [{ receiptId: rescue.id, selection }],
+    } });
+
+    const changed = Buffer.from(bytes);
+    changed[0] = 7;
+    writeFileSync(archivePath, changed);
+    expect(await send(input, "synthetic-approval-changed-source"))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_SOURCE_MISMATCH" } } });
+    expect(await send(input)).toEqual(recorded);
+    expect(await show()).toMatchObject({ exitCode: 0, result: { rescue: { state: "stale", id: rescue.id } } });
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});

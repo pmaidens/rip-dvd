@@ -217,6 +217,63 @@ retains the historical receipt and has no current mapping compatibility.
 Look up prior receipts with `archive-review history <archive-id> --collection
 committed-outcomes --history-id <rescue-receipt-id>`.
 
+### Record approval after manual publication
+
+Keep the publisher's explicit approval with the ISO and rescue map checksums
+the operator reviewed. Once the publisher has saved the ISO and committed its
+archive record, send that approval and the original publication evidence in
+one keyed commit. The app verifies the saved ISO and proves each selected
+playback path before recording any decisions. Cataloging may still be open.
+
+This synthetic example reads the publication's evidence object from
+`synthetic-evidence.json`. That file follows the evidence format above and
+includes the original rescue sidecar text. The separate
+`synthetic-approval.json` file represents the approval previously obtained
+for Title 1, angle 1, chapters 1 and 2. The two hashes shown here are
+placeholders for the checksums recorded with that approval.
+
+```json
+{
+  "accepted": true,
+  "operator": "Synthetic Operator",
+  "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rescueMapSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "selections": [
+    {
+      "titleNumber": 1,
+      "effectiveAngle": 1,
+      "chapterStart": 1,
+      "chapterEnd": 2,
+      "observedPlaybackDamage": true
+    }
+  ]
+}
+```
+
+```sh
+jq -n --slurpfile evidence synthetic-evidence.json --slurpfile approval synthetic-approval.json \
+  '{action: "handoff_saved_rescue_approval", evidence: $evidence[0], approval: $approval[0]}' \
+  > synthetic-handoff.json
+
+rip-dvd archive-review commit synthetic-archive --key synthetic-publisher-approval \
+  --file synthetic-handoff.json > synthetic-receipt.json
+
+rip-dvd archive-review history synthetic-archive --collection committed-outcomes \
+  --history-id "$(jq -r '.decisions[0].id' synthetic-receipt.json)"
+```
+
+Submit the recorded approval as-is. An earlier publication can use this same
+command if it retained the required evidence and exact approval. Each
+selection specifies inclusive chapter bounds, including for a whole title.
+Include multiple selections when the operator explicitly approved each one.
+Use `observedPlaybackDamage` when the operator reported visible damage.
+
+The commit returns `rescue.id` and `decisions[].id`. Retry with the same key and
+input to recover those identifiers. In web Archive Review, open **History**,
+then **Committed outcomes** to inspect the approval. Once Cataloging supplies
+a compatible binding within the approved range, the operator can request an
+Encode Job through the ordinary Encoding workflow.
+
 Use the `expected` object from `archive-review show` with the decision inputs
 in `rip-dvd help archive-review`. Preview the decision first. Commit with the
 returned token, `acknowledge: true`, and a mutation key. Re-archive Acceptance
