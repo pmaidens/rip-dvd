@@ -4,6 +4,7 @@
 #include <dvdread/dvd_reader.h>
 #include <dvdread/dvd_udf.h>
 #include <dvdread/ifo_read.h>
+#include <dvdread/nav_read.h>
 #include <udfread/udfread.h>
 #include <errno.h>
 #include <stdio.h>
@@ -74,12 +75,11 @@ static struct title_path inspect_path(dvd_reader_t *dvd, const title_info_t *inf
     return path;
 }
 
-static const char *verify_rescue_path(dvd_reader_t *dvd, const title_info_t *info, struct title_path path) {
+static const char *verify_rescue_path(dvd_file_t *vobs, const title_info_t *info, struct title_path path) {
     if (path.reason) return path.reason;
     if (!path.vts->vtsi_mat || path.parts->nr_of_ptts != info->nr_of_ptts ||
         path.parts->ptt[0].pgn != 1 || path.pgc->program_map[0] != 1) return "RESCUE_NAVIGATION_UNREADABLE";
 
-    dvd_file_t *vobs = DVDOpenFile(dvd, info->title_set_nr, DVD_READ_TITLE_VOBS);
     if (!vobs) return "RESCUE_TITLE_VOBS_UNAVAILABLE";
     ssize_t blocks = DVDFileSize(vobs);
     const char *reason = blocks <= 0 ? "RESCUE_TITLE_VOBS_UNAVAILABLE" : NULL;
@@ -94,7 +94,6 @@ static const char *verify_rescue_path(dvd_reader_t *dvd, const title_info_t *inf
              DVDReadBlocks(vobs, (int)playback->last_sector, 1, sector) != 1))
             reason = "RESCUE_CELL_BOUNDS_UNPROVED";
     }
-    DVDCloseFile(vobs);
     return reason;
 }
 
@@ -214,8 +213,42 @@ static unsigned chapter_first_cell(struct title_path path, unsigned chapter) {
         : path.pgc->program_map[path.parts->ptt[chapter].pgn - 1] - 1;
 }
 
-static void print_source_map(dvd_reader_t *dvd, udfread *udf, struct title_path path,
-                             unsigned vts, const struct vob_layout *layout, uint32_t image_blocks) {
+static int has_vobu_address(uint32_t address) {
+    return (address & 0x80000000u) && (address & 0x3fffffffu) != SRI_END_OF_CELL;
+}
+
+/* A cell's IFO span is a candidate map. HandBrake uses the NAV pack's
+ * addresses and payload length, so require a bounded, contiguous VOBU walk
+ * with the same cell identity before certifying the map. */
+static int verify_cell_navigation(dvd_file_t *vobs, const cell_playback_t *cell,
+                                  const cell_position_t *position, unsigned *remaining_nav_packs) {
+    unsigned char sector[DVD_VIDEO_LB_LEN];
+    uint32_t lba = cell->first_sector;
+    while (*remaining_nav_packs) {
+        (*remaining_nav_packs)--;
+        if (DVDReadBlocks(vobs, (int)lba, 1, sector) != 1 ||
+            memcmp(sector, "\x00\x00\x01\xba", 4) ||
+            memcmp(sector + 38, "\x00\x00\x01\xbf\x03\xd4\x00", 7) ||
+            memcmp(sector + 1024, "\x00\x00\x01\xbf\x03\xfa\x01", 7)) return 0;
+        dsi_t dsi;
+        navRead_DSI(&dsi, sector + DSI_START_BYTE);
+        if (dsi.dsi_gi.nv_pck_lbn != lba || dsi.dsi_gi.vobu_ea > cell->last_sector - lba ||
+            dsi.dsi_gi.vobu_ea >= 1024 || dsi.dsi_gi.vobu_vob_idn != position->vob_id_nr ||
+            dsi.dsi_gi.vobu_c_idn != position->cell_nr ||
+            has_vobu_address(dsi.vobu_sri.prev_vobu) != (lba != cell->first_sector)) return 0;
+        uint32_t end = lba + dsi.dsi_gi.vobu_ea;
+        uint32_t next = dsi.vobu_sri.next_vobu;
+        if (end == cell->last_sector) return lba == cell->last_vobu_start_sector && !has_vobu_address(next);
+        if (!has_vobu_address(next) || (next & 0x40000000u)) next = dsi.vobu_sri.next_video;
+        if (!has_vobu_address(next) || !dsi.dsi_gi.vobu_ea || (next & 0x3fffffffu) != end - lba + 1) return 0;
+        lba = end + 1;
+    }
+    return 0;
+}
+
+static void print_source_map(dvd_reader_t *dvd, udfread *udf, dvd_file_t *vobs, struct title_path path,
+                             unsigned vts, const struct vob_layout *layout, uint32_t image_blocks,
+                             unsigned *remaining_nav_packs) {
     printf(",\"sourceMap\":{\"navigation\":{\"ranges\":[");
     unsigned count = 0;
     int manager_complete = print_ifo_ranges(dvd, udf, 0, image_blocks, &count);
@@ -242,7 +275,8 @@ static void print_source_map(dvd_reader_t *dvd, udfread *udf, struct title_path 
                 print_range((struct source_range){layout->start + start, stop - start}, &count);
                 covered += stop - start;
             }
-            if (covered != end - first) complete = 0;
+            if (covered != end - first ||
+                !verify_cell_navigation(vobs, playback, &path.pgc->cell_position[cell], remaining_nav_packs)) complete = 0;
         }
         printf("],\"complete\":%s}", complete && count ? "true" : "false");
     }
@@ -264,6 +298,7 @@ static int inspect_rescue(void) {
         image_blocks = extent.st_size / DVD_VIDEO_LB_LEN;
     struct vob_layout layouts[100] = {{0}};
     int layout_read[100] = {0};
+    unsigned remaining_nav_packs = 250000;
     ifo_handle_t *manager = dvd ? ifoOpen(dvd, 0) : NULL;
     tt_srpt_t *titles = manager ? manager->tt_srpt : NULL;
     if (!titles || !titles->title || !titles->nr_of_srpts || titles->nr_of_srpts > 99) {
@@ -275,7 +310,8 @@ static int inspect_rescue(void) {
         for (unsigned index = 0; index < titles->nr_of_srpts; index++) {
             const title_info_t *info = &titles->title[index];
             struct title_path path = inspect_path(dvd, info);
-            const char *reason = verify_rescue_path(dvd, info, path);
+            dvd_file_t *vobs = path.reason ? NULL : DVDOpenFile(dvd, info->title_set_nr, DVD_READ_TITLE_VOBS);
+            const char *reason = verify_rescue_path(vobs, info, path);
             if (reason) {
                 printf("\nSAVED_DVD_RESCUE_PATH {\"titleNumber\":%u,\"reason\":\"%s\"}\n", index + 1, reason);
             } else {
@@ -291,9 +327,10 @@ static int inspect_rescue(void) {
                     layouts[vts] = read_vob_layout(dvd, udf, vts, image_blocks);
                     layout_read[vts] = 1;
                 }
-                print_source_map(dvd, udf, path, vts, &layouts[vts], image_blocks);
+                print_source_map(dvd, udf, vobs, path, vts, &layouts[vts], image_blocks, &remaining_nav_packs);
                 puts("}");
             }
+            if (vobs) DVDCloseFile(vobs);
             if (path.vts) ifoClose(path.vts);
         }
     }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, fstatSync } from "node:fs";
 import { open } from "node:fs/promises";
 
-import { createSavedRescueDamageReader, proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
+import { createSavedRescueDamageReader, proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity, savedRescueDamageImpact, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
 
 
 import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
@@ -134,12 +134,14 @@ export function readSavedDvdRescue(
   const encoding = access.archivePlayback.readEncodingSource(id);
   const readDamage = createSavedRescueDamageReader(latest.record);
   const mappings = completed?.dispositions.filter((mapping) => mapping.action === "map").map((mapping) => {
-    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record, readDamage);
+    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record.inspection);
     if (proof.state === "unresolved") return proof;
-    const { path: _path, title: _title, ...view } = proof;
+    const { path, title: _title, ...view } = proof;
     const binding = encoding?.playback.items.find((item) => item.mapping.mappingId === mapping.mappingId);
-    const accepted = binding && encoding?.savedRescueByBinding?.get(binding.id)?.acceptance;
-    return { ...view, acceptance: accepted ?? null, bindingId: binding?.id ?? null,
+    const source = binding && encoding?.savedRescueByBinding?.get(binding.id);
+    const damage = source?.damage ?? readDamage(path.sourceMap, proof.chapterStart, proof.chapterEnd);
+    return { ...view, damage, damageImpact: savedRescueDamageImpact(damage),
+      acceptance: source?.acceptance ?? null, bindingId: binding?.id ?? null,
       blockingReasons: binding?.readinessReasons ?? [] };
   }) ?? [];
   return { ...rescue, state: "verified" as const, completedRevisionId: completed?.id ?? null, mappings };

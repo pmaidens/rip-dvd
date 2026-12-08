@@ -58,6 +58,8 @@ export interface SavedDvdRescueSourceMap {
 export interface SavedDvdRescueDamage {
   mappingComplete: boolean;
   knownUnrecoveredSourceSectorCount: number;
+  knownUnrecoveredSourceRanges: UnreadableSectorRange[];
+  knownUnrecoveredSourceRangesTruncated: boolean;
   uniqueSourceSectorCount: number | null;
 }
 

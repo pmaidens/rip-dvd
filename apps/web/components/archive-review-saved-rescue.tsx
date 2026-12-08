@@ -24,6 +24,18 @@ function RescueDamage({ damage }: { damage: SavedDvdRescueDamage }) {
   </>;
 }
 
+function RescueIntersections({ damage }: { damage: SavedDvdRescueDamage }) {
+  if (damage.knownUnrecoveredSourceRanges.length === 0) return null;
+  return <details>
+    <summary>Known unrecovered ranges</summary>
+    <ul>{damage.knownUnrecoveredSourceRanges.map(({ startLba, sectorCount }) => <li key={startLba}>
+      {sectorCount === 1 ? `Sector ${startLba.toLocaleString()}`
+        : `Sectors ${startLba.toLocaleString()}–${(startLba + sectorCount - 1).toLocaleString()}`}
+    </li>)}</ul>
+    {damage.knownUnrecoveredSourceRangesTruncated && <p>Showing the first {damage.knownUnrecoveredSourceRanges.length} ranges.</p>}
+  </details>;
+}
+
 function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
   api: string;
   mappings: Extract<Rescue, { state: "verified" }>["mappings"];
@@ -101,6 +113,7 @@ function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
       <p>Title {review.preview.selection.titleNumber}, angle {review.preview.selection.effectiveAngle},
         chapters {review.preview.selection.chapterStart}–{review.preview.selection.chapterEnd}
         {review.preview.damage && <RescueDamage damage={review.preview.damage} />}</p>
+      {review.preview.damage && <RescueIntersections damage={review.preview.damage} />}
       <p>Reviewed ISO SHA-256 <code style={{ overflowWrap: "anywhere" }}>{review.preview.evidence?.source.sha256}</code></p>
       <div className={styles.controls}>
         <button type="button" disabled={disabled || pending} onClick={() => void accept()}>Accept damage for this selection</button>
@@ -169,7 +182,8 @@ export function ArchiveReviewSavedRescue({
       {rescue.inspection.paths.length > 0 && <ul aria-label="Saved playback paths">
         {rescue.inspection.paths.map((path) => <li key={path.titleNumber}>
           Title {path.titleNumber} · {path.state === "proved"
-            ? <>Angle {path.effectiveAngle} · Chapters {path.chapterStart}–{path.chapterEnd}<RescueDamage damage={path.damage} /></>
+            ? <>Angle {path.effectiveAngle} · Chapters {path.chapterStart}–{path.chapterEnd}<RescueDamage damage={path.damage} />
+              <RescueIntersections damage={path.damage} /></>
             : path.reason.message}
         </li>)}
       </ul>}
@@ -188,7 +202,8 @@ export function ArchiveReviewSavedRescue({
             ? <>{`Compatible with title ${mapping.titleNumber}, angle ${mapping.effectiveAngle}, chapters ${mapping.chapterStart}–${mapping.chapterEnd}`}
               <RescueDamage damage={mapping.damage} />
               {mapping.damageImpact === "unaffected" && mapping.blockingReasons.length === 0 && <> · Eligible for Encoding</>}
-              {mapping.acceptance && <> · Title Damage Acceptance recorded by {mapping.acceptance.operator}</>}</>
+              {mapping.acceptance && <> · Title Damage Acceptance recorded by {mapping.acceptance.operator}</>}
+              <RescueIntersections damage={mapping.damage} /></>
             : mapping.reason.message}
         </li>)}</ul>
       </>}

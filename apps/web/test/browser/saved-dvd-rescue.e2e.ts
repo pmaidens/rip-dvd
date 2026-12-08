@@ -42,7 +42,7 @@ test("records and revisits rescue evidence before Cataloging", async ({ page }, 
     await expect(rescue.getByText(evidence.sourceSha256, { exact: true })).toBeVisible();
     await expect(rescue.getByText(/Playback Observation · Sample succeeded/)).toBeVisible();
     await expect(history.getByText("archive review record saved rescue", { exact: true })).toBeVisible();
-    if (nativeRescueFixtures) await expect(rescue.getByText(/Title 1 · Angle 1 · Chapters 1–1 · No overlap with Unrecovered Source/)).toBeVisible();
+    if (nativeRescueFixtures) await expect(rescue.getByText(/Title 1 · Angle 1 · Chapters 1–2 · No overlap with Unrecovered Source/)).toBeVisible();
     if (captures) await rescue.screenshot({ path: resolve(captures, `saved-rescue-recorded-${info.project.name}.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
 
@@ -114,6 +114,8 @@ for (const unaffected of [false, true]) {
         const accept = rescue.getByRole("button", { name: "Accept damage for this selection" });
         await expect(accept).toBeEnabled();
         await expect(rescue.getByText(/Title 1, angle 1, chapters 1–2 · 1 known unrecovered sector · Source mapping incomplete, damage impact unknown/)).toBeVisible();
+        await rescue.getByText("Known unrecovered ranges", { exact: true }).last().click();
+        await expect(rescue.getByText("Sector 1", { exact: true }).last()).toBeVisible();
         if (captures) await rescue.screenshot({ path: resolve(captures, `title-damage-acceptance-${info.project.name}.png`) });
         await accept.click();
         await expect(rescue.getByText(/Title Damage Acceptance recorded by Synthetic Operator/)).toBeVisible();

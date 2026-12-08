@@ -69,7 +69,7 @@ try {
   }));
   writeFileSync(join(directory, "dvd.xml"),
     '<dvdauthor dest="dvd"><vmgm /><titleset><titles><video format="ntsc" aspect="4:3" />'
-    + '<audio lang="en" /><subpicture lang="fr" /><pgc><vob file="subtitled.mpg" /></pgc>'
+    + '<audio lang="en" /><subpicture lang="fr" /><pgc><vob file="subtitled.mpg" chapters="0,1" /></pgc>'
     + '</titles></titleset></dvdauthor>');
   run("dvdauthor", ["-x", "dvd.xml"], { env: { ...process.env, VIDEO_FORMAT: "NTSC" } });
   run("genisoimage", ["-quiet", "-udf", "-dvd-video", "-V", "TEST_DVD", "-o", "base.iso", "dvd"]);
@@ -91,7 +91,7 @@ try {
   assert.equal(inventory, "SAVED_DVD_RESCUE_TITLES 1");
   const savedPath = JSON.parse(path.slice("SAVED_DVD_RESCUE_PATH ".length));
   assert.equal(savedPath.titleNumber, 1);
-  assert.equal(savedPath.chapterEnd, 1);
+  assert.equal(savedPath.chapterEnd, 2);
   assert.deepEqual(savedPath.navigation, { videoTitleSetNumber: 1, titleSetTitleNumber: 1, programChainNumber: 1 });
   function imageRange(fileName) {
     const file = readFileSync(join(directory, "dvd", "VIDEO_TS", fileName));
@@ -99,10 +99,37 @@ try {
     assert.ok(offset >= 0 && offset % 2048 === 0 && file.length % 2048 === 0);
     return { startLba: offset / 2048, sectorCount: file.length / 2048 };
   }
+  const vobRange = imageRange("VTS_01_1.VOB");
+  let firstChapterBlocks = 0;
+  for (let block = 1; block < vobRange.sectorCount; block++) {
+    const offset = (vobRange.startLba + block) * 2048;
+    if (original.readUInt32BE(offset + 1024) === 0x1bf && original[offset + 1058] === 2) {
+      firstChapterBlocks = block;
+      break;
+    }
+  }
+  assert.ok(firstChapterBlocks > 0);
+  const firstChapter = { startLba: vobRange.startLba, sectorCount: firstChapterBlocks };
+  const secondChapter = { startLba: vobRange.startLba + firstChapterBlocks, sectorCount: vobRange.sectorCount - firstChapterBlocks };
   assert.deepEqual(savedPath.sourceMap, {
     navigation: { complete: true, ranges: [imageRange("VIDEO_TS.IFO"), imageRange("VTS_01_0.IFO")] },
-    chapters: [{ complete: true, ranges: [imageRange("VTS_01_1.VOB")] }],
+    chapters: [
+      { complete: true, ranges: [firstChapter] },
+      { complete: true, ranges: [secondChapter] },
+    ],
   });
+
+  // The first VOBU now claims payload in the second chapter despite intact IFO
+  // bounds. Retain both physical ranges and leave only that chapter incomplete.
+  const inconsistentNav = Buffer.from(original);
+  inconsistentNav.writeUInt32BE(firstChapterBlocks, vobRange.startLba * 2048 + 1039);
+  const inconsistentNavPath = join(directory, "inconsistent-nav.iso");
+  writeFileSync(inconsistentNavPath, inconsistentNav);
+  const [, inconsistentPath] = inspectRescue(inconsistentNavPath);
+  assert.deepEqual(JSON.parse(inconsistentPath.slice("SAVED_DVD_RESCUE_PATH ".length)).sourceMap.chapters, [
+    { complete: false, ranges: [firstChapter] },
+    { complete: true, ranges: [secondChapter] },
+  ]);
 
   // Damage both generated copies of the title-set IFO while retaining the VMG
   // title table so the inspector can report a reason for the specific title.

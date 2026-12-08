@@ -25,6 +25,16 @@ it.each([false, true])("queues an unaffected chapter range without acceptance (C
       { navigation: complete(clean), chapters: [complete(missing), { complete: false, ranges: [] }] },
     ] });
     vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const chooseReview = async (action: "archive_only" | "reopen") => {
+      const { expected } = (await cli.run(["archive-review", "show", id])).result as { expected: unknown };
+      const input = { action, expected };
+      const preview = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(input));
+      expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+      const { previewToken } = preview.result as { previewToken: string };
+      expect(await cli.run(["archive-review", "commit", id, "--key", `synthetic-unaffected-${action}`, "--stdin"], undefined,
+        JSON.stringify({ ...input, previewToken, acknowledge: true }))).toMatchObject({ exitCode: 0 });
+    };
+    if (!catalogFirst) await chooseReview("archive_only");
     const prior = catalogFirst ? completeSyntheticSavedRescueCatalog(access, movie, true) : null;
     const input = { action: "record_saved_rescue", evidence: {
       ...evidence, playbackObservation: { ...evidence.playbackObservation, titleNumber: 2, chapterEnd: 2 },
@@ -34,11 +44,16 @@ it.each([false, true])("queues an unaffected chapter range without acceptance (C
     expect(await cli.run(["archive-review", "commit", id, "--key", "synthetic-source-map", "--stdin"], undefined,
       JSON.stringify({ ...input, previewToken, acknowledge: true }))).toMatchObject({ exitCode: 0 });
     const completed = prior ?? completeSyntheticSavedRescueCatalog(access, movie, true);
+    if (catalogFirst) await chooseReview("archive_only");
+    expect(await cli.run(["encode-queue"])).toMatchObject({ exitCode: 0, result: { selections: [] } });
+    await chooseReview("reopen");
     expect(await cli.run(["archive-review", "show", id])).toMatchObject({ exitCode: 0, result: { rescue: {
       playbackObservation: { titleNumber: 2, chapterEnd: 2, sampleDecode: "succeeded" },
       inspection: { paths: [
-        { titleNumber: 1, damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 1, uniqueSourceSectorCount: 2 } },
-        { titleNumber: 2, damage: { mappingComplete: false, knownUnrecoveredSourceSectorCount: 1, uniqueSourceSectorCount: null } },
+        { titleNumber: 1, damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 1, uniqueSourceSectorCount: 2,
+          knownUnrecoveredSourceRanges: [missing], knownUnrecoveredSourceRangesTruncated: false } },
+        { titleNumber: 2, damage: { mappingComplete: false, knownUnrecoveredSourceSectorCount: 1, uniqueSourceSectorCount: null,
+          knownUnrecoveredSourceRanges: [missing], knownUnrecoveredSourceRangesTruncated: false } },
       ] },
       mappings: [
         { chapterStart: 1, chapterEnd: 1, acceptance: null, blockingReasons: [],
@@ -330,7 +345,7 @@ it.runIf(Boolean(nativeRescueFixtures)).each(["proved", "unresolved"] as const)(
       const recorded = await cli.run(["archive-review", "commit", id, "--key", "synthetic-native-rescue", "--stdin"], undefined,
         JSON.stringify({ ...input, previewToken, acknowledge: true }));
       const path = nativeFixture === "proved"
-        ? { state: "proved", titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1, damageImpact: "unaffected",
+        ? { state: "proved", titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2, damageImpact: "unaffected",
           damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 0, uniqueSourceSectorCount: expect.any(Number) } }
         : { state: "unresolved", titleNumber: 1, reason: { code: "RESCUE_NAVIGATION_UNREADABLE" } };
       expect(recorded).toMatchObject({ exitCode: 0, result: { rescue: { inspection: { paths: [path] } } } });

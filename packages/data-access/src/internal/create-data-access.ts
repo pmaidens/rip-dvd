@@ -107,6 +107,7 @@ import {
   archivingSettings,
   artworkLanguageSettings,
   archiveJobs,
+  archivePlaybackHistory,
   damagePreviews,
   archiveRecoveries,
   archiveRecoveryWork,
@@ -164,6 +165,8 @@ import {
   rearchiveMappingProposalItems,
   rearchiveMappingProposals,
   retainedEncodeOutputs,
+  savedDvdRescueAcceptances,
+  savedDvdRescueReviews,
   workerIncidents,
 } from "./schema.js";
 import {
@@ -4941,12 +4944,25 @@ export function createDataAccessInternal(
       archiveId,
       querySource,
     );
+    // Automatic rescue bindings have backing rows before an operator requests
+    // Encoding. They leave Archive Only available until a decision or job.
+    const committedSelection = or(
+      notExists(querySource.select({ id: archivePlaybackHistory.id }).from(archivePlaybackHistory).where(and(
+        eq(archivePlaybackHistory.archiveId, archiveId),
+        sql`json_extract(${archivePlaybackHistory.value}, '$.automaticRescueSelectionId') = ${discSelections.id}`,
+      ))),
+      exists(querySource.select({ id: encodeJobs.id }).from(encodeJobs).where(eq(encodeJobs.discSelectionId, discSelections.id))),
+      exists(querySource.select({ id: savedDvdRescueReviews.id }).from(savedDvdRescueReviews)
+        .innerJoin(savedDvdRescueAcceptances, eq(savedDvdRescueAcceptances.reviewId, savedDvdRescueReviews.id))
+        .where(eq(savedDvdRescueReviews.archiveId, archiveId))),
+    );
     const activeSelection = querySource
       .select({ id: discSelections.id })
       .from(discSelections)
       .where(and(
         eq(discSelections.originalDiscArchiveId, archiveId),
         eq(discSelections.isCatalogActive, true),
+        committedSelection,
       ))
       .limit(1)
       .get();
@@ -12597,11 +12613,11 @@ export function createDataAccessInternal(
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
     readArchivePlayback: (id, reader) => archivePlayback.read(id, reader),
     retainArchivePlayback: (transaction, id, timestamp, previous) => archivePlayback.retain(transaction, id, timestamp, previous),
-    materializeUnaffectedRescue: (transaction, id, timestamp) => {
-      if (savedDvdRescue.read(id, transaction).latest) materializeSavedRescue(transaction, id, timestamp);
-    },
+    materializeUnaffectedRescue: materializeSavedRescue,
   });
   function materializeSavedRescue(transaction: CatalogTransaction, id: OriginalDiscArchiveId, timestamp: Date, bindingId?: string) {
+    if (bindingId === undefined && !transaction.select({ id: savedDvdRescueReviews.id }).from(savedDvdRescueReviews)
+      .where(eq(savedDvdRescueReviews.archiveId, id)).get()) return;
     const source = archivePlayback.readEncoding(id, transaction);
     const bindings = source.playback.items.filter((item) => {
       const rescue = source.savedRescueByBinding?.get(item.id);
@@ -12616,10 +12632,14 @@ export function createDataAccessInternal(
     if (bindings.length === 0) return;
     const archive = requireRow(transaction.select().from(originalDiscArchives)
       .where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
-    materializeBindings(transaction, archive, bindings.map((item) => ({
+    const inputs = bindings.map((item) => ({
       bindingId: item.id, mapping: item.mapping, replacementDiscSelectionId: source.selectionIdsByBinding.get(item.id) ?? null,
-    })), source.selectionSourcesByBinding, timestamp);
-    archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: bindings });
+    }));
+    const selections = materializeBindings(transaction, archive, inputs, source.selectionSourcesByBinding, timestamp);
+    const automaticRescueSelections = bindingId === undefined ? new Map(inputs
+      .filter(({ replacementDiscSelectionId }) => replacementDiscSelectionId === null)
+      .map(({ bindingId }) => [bindingId, selections.get(bindingId)!])) : undefined;
+    archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: bindings }, automaticRescueSelections);
   }
   const savedDvdRescue = createSavedDvdRescueStore(database, materializeSavedRescue);
   const archivePlayback = createArchivePlaybackAccess(database, {
@@ -20019,6 +20039,7 @@ export function createDataAccessInternal(
             completeCatalogReviewTransition(transaction, archive, catalogRevision, "archive_only", recordedAt);
           } else {
             reopenCatalogReview(transaction, originalDiscArchiveId, recordedAt, catalogRevision, "Archive Review");
+            materializeSavedRescue(transaction, originalDiscArchiveId, recordedAt);
           }
           const updated = requireRow(transaction.select().from(originalDiscArchives)
             .where(eq(originalDiscArchives.id, originalDiscArchiveId)).get(), "original disc archive", originalDiscArchiveId);

@@ -245,8 +245,10 @@ A completed Catalog mapping also needs a link to the publication's original
 inspection layout, matching chapter count, duration and stream IDs, and bounds
 that fit the saved path. Each proved title and Catalog selection reports how
 many unique mapped sectors overlap Unrecovered Source and whether the mapping
-is complete for that angle and chapter range. The map includes DVD navigation
-and the selected cells' multiplexed sectors. A shared sector counts in every
+is complete for that angle and chapter range. The report includes up to
+64 physical overlap ranges and an exact count of all overlapping sectors.
+The map includes DVD navigation and the selected cells' multiplexed sectors.
+A shared sector counts in every
 selection that uses it. Partial mapping reports known overlap and unknown
 impact together and omits the unique source sector total. Older receipts
 without physical mappings still report unknown impact. A successful sample is
