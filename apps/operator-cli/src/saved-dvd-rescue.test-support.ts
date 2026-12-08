@@ -7,11 +7,14 @@ import {
   createUnknownArchiveIntegrityEvidence,
   type DataAccess,
   type DetectedDisc,
+  type DiscCatalogChanges,
   type DiscInspection,
+  type MovieCatalogEdit,
 } from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
 import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
+import type { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 
 export function rescueSidecarInput(map: unknown) {
   const rescueMapJson = JSON.stringify(map);
@@ -20,15 +23,16 @@ export function rescueSidecarInput(map: unknown) {
 
 export const nativeRescueFixtures = process.env.RIP_DVD_TEST_SAVED_RESCUE_FIXTURES;
 
-export function writeSyntheticSavedRescueInspector(directory: string, { secondProved = false, includeSecond = true,
-  sourceMaps = [] }: { secondProved?: boolean; includeSecond?: boolean; sourceMaps?: unknown[] } = {}) {
-  const path = (titleNumber: number, durationSeconds: number) => ({
-    titleNumber, chapterEnd: 2, durationSeconds, audioStreamIds: [], subtitleStreamIds: [],
+export function writeSyntheticSavedRescueInspector(directory: string, {
+  secondProved = false, includeSecond = true, firstChapters = 2, secondChapters = 2, sourceMaps = [],
+}: { secondProved?: boolean; includeSecond?: boolean; firstChapters?: number; secondChapters?: number; sourceMaps?: unknown[] } = {}) {
+  const path = (titleNumber: number, durationSeconds: number, chapterEnd = 2) => ({
+    titleNumber, chapterEnd, durationSeconds, audioStreamIds: [], subtitleStreamIds: [],
     navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: titleNumber, programChainNumber: titleNumber },
     sourceMap: sourceMaps[titleNumber - 1],
   });
-  const second = secondProved ? path(2, 45) : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
-  const paths = [path(1, 2500), ...(includeSecond ? [second] : [])];
+  const second = secondProved ? path(2, 45, secondChapters) : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
+  const paths = [path(1, 2500, firstChapters), ...(includeSecond ? [second] : [])];
   writeFileSync(join(directory, "rip-dvd-preview-title"), [
     "#!/bin/sh", "cat <<'INSPECTION'", `SAVED_DVD_RESCUE_TITLES ${paths.length}`,
     ...paths.map((result) => `SAVED_DVD_RESCUE_PATH ${JSON.stringify(result)}`),
@@ -36,31 +40,60 @@ export function writeSyntheticSavedRescueInspector(directory: string, { secondPr
   ].join("\n"), { mode: 0o700 });
 }
 
-export function completeSyntheticSavedRescueCatalog(access: DataAccess, movie: ReturnType<typeof seedMovie>, firstChapterOnly = false) {
+export function completeSyntheticSavedRescueCatalog(access: DataAccess, movie: ReturnType<typeof seedMovie>,
+  firstChapterOnly = false, { reviewOverlappingWholeTitle = false } = {},
+) {
   const draft = access.discCatalog.read(movie.id);
   const [feature, extra] = draft.layout!.titles;
+  const bonus = { action: "map", role: "bonus_feature", source: firstChapterOnly
+    ? { kind: "chapter_range", layoutTitleId: feature!.layoutTitleId, chapterStart: 1, chapterEnd: 1 }
+    : { kind: "whole_title", layoutTitleId: extra!.layoutTitleId },
+  target: { createExtra: { title: "Synthetic Extra" } } } satisfies MovieCatalogEdit;
+  const overlap = { ...bonus, source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+    target: { createExtra: { title: "Synthetic Whole Extra" } } } as const;
   return access.discCatalog.save({
     discRecordId: movie.id, expected: draft.expected, mutationKey: "synthetic-rescue-catalog-" + movie.id,
     kind: "movie", intent: "complete", subject: { mediaItemId: movie.movie.id },
     edits: [
       { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: (firstChapterOnly ? extra : feature)!.layoutTitleId },
         target: { identifiedMovie: true } },
-      { action: "map", role: "bonus_feature", source: firstChapterOnly
-        ? { kind: "chapter_range", layoutTitleId: feature!.layoutTitleId, chapterStart: 1, chapterEnd: 1 }
-        : { kind: "whole_title", layoutTitleId: extra!.layoutTitleId },
-        target: { createExtra: { title: "Synthetic Extra" } } },
+      bonus, ...(reviewOverlappingWholeTitle ? [overlap] : []),
     ],
+    reviewedMovieOverlaps: reviewOverlappingWholeTitle
+      ? [bonus, overlap].map(({ role, source, target }) => ({ source, target: { role, ...target } })) : undefined,
   }).completed!;
+}
+
+export async function correctSyntheticSavedRescueCatalog(
+  cli: ReturnType<typeof createOperatorWorkflowFixture>, access: DataAccess, movie: ReturnType<typeof seedMovie>,
+  edits: Extract<DiscCatalogChanges, { kind: "movie" }>["edits"], key: string,
+) {
+  const catalog = access.discCatalog.read(movie.id);
+  const run = (command: string, input: unknown, mutationKey?: string) =>
+    cli.run(["disc-catalog", command, movie.id, "--stdin", ...(mutationKey ? ["--key", mutationKey] : [])],
+      undefined, JSON.stringify(input));
+  const reopened = await run("reopen", { completedRevisionId: catalog.completed!.id, expected: catalog.expected }, key + "-reopen");
+  if (reopened.exitCode !== 0) throw new Error(JSON.stringify(reopened.result));
+  const correction = { kind: "movie", intent: "complete", subject: { mediaItemId: movie.movie.id },
+    expected: access.discCatalog.read(movie.id).expected, edits };
+  const preview = await run("preview", correction);
+  if (preview.exitCode !== 0) throw new Error(JSON.stringify(preview.result));
+  const { previewToken } = preview.result as { previewToken: string };
+  const saved = await run("save-movie", { ...correction, previewToken, acknowledge: true }, key);
+  if (saved.exitCode !== 0) throw new Error(JSON.stringify(saved.result));
+  return access.discCatalog.read(movie.id).completed!;
 }
 
 export function seedSavedDvdRescue(access: DataAccess, originals: string, label = "Synthetic Retained Rescue", options?: {
   correctedExtent?: boolean;
   nativeFixture?: "proved" | "unresolved";
   titleDurationsSeconds?: readonly number[];
+  titleChapters?: readonly number[];
 }) {
   const image = savedDvdRescueFixtureImage(options?.nativeFixture);
   const declaredByteCount = image.bytes.length + (options?.correctedExtent ? 2048 : 0);
-  const movie = seedMovie(access, label, { mediaCapacityBytes: declaredByteCount, titleDurationsSeconds: options?.titleDurationsSeconds });
+  const movie = seedMovie(access, label, { mediaCapacityBytes: declaredByteCount,
+    titleDurationsSeconds: options?.titleDurationsSeconds, titleChapters: options?.titleChapters });
   return { ...publishSavedDvdRescueFixture(access, originals, movie, image, declaredByteCount), movie };
 }
 

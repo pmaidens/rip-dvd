@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { claimNextEncodeJob, encodeOutputArtifactIdentity, type EncodeQueueBindingResolution } from "@rip-dvd/application";
+import type { CatalogMapping, SavedDvdRescueAcceptance } from "@rip-dvd/data-access";
 import { expect, it, vi } from "vitest";
 
 import { withEvidenceGuardsDisabled } from "./archive-evidence.test-support.js";
@@ -10,7 +12,8 @@ import { seedReviewedMovieEncoding } from "./archive-playback.test-support.js";
 import { retainSyntheticFailedOutput } from "./encode-output-failed.test-support.js";
 import { publishSyntheticClaim } from "./encode-output-provenance.test-support.js";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
-import { completeSyntheticSavedRescueCatalog, nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector } from "./saved-dvd-rescue.test-support.js";
+import { completeSyntheticSavedRescueCatalog, correctSyntheticSavedRescueCatalog, nativeRescueFixtures,
+  rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector } from "./saved-dvd-rescue.test-support.js";
 
 it.each([false, true])("queues an unaffected chapter range without acceptance (Catalog first: %s)", async (catalogFirst) => {
   const cli = createOperatorWorkflowFixture();
@@ -35,7 +38,7 @@ it.each([false, true])("queues an unaffected chapter range without acceptance (C
         JSON.stringify({ ...input, previewToken, acknowledge: true }))).toMatchObject({ exitCode: 0 });
     };
     if (!catalogFirst) await chooseReview("archive_only");
-    const prior = catalogFirst ? completeSyntheticSavedRescueCatalog(access, movie, true) : null;
+    const prior = catalogFirst ? completeSyntheticSavedRescueCatalog(access, movie, true, { reviewOverlappingWholeTitle: true }) : null;
     const input = { action: "record_saved_rescue", evidence: {
       ...evidence, playbackObservation: { ...evidence.playbackObservation, titleNumber: 2, chapterEnd: 2 },
     } };
@@ -55,11 +58,15 @@ it.each([false, true])("queues an unaffected chapter range without acceptance (C
         { titleNumber: 2, damage: { mappingComplete: false, knownUnrecoveredSourceSectorCount: 1, uniqueSourceSectorCount: null,
           knownUnrecoveredSourceRanges: [missing], knownUnrecoveredSourceRangesTruncated: false } },
       ] },
-      mappings: [
-        { chapterStart: 1, chapterEnd: 1, acceptance: null, blockingReasons: [],
-          damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 0, uniqueSourceSectorCount: 1 } },
-        { acceptance: null, blockingReasons: [{ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }] },
-      ],
+      mappings: expect.arrayContaining([
+        expect.objectContaining({ titleNumber: 1, chapterStart: 1, chapterEnd: 1, acceptance: null, blockingReasons: [],
+          damage: expect.objectContaining({ mappingComplete: true, knownUnrecoveredSourceSectorCount: 0, uniqueSourceSectorCount: 1 }) }),
+        expect.objectContaining({ titleNumber: 2, acceptance: null, blockingReasons: [
+          expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }),
+        ] }),
+        ...(catalogFirst ? [expect.objectContaining({ titleNumber: 1, chapterStart: 1, chapterEnd: 2,
+          blockingReasons: [expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED" })] })] : []),
+      ]),
     } } });
     const profile = access.encodingProfiles.create({ key: "synthetic-unaffected", displayName: "Synthetic DVD",
       mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
@@ -80,6 +87,14 @@ it.each([false, true])("queues an unaffected chapter range without acceptance (C
     expect(scheduled).toMatchObject({ exitCode: 0, result: { job: { status: "queued" } } });
     const { job } = scheduled.result as { job: { id: string } };
     if (catalogFirst) {
+      const { mappingId } = completed.dispositions.find((item): item is CatalogMapping =>
+        item.action === "map" && item.role === "bonus_feature" && item.source.kind === "whole_title")!;
+      const approval = { action: "accept_saved_rescue_title_damage", mappingId, operator: "Synthetic Operator" };
+      const planned = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(approval));
+      expect(planned).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+      const { previewToken } = planned.result as { previewToken: string };
+      expect(await cli.run(["archive-review", "commit", id, "--key", "synthetic-overlapping-acceptance", "--stdin"], undefined,
+        JSON.stringify({ ...approval, previewToken, acknowledge: true }))).toMatchObject({ exitCode: 0 });
       const claim = await claimNextEncodeJob(access, "synthetic-worker", cli.originalsLibraryPath);
       expect(claim).toMatchObject({ id: job.id });
       expect(access.encodeJobs.findClaimSnapshot(claim!.claimToken)).toMatchObject({ source: {
@@ -358,6 +373,183 @@ it.runIf(Boolean(nativeRescueFixtures)).each(["proved", "unresolved"] as const)(
     }
   },
 );
+
+it.each(["whole title", "chapter range"] as const)("reuses a reviewed %s only for covered saved rescue playback", async (scope) => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const savedDirectory = join(cli.originalsLibraryPath, "synthetic-saved");
+    mkdirSync(savedDirectory);
+    const { id, evidence, movie } = seedSavedDvdRescue(access, savedDirectory, undefined, { titleChapters: [2, 4] });
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true, secondChapters: 4 });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    completeSyntheticSavedRescueCatalog(access, movie);
+    const [featureTitle, extraTitle] = access.discCatalog.read(movie.id).layout!.titles;
+    const mapping = (role: CatalogMapping["role"]) => access.discCatalog.read(movie.id).completed!.dispositions
+      .find((item): item is CatalogMapping => item.action === "map" && item.role === role)!;
+    const feature = mapping("main_feature");
+    const { mediaItemId } = mapping("bonus_feature");
+    const changeRange = (key: string, chapterStart: number, chapterEnd: number, layoutTitleId = extraTitle!.layoutTitleId) => {
+      const current = mapping("bonus_feature");
+      return correctSyntheticSavedRescueCatalog(cli, access, movie, [
+        { action: "remove_disposition", layoutTitleId: current.source.layoutTitleId, mappingId: current.mappingId },
+        ...(layoutTitleId === extraTitle!.layoutTitleId ? [] : [
+          { action: "remove_disposition" as const, layoutTitleId, mappingId: feature.mappingId },
+          { action: "dismiss" as const, layoutTitleId: extraTitle!.layoutTitleId, reason: "Use the alternate path" },
+        ]),
+        { action: "map", role: "bonus_feature", source: { kind: "chapter_range", layoutTitleId, chapterStart, chapterEnd },
+          target: { mediaItemId } },
+      ], key);
+    };
+    if (scope === "chapter range") await changeRange("synthetic-reviewed-range", 2, 3);
+    const review = async (input: object, key: string) => {
+      const preview = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(input));
+      expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+      const { previewToken } = preview.result as { previewToken: string };
+      return cli.run(["archive-review", "commit", id, "--stdin", "--key", key], undefined,
+        JSON.stringify({ ...input, previewToken, acknowledge: true }));
+    };
+    expect(await review({ action: "record_saved_rescue", evidence }, "synthetic-scope-evidence")).toMatchObject({ exitCode: 0 });
+    const accepted = await review({ action: "accept_saved_rescue_title_damage", mappingId: mapping("bonus_feature").mappingId,
+      operator: "Synthetic Operator" }, "synthetic-scope-approval");
+    expect(accepted).toMatchObject({ exitCode: 0, result: { decision: { selection: { titleNumber: 2, effectiveAngle: 1,
+      ...(scope === "whole title" ? { chapterStart: 1, chapterEnd: 4 } : { chapterStart: 2, chapterEnd: 3 }) } } } });
+    const { decision } = accepted.result as { decision: SavedDvdRescueAcceptance };
+    const profile = access.encodingProfiles.create({ key: "synthetic-scope-profile", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const profileArgs = ["--encoding-profile-id", profile.id];
+    const queue = (group = "not_encoded") => cli.run(["encode-queue", ...profileArgs, "--history-group", group]);
+    const show = () => cli.run(["archive-review", "show", id]);
+    const simulateUpgrade = (damagedEvidence = false) => {
+      const db = new DatabaseSync(cli.databasePath);
+      try {
+        db.prepare("DELETE FROM mutation_invocations WHERE operation = 'disc_catalog.reconcile_covered_rescue_selections'").run();
+        if (damagedEvidence) {
+          db.prepare("UPDATE saved_dvd_rescue_reviews SET record = json_remove(record, '$.inspection') WHERE archive_id = ?").run(id);
+        }
+      } finally {
+        db.close();
+      }
+    };
+    const unavailable = savedDirectory + "-offline";
+    const simulateOutage = scope === "whole title";
+    // Move the containing directory without changing the ISO's file identity.
+    if (simulateOutage) renameSync(savedDirectory, unavailable);
+    let narrowed;
+    try {
+      narrowed = await changeRange("synthetic-narrower-range", 2, 2);
+      if (simulateOutage) {
+        expect(await show()).toMatchObject({ exitCode: 0, result: { rescue: {
+          state: "stale", reason: { code: "RESCUE_SOURCE_CHANGED" },
+        } } });
+        expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+      }
+    } finally {
+      if (simulateOutage) renameSync(unavailable, savedDirectory);
+    }
+    if (scope === "chapter range") {
+      // Under the exact-match policy, saving this revision allocated no Disc Selection for the narrowed range.
+      const selection = access.catalog.listDiscSelections({ originalDiscArchiveId: id }).find(({ sourceIdentity }) =>
+        sourceIdentity.kind === "dvd_chapters" && sourceIdentity.chapterStart === 2 && sourceIdentity.chapterEnd === 2)!;
+      access.catalog.deleteDiscSelection(selection.id);
+      simulateUpgrade();
+    }
+    expect(await show()).toMatchObject({ exitCode: 0, result: { rescue: { mappings: expect.arrayContaining([
+      expect.objectContaining({ titleNumber: 2, chapterStart: 2, chapterEnd: 2, acceptance: decision, blockingReasons: [] }),
+    ]) } } });
+    const listed = await queue();
+    expect(listed).toMatchObject({ exitCode: 0, result: { selections: [
+      { bindingId: expect.any(String), completedRevisionId: narrowed.id, logicalJob: null },
+    ] } });
+    const { selections: [{ bindingId }] } = listed.result as { selections: [{ bindingId: string }] };
+    const pair = ["--binding-id", bindingId, "--completed-revision-id", narrowed.id];
+    const resolved = await cli.run(["encode-resolve", ...pair, ...profileArgs]);
+    expect(resolved).toMatchObject({ exitCode: 0, result: { resolvedBindings: [{
+      current: { playback: { titleNumber: 2, chapterStart: 2, chapterEnd: 2 },
+        expectedSourceDecision: { acceptanceIdentity: decision.id, catalogMappingProjectionId: narrowed.id } },
+      blockingReasons: [],
+    }] } });
+    const { resolvedBindings: [binding] } = resolved.result as { resolvedBindings: [EncodeQueueBindingResolution] };
+    const enqueue = ["encode-enqueue", ...pair, ...profileArgs, "--key", "synthetic-scope-enqueue",
+      "--source-decision", JSON.stringify(binding.current!.expectedSourceDecision),
+      "--output-path", join(cli.mediaLibraryPath, "synthetic-narrowed-selection.mkv")];
+    if (simulateOutage) {
+      renameSync(savedDirectory, unavailable);
+      try {
+        expect(await cli.run(enqueue)).toMatchObject({ exitCode: 2, result: { error: {
+          code: "STALE_ENCODE_BINDING", current: { completedRevisionId: narrowed.id },
+          blockingReasons: expect.arrayContaining([expect.objectContaining({ code: "RESCUE_SOURCE_CHANGED" })]),
+        } } });
+      } finally {
+        renameSync(unavailable, savedDirectory);
+      }
+    }
+    const enqueued = await cli.run(enqueue);
+    expect(enqueued).toMatchObject({ exitCode: 0, result: { job: { status: "queued" } } });
+    const { job } = enqueued.result as { job: { id: string } };
+    expect(await cli.run(["encode-cancel", "--encode-job-id", job.id, "--key", "synthetic-scope-cancel"]))
+      .toMatchObject({ exitCode: 0, result: { job: { status: "cancelled" } } });
+
+    const edited = await correctSyntheticSavedRescueCatalog(cli, access, movie, [
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: featureTitle!.layoutTitleId },
+        target: { identifiedMovie: true }, label: "Synthetic feature edit" },
+    ], "synthetic-unrelated-change");
+    const requeue = ["encode-requeue", "--encode-job-id", job.id];
+    expect(await cli.run([...requeue, ...pair, "--key", "synthetic-scope-stale-retry",
+      "--source-decision", JSON.stringify(binding.current!.expectedSourceDecision)]))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "STALE_ENCODE_BINDING" } } });
+    const retry = await cli.run(["encode-requeue-preview", "--encode-job-id", job.id]);
+    expect(retry).toMatchObject({ exitCode: 0, result: { available: true, completedRevisionId: edited.id,
+      expectedSourceDecision: { acceptanceIdentity: decision.id, catalogMappingProjectionId: edited.id } } });
+    const current = retry.result as { bindingId: string; expectedSourceDecision: unknown };
+    expect(current.bindingId).not.toBe(bindingId);
+    expect(await cli.run([...requeue, "--binding-id", current.bindingId, "--completed-revision-id", edited.id,
+      "--source-decision", JSON.stringify(current.expectedSourceDecision), "--key", "synthetic-scope-retry"]))
+      .toMatchObject({ exitCode: 0, result: { job: { id: job.id, status: "queued" } } });
+    const claim = await claimNextEncodeJob(access, "synthetic-scope-worker", cli.originalsLibraryPath);
+    expect(claim).toMatchObject({ id: job.id });
+    publishSyntheticClaim(access, claim!);
+    expect(await cli.run(["encode-output", "inspect", encodeOutputArtifactIdentity(claim!.id)], undefined, undefined, {
+      encodeOutputMediaProbe: async () => ({ durationSeconds: 10, streams: [] }),
+    })).toMatchObject({ exitCode: 0, result: { artifact: { state: "published", provenance: { sourceSnapshot: { source: {
+      decision: { selectionIdentity: current.bindingId, catalogMappingProjectionId: edited.id },
+      resolvedSource: { titleNumber: 2, effectiveAngle: 1, chapterStart: 2, chapterEnd: 2 },
+      acceptance: decision, output: { selectionArguments: expect.arrayContaining(["--chapters", "2-2"]) },
+    } } } } } });
+
+    async function expectUncovered(titleNumber: number) {
+      expect(await show()).toMatchObject({ exitCode: 0, result: { rescue: { mappings: expect.arrayContaining([
+        expect.objectContaining({ titleNumber, state: "compatible", acceptance: null, blockingReasons: [
+          expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }),
+        ] }),
+      ]) } } });
+      expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+    }
+    if (scope === "chapter range") {
+      await changeRange("synthetic-expanded-range", 1, 3);
+      await expectUncovered(2);
+      await changeRange("synthetic-restored-range", 2, 2);
+      expect(await queue("re_encode")).toMatchObject({ exitCode: 0, result: { selections: [{ logicalJob: { id: job.id } }] } });
+      await changeRange("synthetic-broader-approval", 1, 4);
+      expect(await review({ action: "accept_saved_rescue_title_damage", mappingId: mapping("bonus_feature").mappingId,
+        operator: "Synthetic Second Operator" }, "synthetic-record-broader-approval")).toMatchObject({ exitCode: 0 });
+      await changeRange("synthetic-exact-approval-precedence", 2, 3);
+      expect(await show()).toMatchObject({ exitCode: 0, result: { rescue: { mappings: expect.arrayContaining([
+        expect.objectContaining({ titleNumber: 2, chapterStart: 2, chapterEnd: 3, acceptance: decision }),
+      ]) } } });
+    }
+    await changeRange("synthetic-other-path", 2, 2, featureTitle!.layoutTitleId);
+    await expectUncovered(1);
+    if (scope === "chapter range") {
+      simulateUpgrade(true);
+      expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
 
 it("accepts a complete legacy version 2 map retained after an out-of-range resume", async () => {
   const cli = createOperatorWorkflowFixture();

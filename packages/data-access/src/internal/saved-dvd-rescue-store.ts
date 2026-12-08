@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, exists, ne, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { archiveBoundaryEvidenceFromRecord } from "../archive-boundary.js";
@@ -172,10 +172,27 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
 
   return {
     read,
+    listArchivesWithCurrentAcceptances(reader: Reader) {
+      return reader.select({ archiveId: savedDvdRescueReviews.archiveId }).from(savedDvdRescueReviews)
+        .where(and(
+          exists(reader.select({ sequence: savedDvdRescueAcceptances.sequence }).from(savedDvdRescueAcceptances)
+            .where(eq(savedDvdRescueAcceptances.reviewId, savedDvdRescueReviews.id))),
+          sql`not exists (
+            select 1 from saved_dvd_rescue_reviews as newer
+            where newer.archive_id = ${savedDvdRescueReviews.archiveId} and newer.id > ${savedDvdRescueReviews.id}
+          )`,
+        )).all().map(({ archiveId }) => archiveId);
+    },
     readAcceptances(reviewId: number, reader: Reader = database) {
       return reader.select({ decision: savedDvdRescueAcceptances.decision }).from(savedDvdRescueAcceptances)
         .where(eq(savedDvdRescueAcceptances.reviewId, reviewId)).orderBy(desc(savedDvdRescueAcceptances.sequence))
         .all().map(({ decision }) => decision);
+    },
+    readEarlierAcceptedSelections(archiveId: OriginalDiscArchiveId, reviewId: number, reader: Reader) {
+      return reader.select({ decision: savedDvdRescueAcceptances.decision }).from(savedDvdRescueAcceptances)
+        .innerJoin(savedDvdRescueReviews, eq(savedDvdRescueReviews.id, savedDvdRescueAcceptances.reviewId))
+        .where(and(eq(savedDvdRescueReviews.archiveId, archiveId), ne(savedDvdRescueReviews.id, reviewId)))
+        .all().map(({ decision }) => decision.selection);
     },
     accept(key: string, id: OriginalDiscArchiveId,
       input: { mappingId: string; operator: string; observedPlaybackDamage: boolean; previewToken: string },

@@ -1,7 +1,9 @@
 import type { DvdTitle } from "./dvd-scan.js";
 import type { CatalogMapping } from "./archive-playback.js";
 import type { DiscCatalogLayout } from "./disc-catalog.js";
-import type { SavedDvdRescueDamage, SavedDvdRescueInspection, SavedDvdRescueRecord, SavedDvdRescueSourceMap } from "./saved-dvd-rescue.js";
+import type {
+  SavedDvdRescueAcceptance, SavedDvdRescueDamage, SavedDvdRescueInspection, SavedDvdRescueRecord, SavedDvdRescueSelection, SavedDvdRescueSourceMap,
+} from "./saved-dvd-rescue.js";
 import type { UnreadableSectorRange } from "./types.js";
 
 const bitCounts = new Uint8Array(256);
@@ -69,6 +71,41 @@ export function createSavedRescueDamageReader(record: SavedDvdRescueRecord) {
     return { mappingComplete, knownUnrecoveredSourceSectorCount,
       knownUnrecoveredSourceRanges, knownUnrecoveredSourceRangesTruncated: reportedSectorCount < knownUnrecoveredSourceSectorCount,
       uniqueSourceSectorCount: mappingComplete ? uniqueSourceSectorCount : null };
+  };
+}
+
+export function resolveSavedRescueAcceptance(
+  selection: SavedDvdRescueSelection,
+  currentAcceptances: readonly SavedDvdRescueAcceptance[],
+  priorSelections: () => readonly SavedDvdRescueSelection[],
+) {
+  const { navigation } = selection;
+  const matchesPath = (reviewed: SavedDvdRescueSelection) =>
+    reviewed.titleNumber === selection.titleNumber && reviewed.effectiveAngle === selection.effectiveAngle &&
+    reviewed.navigation.videoTitleSetNumber === navigation.videoTitleSetNumber &&
+    reviewed.navigation.titleSetTitleNumber === navigation.titleSetTitleNumber &&
+    reviewed.navigation.programChainNumber === navigation.programChainNumber;
+  const coversChapters = (reviewed: SavedDvdRescueSelection) =>
+    reviewed.chapterStart <= selection.chapterStart && reviewed.chapterEnd >= selection.chapterEnd;
+  const samePath = currentAcceptances.filter(({ selection: reviewed }) => matchesPath(reviewed));
+  // Keep the first approved range applicable when another range overlaps it.
+  // A later approval of that same range supersedes its earlier decision.
+  const firstApproved = samePath.filter(({ selection: reviewed }) => coversChapters(reviewed)).at(-1)?.selection;
+  const acceptance = firstApproved && samePath.find(({ selection: reviewed }) =>
+    reviewed.chapterStart === firstApproved.chapterStart && reviewed.chapterEnd === firstApproved.chapterEnd);
+  if (acceptance) return { acceptance, reviewReason: null };
+
+  let message = "Record Title Damage Acceptance for this playback selection using the current saved rescue evidence.";
+  if (priorSelections().some((reviewed) => matchesPath(reviewed) && coversChapters(reviewed))) {
+    message = "The covering Title Damage Acceptance applies to earlier saved rescue evidence. Review the current evidence.";
+  } else if (samePath.length > 0) {
+    message = "The Catalog chapter range extends beyond the reviewed chapters for this saved playback path.";
+  } else if (currentAcceptances.length > 0) {
+    message = "This saved playback path and angle need their own Title Damage Acceptance.";
+  }
+  return {
+    acceptance: null,
+    reviewReason: { code: "TITLE_DAMAGE_REVIEW_REQUIRED", message },
   };
 }
 

@@ -1,4 +1,5 @@
-import { createSavedDvdRescueStore } from "./saved-dvd-rescue-store.js";
+import { createSavedDvdRescueStore, SavedDvdRescueConflictError } from "./saved-dvd-rescue-store.js";
+import { readKeyedOutcome, runKeyedWrite } from "./keyed-write.js";
 import { isSavedDvdRescueSourceDecision, savedRescueDamageImpact } from "../saved-dvd-rescue.js";
 import { acceptedRearchiveFrom, createArchiveReviewRearchiveAccess, type RearchiveReviewContext } from "./archive-review-rearchive-store.js";
 import type { ArchiveReviewRearchivePlan, RearchiveDecisionRequest, RearchiveWorkPreview } from "../archive-review-rearchive.js";
@@ -12615,33 +12616,6 @@ export function createDataAccessInternal(
     retainArchivePlayback: (transaction, id, timestamp, previous) => archivePlayback.retain(transaction, id, timestamp, previous),
     materializeSavedRescue,
   });
-  function materializeSavedRescue(transaction: CatalogTransaction, id: OriginalDiscArchiveId, timestamp: Date, bindingId?: string) {
-    if (bindingId === undefined && !transaction.select({ id: savedDvdRescueReviews.id }).from(savedDvdRescueReviews)
-      .where(eq(savedDvdRescueReviews.archiveId, id)).get()) return;
-    const source = archivePlayback.readEncoding(id, transaction);
-    const bindings = source.playback.items.filter((item) => {
-      const rescue = source.savedRescueByBinding?.get(item.id);
-      if (!rescue || source.ambiguousSelectionBindings.has(item.id) || !source.selectionSourcesByBinding.has(item.id)) return false;
-      return bindingId === undefined
-        ? item.readinessReasons.length === 0 && (rescue.acceptance !== null || savedRescueDamageImpact(rescue.damage) === "unaffected")
-        : item.id === bindingId;
-    });
-    if (bindings.length === 0 && bindingId !== undefined) {
-      throw new DomainInvariantError("A current, unambiguous saved rescue binding is required");
-    }
-    if (bindings.length === 0) return;
-    const archive = requireRow(transaction.select().from(originalDiscArchives)
-      .where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
-    const inputs = bindings.map((item) => ({
-      bindingId: item.id, mapping: item.mapping, replacementDiscSelectionId: source.selectionIdsByBinding.get(item.id) ?? null,
-    }));
-    const selections = materializeBindings(transaction, archive, inputs, source.selectionSourcesByBinding, timestamp);
-    const automaticRescueSelections = bindingId === undefined ? new Map(inputs
-      .filter(({ bindingId, replacementDiscSelectionId }) => replacementDiscSelectionId === null &&
-        !source.savedRescueByBinding?.get(bindingId)?.acceptance)
-      .map(({ bindingId }) => [bindingId, selections.get(bindingId)!])) : undefined;
-    archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: bindings }, automaticRescueSelections);
-  }
   const savedDvdRescue = createSavedDvdRescueStore(database, materializeSavedRescue);
   const archivePlayback = createArchivePlaybackAccess(database, {
     savedRescue: savedDvdRescue,
@@ -12878,10 +12852,64 @@ export function createDataAccessInternal(
     database, discCatalog.snapshot.readWithCarry, legacyCatalogMigration.stagedSourcesCurrent,
   );
   const artworkCache = createArtworkCache(database, normalizedDatabasePath);
+  function materializeSavedRescue(
+    transaction: CatalogTransaction, id: OriginalDiscArchiveId, timestamp: Date, acceptedBindingId?: string,
+  ) {
+    if (acceptedBindingId === undefined && !transaction.select({ id: savedDvdRescueReviews.id }).from(savedDvdRescueReviews)
+      .where(eq(savedDvdRescueReviews.archiveId, id)).get()) return;
+    const source = acceptedBindingId === undefined
+      ? archivePlayback.readForRescueSelectionStaging(id, transaction)
+      : archivePlayback.readEncoding(id, transaction);
+    const bindings = source.playback.items.filter(({ id, readinessReasons }) => {
+      const rescue = source.savedRescueByBinding?.get(id);
+      if (!rescue || !source.selectionSourcesByBinding.has(id)) return false;
+      return readinessReasons.every(({ code }) => acceptedBindingId === undefined && code === "RESCUE_SOURCE_CHANGED") &&
+        (rescue.acceptance !== null || (acceptedBindingId === undefined && savedRescueDamageImpact(rescue.damage) === "unaffected"));
+    });
+    if (acceptedBindingId !== undefined && !bindings.some(({ id }) => id === acceptedBindingId)) {
+      throw new DomainInvariantError("A current, unambiguous saved rescue binding is required");
+    }
+    if (bindings.length === 0) return;
+    const archive = requireRow(transaction.select().from(originalDiscArchives)
+      .where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
+    const inputs = bindings.map(({ id, mapping }) => ({
+      bindingId: id, mapping, replacementDiscSelectionId: source.selectionIdsByBinding.get(id) ?? null,
+    }));
+    const selections = materializeBindings(transaction, archive, inputs, source.selectionSourcesByBinding, timestamp,
+      { allowRearchiveAcceptance: archive.catalogReviewedAt !== null });
+    const automaticRescueSelections = new Map(inputs
+      .filter(({ bindingId, replacementDiscSelectionId }) =>
+        replacementDiscSelectionId === null && !source.savedRescueByBinding?.get(bindingId)?.acceptance)
+      .map(({ bindingId }) => [bindingId, selections.get(bindingId)!]));
+    archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: bindings }, automaticRescueSelections);
+  }
+
+  function reconcileCoveredSavedRescueSelections() {
+    if (!sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'saved_dvd_rescue_acceptances'").get()) return;
+    // This receipt uses a key outside the public mutation key format.
+    const key = "/saved-dvd-rescue/covered-selections/v1";
+    const operation = "disc_catalog.reconcile_covered_rescue_selections";
+    if (readKeyedOutcome(database, key, operation, {})) return;
+    if (!sqlite.prepare("SELECT 1 FROM saved_dvd_rescue_acceptances LIMIT 1").get()) return;
+    runKeyedWrite(database, key, operation, {}, (transaction, timestamp) => {
+      for (const id of savedDvdRescue.listArchivesWithCurrentAcceptances(transaction)) {
+        try {
+          transaction.transaction((savepoint) => materializeSavedRescue(savepoint, id, timestamp));
+        } catch (error) {
+          // Malformed evidence is local to one archive. Leave its selections unavailable.
+          if (!(error instanceof DomainInvariantError || error instanceof RecordNotFoundError ||
+              error instanceof SyntaxError || error instanceof TypeError || error instanceof SavedDvdRescueConflictError)) throw error;
+        }
+      }
+      return { complete: true };
+    });
+  }
+
   function materializeBindings(transaction: CatalogTransaction, archive: OriginalDiscArchive,
     bindings: readonly { bindingId: string; replacementDiscSelectionId: DiscSelectionId | null;
       mapping: import("../archive-playback.js").CatalogMapping }[],
     sources: ReadonlyMap<string, { sourceIdentity: DiscSelectionSourceIdentityInput }>, timestamp: Date,
+    options?: { allowRearchiveAcceptance: boolean },
   ) {
     const bySource = new Map<string, DiscSelectionId>();
     const byBinding = new Map<string, DiscSelectionId>();
@@ -12891,7 +12919,7 @@ export function createDataAccessInternal(
       const key = JSON.stringify([mediaItemId, sourceIdentity]);
       const selectionId = binding.replacementDiscSelectionId ?? bySource.get(key) ?? insertDiscSelection(transaction, {
         originalDiscArchiveId: archive.id, mediaItemId, sourceIdentity, label: label ?? undefined,
-      }, newId<DiscSelectionId>(), timestamp).id;
+      }, newId<DiscSelectionId>(), timestamp, options).id;
       bySource.set(key, selectionId);
       byBinding.set(binding.bindingId, selectionId);
     }
@@ -28434,6 +28462,14 @@ export function createDataAccessInternal(
     },
   };
 
+  if (catalogMigration === undefined) {
+    try {
+      reconcileCoveredSavedRescueSelections();
+    } catch (error) {
+      sqlite.close();
+      throw error;
+    }
+  }
   if (!legacySidecarMigration) {
     const {
       createOriginalDiscArchive: _migrationOnlyArchiveMutation,
