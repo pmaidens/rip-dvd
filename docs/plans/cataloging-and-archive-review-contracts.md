@@ -273,13 +273,19 @@ saved navigation, then records the evidence and every decision in one keyed
 write. The response supplies the rescue receipt and decision IDs for
 `committed-outcomes` history. This works before Cataloging and for earlier
 publications with the same required evidence. A matching recorded receipt
-keeps its Playback Observation when the handoff omits it. [CLI handoff example](../../apps/operator-cli/README.md#record-approval-after-manual-publication)
+keeps its Playback Observation when the handoff omits it. When verified damage
+mapping proves that an approved selection is unaffected, the handoff retains
+the prior approval with a `not_required` outcome. Encoding uses the automatic
+eligibility rules for that selection. [CLI handoff example](../../apps/operator-cli/README.md#record-approval-after-manual-publication)
 
 Selections with complete mapping and zero overlap appear in the Encoding picker
 and `encode-queue` as soon as the saved rescue and completed Catalog establish
 the binding and the archive is open for review. Accepted selections within
 the approved range on the same saved path and angle appear there too.
 Pass the binding and completed revision to `encode-resolve`.
+When approvals for different ranges cover the same binding, the range
+approved first remains applicable. A later approval of that same range
+supersedes its earlier decision.
 Use its `expectedSourceDecision` JSON with `--source-decision` when enqueueing
 or requeueing. Enqueue, requeue, and worker claim check the current Catalog
 binding, saved source, and eligibility. Claim verifies the ISO checksum.

@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
+import { claimNextEncodeJob } from "@rip-dvd/application";
 import { expect, it, vi } from "vitest";
 
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
@@ -21,8 +22,8 @@ it("carries a publication approval into Encoding after Cataloging without reques
       approval: { accepted: true, operator: "Synthetic Operator",
         sourceSha256: evidence.sourceSha256, rescueMapSha256: evidence.rescueMapSha256, selections: [selection, partialFeature] },
     };
-    const submit = (payload: unknown = input) =>
-      cli.run(["archive-review", "commit", id, "--stdin", "--key", "synthetic-publication-approval"], undefined, JSON.stringify(payload));
+    const submit = (payload: unknown = input, key = "synthetic-publication-approval") =>
+      cli.run(["archive-review", "commit", id, "--stdin", "--key", key], undefined, JSON.stringify(payload));
     const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
     const jobs = () => cli.run(["inspect", "encode-jobs"]);
     const profile = access.encodingProfiles.create({ key: "synthetic-handoff", displayName: "Synthetic DVD",
@@ -79,9 +80,14 @@ it("carries a publication approval into Encoding after Cataloging without reques
     const { resolvedBindings: [{ current: { expectedSourceDecision } }] } = resolved.result as {
       resolvedBindings: [{ current: { expectedSourceDecision: unknown } }];
     };
-    expect(await cli.run(["encode-enqueue", ...binding, "--source-decision", JSON.stringify(expectedSourceDecision),
-      "--output-path", join(cli.mediaLibraryPath, "synthetic-handoff.mkv"), "--key", "synthetic-request-encode"]))
-      .toMatchObject({ exitCode: 0, result: { job: { status: "queued" } } });
+    const enqueued = await cli.run(["encode-enqueue", ...binding, "--source-decision", JSON.stringify(expectedSourceDecision),
+      "--output-path", join(cli.mediaLibraryPath, "synthetic-handoff.mkv"), "--key", "synthetic-request-encode"]);
+    expect(enqueued).toMatchObject({ exitCode: 0, result: { job: { status: "queued", id: expect.any(String) } } });
+    const { job } = enqueued.result as { job: { id: string } };
+    const additionalRange = { ...selection, chapterStart: 2 };
+    expect(await submit({ ...input, approval: { ...input.approval, selections: [additionalRange] } }, "synthetic-overlapping-approval"))
+      .toMatchObject({ exitCode: 0, result: { decisions: [{ selection: additionalRange }] } });
+    expect(await claimNextEncodeJob(access, "synthetic-handoff-worker", cli.originalsLibraryPath)).toMatchObject({ id: job.id });
   } finally {
     vi.unstubAllEnvs();
     access.close();
@@ -185,6 +191,55 @@ it("makes covered bindings available when Archive-only Review reopens after Cata
     expect(await queue()).toMatchObject({ exitCode: 0, result: {
       selections: [{ bindingId: expect.any(String), completedRevisionId: completed.id, logicalJob: null }],
     } });
+    expect(await cli.run(["inspect", "encode-jobs"])).toMatchObject({ exitCode: 0, result: { items: [] } });
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("retains an unaffected approval in history while Encoding uses the verified source without acceptance", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    const recovered = { complete: true, ranges: [{ startLba: 0, sectorCount: 1 }] };
+    const unrecovered = { complete: true, ranges: [{ startLba: 1, sectorCount: 1 }] };
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, {
+      sourceMaps: [{ navigation: recovered, chapters: [recovered, unrecovered] }],
+    });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const unaffected = { titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1 };
+    const wholeTitle = { ...unaffected, chapterEnd: 2 };
+    const input = {
+      action: "handoff_saved_rescue_approval", evidence,
+      approval: { accepted: true, operator: "Synthetic Operator", sourceSha256: evidence.sourceSha256,
+        rescueMapSha256: evidence.rescueMapSha256, selections: [unaffected, wholeTitle] },
+    };
+    const submit = () => cli.run(["archive-review", "commit", id, "--key", "synthetic-mixed-damage", "--stdin"],
+      undefined, JSON.stringify(input));
+    const recorded = await submit();
+    expect(recorded).toMatchObject({ exitCode: 0, result: { decisions: [
+      { id: expect.any(String), decision: "not_required", damageImpact: "unaffected", selection: unaffected },
+      { id: expect.any(String), decision: "accepted", damageImpact: "known", selection: wholeTitle,
+        damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 1 } },
+    ] } });
+    const { decisions: [automatic] } = recorded.result as { decisions: [{ id: string }] };
+    expect(await cli.run(["archive-review", "history", id, "--collection", "committed-outcomes", "--history-id", automatic.id]))
+      .toMatchObject({ exitCode: 0, result: { items: [{ outcome: recorded.result }] } });
+
+    const completed = completeSyntheticSavedRescueCatalog(access, movie, true);
+    const profile = access.encodingProfiles.create({ key: "synthetic-unaffected", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const queue = await cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
+    expect(queue).toMatchObject({ exitCode: 0, result: { selections: [{ bindingId: expect.any(String), logicalJob: null }] } });
+    const { selections: [{ bindingId }] } = queue.result as { selections: [{ bindingId: string }] };
+    expect(await cli.run(["encode-resolve", "--binding-id", bindingId, "--completed-revision-id", completed.id, "--encoding-profile-id", profile.id]))
+      .toMatchObject({ exitCode: 0, result: { resolvedBindings: [{ current: {
+        playback: unaffected, expectedSourceDecision: { acceptanceIdentity: null },
+      }, blockingReasons: [] }] } });
+    expect(await submit()).toEqual(recorded);
     expect(await cli.run(["inspect", "encode-jobs"])).toMatchObject({ exitCode: 0, result: { items: [] } });
   } finally {
     vi.unstubAllEnvs();

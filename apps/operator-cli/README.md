@@ -271,7 +271,8 @@ An existing rescue receipt for the same publication evidence retains its
 recorded Playback Observation.
 
 The commit returns `rescue.id` and `decisions[].id`. Retry with the same key and
-input to recover those identifiers. In web Archive Review, open **History**,
+input to recover those identifiers. A decision of `not_required` retains the
+prior approval when the app proves the selection is unaffected. In web Archive Review, open **History**,
 then **Committed outcomes** to inspect the approval. Once Cataloging supplies
 a compatible binding within the approved range, the operator can request an
 Encode Job through the ordinary Encoding workflow.
