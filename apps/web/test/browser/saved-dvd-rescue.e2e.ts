@@ -101,6 +101,7 @@ test("accepts one saved rescue selection and queues it through the Encoding pick
     const accept = rescue.getByRole("button", { name: "Accept damage for this selection" });
     await expect(accept).toBeEnabled();
     await expect(rescue.getByText(/full impact of Unrecovered Source on this selection is unknown/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
     const captures = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
     if (captures) {
       mkdirSync(captures, { recursive: true });

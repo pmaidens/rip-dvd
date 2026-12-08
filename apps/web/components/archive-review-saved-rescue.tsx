@@ -65,7 +65,7 @@ function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
     }
   }
 
-  return <form onSubmit={(event) => { event.preventDefault(); void preview(); }}>
+  return <form className={styles.rescueAcceptance} onSubmit={(event) => { event.preventDefault(); void preview(); }}>
     <fieldset disabled={disabled || pending || review !== null}>
       <legend>Title Damage Acceptance</legend>
       <label>Catalog selection
