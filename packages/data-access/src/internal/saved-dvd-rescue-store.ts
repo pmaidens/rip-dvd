@@ -77,6 +77,10 @@ export function createSavedDvdRescueStore(database: Database) {
       throw new SavedDvdRescueConflictError("RESCUE_PROVENANCE_MISMATCH",
         "The rescue map does not match the saved archive, publication job, request, fingerprint, and extent.");
     }
+    if (source.latest && source.latest.record.evidence.sourceSha256 !== evidence.sourceSha256) {
+      throw new SavedDvdRescueConflictError("RESCUE_PROVENANCE_MISMATCH",
+        "A verified rescue already ties this publication to a different ISO checksum.");
+    }
     return source;
   }
 

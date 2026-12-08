@@ -235,7 +235,8 @@ the saved archive must record the same verified end boundary. The keyed receipt
 retains the map and playback inspection. Exact retries return the receipt. Prior receipts appear in committed outcomes history.
 Archive Review checks the named file's identity and change timestamps on read.
 A changed or unavailable file makes the receipt historical and removes current
-mapping compatibility.
+mapping compatibility. A verified publication keeps its original ISO checksum
+when new rescue evidence is submitted.
 
 The saved ISO inspection proves a title with single-angle, single-program-chain
 navigation and bounded chapter and cell references to the saved video objects.

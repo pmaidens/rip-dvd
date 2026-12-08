@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { renameSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
@@ -112,11 +113,16 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
       .toMatchObject({ exitCode: 0, result: { items: [{ operation: "archive_review.record_saved_rescue", outcome: saved.result }] } });
 
     const replacement = `${archivePath}.synthetic-replacement`;
-    writeFileSync(replacement, Buffer.alloc(bytes.length, 1));
+    const replacementBytes = Buffer.from(bytes);
+    replacementBytes[0] = 7; // Change a recovered sector and leave the reported zero fill intact.
+    writeFileSync(replacement, replacementBytes);
     renameSync(replacement, archivePath);
     expect(await show()).toMatchObject({ exitCode: 0, result: {
       rescue: { state: "stale", reason: { code: "RESCUE_SOURCE_CHANGED" }, mappings: [] },
     } });
+    const replacementSha256 = createHash("sha256").update(replacementBytes).digest("hex");
+    expect(await preview({ ...input, evidence: { ...input.evidence, sourceSha256: replacementSha256 } }))
+      .toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
     expect(await commit(confirmed)).toEqual(saved);
     const refreshed = (await preview(input)).result as { previewToken: string };
     expect(await commit({ ...confirmed, previewToken: refreshed.previewToken }, "synthetic-rescue-retry")).toMatchObject({
