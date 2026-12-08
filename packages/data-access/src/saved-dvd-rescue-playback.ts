@@ -1,7 +1,76 @@
 import type { DvdTitle } from "./dvd-scan.js";
 import type { CatalogMapping } from "./archive-playback.js";
 import type { DiscCatalogLayout } from "./disc-catalog.js";
-import type { SavedDvdRescueInspection } from "./saved-dvd-rescue.js";
+import type { SavedDvdRescueDamage, SavedDvdRescueInspection, SavedDvdRescueRecord, SavedDvdRescueSourceMap } from "./saved-dvd-rescue.js";
+import type { UnreadableSectorRange } from "./types.js";
+
+const bitCounts = new Uint8Array(256);
+for (let byte = 1; byte < bitCounts.length; byte++) {
+  bitCounts[byte] = bitCounts[byte >>> 1]! + (byte & 1);
+}
+const reportedRangeLimit = 64;
+
+export function createSavedRescueDamageReader(record: SavedDvdRescueRecord) {
+  const bitmap = Buffer.from(record.evidence.rescueMap.recoveryProtocol.badSectorBitmapHex, "hex");
+  let counts: Uint32Array | undefined;
+  function unrecoveredBefore(lba: number) {
+    if (counts === undefined) {
+      counts = new Uint32Array(bitmap.length + 1);
+      for (let index = 0; index < bitmap.length; index++) {
+        counts[index + 1] = counts[index]! + bitCounts[bitmap[index]!]!;
+      }
+    }
+    const byte = Math.floor(lba / 8);
+    const partialByte = (bitmap[byte] ?? 0) & ((1 << (lba % 8)) - 1);
+    return counts[byte]! + bitCounts[partialByte]!;
+  }
+  function firstSector(start: number, end: number, unrecovered: boolean) {
+    const preceding = unrecoveredBefore(start);
+    let low = start;
+    let high = end;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const missing = unrecoveredBefore(mid + 1) - preceding;
+      if (unrecovered ? missing > 0 : missing < mid + 1 - start) high = mid;
+      else low = mid + 1;
+    }
+    return low;
+  }
+  return (sourceMap: SavedDvdRescueSourceMap | undefined,
+    chapterStart: number, chapterEnd: number): SavedDvdRescueDamage => {
+    const groups = sourceMap ? [sourceMap.navigation, ...sourceMap.chapters.slice(chapterStart - 1, chapterEnd)] : [];
+    const mappingComplete = groups.length === chapterEnd - chapterStart + 2 && groups.every(({ complete }) => complete);
+    const ranges = groups.flatMap(({ ranges }) => ranges).sort((left, right) => left.startLba - right.startLba);
+    let end = 0;
+    let uniqueSourceSectorCount = 0;
+    let knownUnrecoveredSourceSectorCount = 0;
+    let reportedSectorCount = 0;
+    const knownUnrecoveredSourceRanges: UnreadableSectorRange[] = [];
+    for (const { startLba, sectorCount } of ranges) {
+      const start = Math.max(end, startLba);
+      end = Math.max(end, startLba + sectorCount);
+      uniqueSourceSectorCount += end - start;
+      const missing = unrecoveredBefore(end) - unrecoveredBefore(start);
+      knownUnrecoveredSourceSectorCount += missing;
+      if (missing === 0) continue;
+      for (let lba = start; lba < end;) {
+        const first = firstSector(lba, end, true);
+        if (first === end) break;
+        const previous = knownUnrecoveredSourceRanges.at(-1);
+        const adjacent = previous && previous.startLba + previous.sectorCount === first;
+        if (!adjacent && knownUnrecoveredSourceRanges.length === reportedRangeLimit) break;
+        lba = firstSector(first, end, false);
+        const sectorCount = lba - first;
+        if (adjacent) previous.sectorCount += sectorCount;
+        else knownUnrecoveredSourceRanges.push({ startLba: first, sectorCount });
+        reportedSectorCount += sectorCount;
+      }
+    }
+    return { mappingComplete, knownUnrecoveredSourceSectorCount,
+      knownUnrecoveredSourceRanges, knownUnrecoveredSourceRangesTruncated: reportedSectorCount < knownUnrecoveredSourceSectorCount,
+      uniqueSourceSectorCount: mappingComplete ? uniqueSourceSectorCount : null };
+  };
+}
 
 function sameStreams(left: readonly number[], right: readonly number[]) {
   return left.length === right.length && left.every((id) => right.includes(id));
@@ -47,6 +116,6 @@ export function proveSavedRescueMapping(mapping: CatalogMapping, originalTitles:
     if (chapterStart < path.chapterStart || chapterEnd > path.chapterEnd || chapterEnd < chapterStart) {
       return unresolved("RESCUE_CHAPTER_RANGE_UNPROVED", "The saved playback path does not cover the Catalog chapter range.");
     }
-    return { mappingId, mediaItemId, label, state: "compatible" as const, titleNumber: path.titleNumber,
-      effectiveAngle: path.effectiveAngle, chapterStart, chapterEnd, damageImpact: "unknown" as const, path, title };
+  return { mappingId, mediaItemId, label, state: "compatible" as const, titleNumber: path.titleNumber,
+    effectiveAngle: path.effectiveAngle, chapterStart, chapterEnd, path, title };
 }

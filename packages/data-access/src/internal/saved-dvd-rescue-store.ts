@@ -6,7 +6,9 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 import { archiveBoundaryEvidenceFromRecord } from "../archive-boundary.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { RecordNotFoundError } from "../errors.js";
-import type { SavedDvdRescueAcceptance, SavedDvdRescueBindingSource, SavedDvdRescueEvidence, SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
+import { createSavedRescueDamageReader } from "../saved-dvd-rescue-playback.js";
+import { savedRescueDamageImpact, type SavedDvdRescueAcceptance, type SavedDvdRescueBindingSource,
+  type SavedDvdRescueEvidence, type SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
 import type { DiscRecordId, OriginalDiscArchiveId } from "../types.js";
 import { catalogLayout } from "./disc-catalog-layout.js";
 import { legacyArchiveLayout } from "./disc-catalog-legacy-evidence.js";
@@ -29,7 +31,7 @@ export class SavedDvdRescueConflictError extends Error {
 }
 
 export function createSavedDvdRescueStore(database: Database, materialize: (
-  transaction: Transaction, id: OriginalDiscArchiveId, bindingId: string, timestamp: Date,
+  transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, bindingId?: string,
 ) => void) {
   function read(id: OriginalDiscArchiveId, reader: Reader = database) {
     const archive = reader.select().from(originalDiscArchives).where(eq(originalDiscArchives.id, id)).get();
@@ -92,6 +94,7 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
     const { evidence, inspection } = receipt.record;
     const { rescueMap, playbackObservation } = evidence;
     const { recoveryProtocol: protocol, totalSectorCount, sectorSizeBytes } = rescueMap;
+    const readDamage = createSavedRescueDamageReader(receipt.record);
     return {
       schemaVersion: 1 as const, originalDiscArchiveId: id,
       rescue: {
@@ -101,8 +104,12 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
           fingerprint: rescueMap.fingerprint, rescueMapVersion: rescueMap.schemaVersion, rescueMapSha256: evidence.rescueMapSha256,
           recoveryPolicy: rescueMap.recoveryPolicyVersion },
         unrecoveredSource: { totalSectorCount, sectorSizeBytes, badSectorCount: protocol.badSectorCount, badAreaCount: protocol.badAreaCount },
-        inspection: { ...inspection, paths: inspection.paths.map((path) =>
-          path.state === "proved" ? { ...path, damageImpact: "unknown" as const } : path) },
+        inspection: { ...inspection, paths: inspection.paths.map((path) => {
+          if (path.state === "unresolved") return path;
+          const { sourceMap, ...playback } = path;
+          const damage = readDamage(sourceMap, path.chapterStart, path.chapterEnd);
+          return { ...playback, damage, damageImpact: savedRescueDamageImpact(damage) };
+        }) },
         playbackObservation: playbackObservation ? { ...playbackObservation, provenance: "operator_reported" as const } : null,
       },
     };
@@ -120,17 +127,21 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
       verify: () => { source: SavedDvdRescueBindingSource; bindingId: string },
     ) {
       return runKeyedWrite(database, key, savedDvdRescueAcceptanceOperation, { originalDiscArchiveId: id, ...input }, (transaction, timestamp) => {
-        const { source: { evidence, selection }, bindingId } = verify();
+        const { source: { evidence, selection, damage }, bindingId } = verify();
         const { latest } = read(id, transaction);
         if (!latest || evidence.receiptId !== `saved-dvd-rescue-${latest.id}`) {
           throw new SavedDvdRescueConflictError("STALE_ARCHIVE_REVIEW", "The saved rescue evidence changed. Preview again.");
         }
+        const damageImpact = savedRescueDamageImpact(damage);
+        if (damageImpact === "unaffected") {
+          throw new SavedDvdRescueConflictError("STALE_ARCHIVE_REVIEW", "This selection is eligible without Title Damage Acceptance.");
+        }
         const decision: SavedDvdRescueAcceptance = {
           ...evidence, selection, operator: input.operator, observedPlaybackDamage: input.observedPlaybackDamage,
-          decision: "accepted", damageImpact: "unknown", id: randomUUID(), recordedAt: timestamp.toISOString(),
+          decision: "accepted", damageImpact, damage, id: randomUUID(), recordedAt: timestamp.toISOString(),
         };
         transaction.insert(savedDvdRescueAcceptances).values({ reviewId: latest.id, decision }).run();
-        materialize(transaction, id, bindingId, timestamp);
+        materialize(transaction, id, timestamp, bindingId);
         return { schemaVersion: 1 as const, originalDiscArchiveId: id, action: "accept_saved_rescue_title_damage" as const, decision };
       });
     },
@@ -160,6 +171,7 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
         const receipt = transaction.insert(savedDvdRescueReviews).values({
           archiveId: id, record: verified, createdAt: timestamp,
         }).returning().get()!;
+        materialize(transaction, id, timestamp);
         return result(id, receipt);
       });
     },

@@ -2,12 +2,16 @@
  * multi-PGC and multi-angle paths fail explicitly until they can be represented.
  */
 #include <dvdread/dvd_reader.h>
+#include <dvdread/dvd_udf.h>
 #include <dvdread/ifo_read.h>
+#include <dvdread/nav_read.h>
+#include <udfread/udfread.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static unsigned parse(const char *text) {
     char *end;
@@ -71,12 +75,11 @@ static struct title_path inspect_path(dvd_reader_t *dvd, const title_info_t *inf
     return path;
 }
 
-static const char *verify_rescue_path(dvd_reader_t *dvd, const title_info_t *info, struct title_path path) {
+static const char *verify_rescue_path(dvd_file_t *vobs, const title_info_t *info, struct title_path path) {
     if (path.reason) return path.reason;
     if (!path.vts->vtsi_mat || path.parts->nr_of_ptts != info->nr_of_ptts ||
         path.parts->ptt[0].pgn != 1 || path.pgc->program_map[0] != 1) return "RESCUE_NAVIGATION_UNREADABLE";
 
-    dvd_file_t *vobs = DVDOpenFile(dvd, info->title_set_nr, DVD_READ_TITLE_VOBS);
     if (!vobs) return "RESCUE_TITLE_VOBS_UNAVAILABLE";
     ssize_t blocks = DVDFileSize(vobs);
     const char *reason = blocks <= 0 ? "RESCUE_TITLE_VOBS_UNAVAILABLE" : NULL;
@@ -91,7 +94,6 @@ static const char *verify_rescue_path(dvd_reader_t *dvd, const title_info_t *inf
              DVDReadBlocks(vobs, (int)playback->last_sector, 1, sector) != 1))
             reason = "RESCUE_CELL_BOUNDS_UNPROVED";
     }
-    DVDCloseFile(vobs);
     return reason;
 }
 
@@ -124,9 +126,224 @@ static void print_stream_ids(struct title_path path) {
     }
 }
 
+struct source_range { uint32_t start, count; };
+struct vob_part { uint32_t offset, verified; };
+struct vob_layout {
+    uint32_t start;
+    unsigned part_count;
+    struct vob_part parts[9];
+};
+struct cell_source { uint32_t end; int complete; };
+struct cell_mapping {
+    uint32_t identity, first, last, last_vobu;
+    struct cell_source source;
+};
+/* At most 99 titles with 255 cells apiece can be inspected. */
+#define CELL_MAP_CACHE_SIZE 65536u
+struct rescue_navigation {
+    struct cell_mapping *cells;
+    unsigned remaining_nav_packs;
+};
+
+/* The image backend in libdvdread addresses a title's concatenated VOBs
+ * linearly from the first VOB. Check those addresses against the UDF block
+ * map. A gap or fragmented allocation cannot establish linear coverage. */
+static uint32_t verified_extent(udfread *udf, const char *name, uint32_t start,
+                                uint32_t byte_count, uint32_t image_blocks) {
+    if (!udf || !start || start >= image_blocks || byte_count % DVD_VIDEO_LB_LEN) return 0;
+    UDFFILE *file = udfread_file_open(udf, name);
+    if (!file) return 0;
+    uint32_t blocks = byte_count / DVD_VIDEO_LB_LEN;
+    uint32_t verified = 0;
+    if (udfread_file_size(file) == byte_count) {
+        while (verified < blocks && verified < image_blocks - start &&
+               udfread_file_lba(file, verified) == start + verified) verified++;
+    }
+    udfread_file_close(file);
+    return verified;
+}
+
+static struct vob_layout read_vob_layout(dvd_reader_t *dvd, udfread *udf, unsigned vts, uint32_t image_blocks) {
+    struct vob_layout layout = {0};
+    char name[32];
+    uint32_t offset = 0;
+    for (unsigned part = 1; part <= 9; part++) {
+        snprintf(name, sizeof(name), "/VIDEO_TS/VTS_%02u_%u.VOB", vts, part);
+        uint32_t bytes;
+        uint32_t start = UDFFindFile(dvd, name, &bytes);
+        if (!start) break;
+        if (part == 1) layout.start = start;
+        uint32_t verified = (uint64_t)layout.start + offset == start
+            ? verified_extent(udf, name, start, bytes, image_blocks) : 0;
+        layout.parts[layout.part_count++] = (struct vob_part){offset, verified};
+        offset += bytes / DVD_VIDEO_LB_LEN;
+    }
+    return layout;
+}
+
+static void print_range(struct source_range range, unsigned *count) {
+    printf("%s{\"startLba\":%u,\"sectorCount\":%u}", *count ? "," : "", range.start, range.count);
+    (*count)++;
+}
+
+/* ifoOpen can fall back to the backup. Require the primary to pass the same
+ * mandatory table reads before certifying complete navigation coverage. */
+static int primary_ifo_proved(dvd_reader_t *dvd, unsigned vts, uint32_t blocks) {
+    ifo_handle_t *ifo = vts ? ifoOpenVTSI(dvd, vts) : ifoOpenVMGI(dvd);
+    if (!ifo) return 0;
+    int proved = vts
+        ? ifo->vtsi_mat && ifo->vtsi_mat->vtsi_last_sector < blocks &&
+            ifoRead_VTS_PTT_SRPT(ifo) && ifoRead_PGCIT(ifo) &&
+            ifoRead_TITLE_C_ADT(ifo) && ifoRead_TITLE_VOBU_ADMAP(ifo)
+        : ifo->vmgi_mat && ifo->vmgi_mat->vmgi_last_sector < blocks &&
+            ifoRead_FP_PGC(ifo) && ifoRead_TT_SRPT(ifo) && ifoRead_VTS_ATRT(ifo);
+    ifoClose(ifo);
+    return proved;
+}
+
+static int print_ifo_ranges(dvd_reader_t *dvd, udfread *udf,
+                            unsigned vts, uint32_t image_blocks, unsigned *count) {
+    char name[32];
+    if (vts) snprintf(name, sizeof(name), "/VIDEO_TS/VTS_%02u_0.IFO", vts);
+    else strcpy(name, "/VIDEO_TS/VIDEO_TS.IFO");
+    uint32_t bytes;
+    uint32_t start = UDFFindFile(dvd, name, &bytes);
+    uint32_t blocks = verified_extent(udf, name, start, bytes, image_blocks);
+    if (blocks) print_range((struct source_range){start, blocks}, count);
+    if (start && primary_ifo_proved(dvd, vts, bytes / DVD_VIDEO_LB_LEN))
+        return blocks && blocks == bytes / DVD_VIDEO_LB_LEN;
+    strcpy(name + strlen(name) - 3, "BUP");
+    start = UDFFindFile(dvd, name, &bytes);
+    blocks = verified_extent(udf, name, start, bytes, image_blocks);
+    if (blocks) print_range((struct source_range){start, blocks}, count);
+    return 0;
+}
+
+static unsigned chapter_first_cell(struct title_path path, unsigned chapter) {
+    return chapter == path.parts->nr_of_ptts ? path.pgc->nr_of_cells
+        : path.pgc->program_map[path.parts->ptt[chapter].pgn - 1] - 1;
+}
+
+static int has_vobu_address(uint32_t address) {
+    return (address & 0x80000000u) && (address & 0x3fffffffu) != SRI_END_OF_CELL;
+}
+
+/* A cell's IFO span is a candidate map. HandBrake uses the NAV pack's
+ * addresses and payload length, so require a bounded, contiguous VOBU walk
+ * with the same cell identity before certifying the map. */
+static struct cell_source verify_cell_navigation(dvd_file_t *vobs, const cell_playback_t *cell,
+                                                 const cell_position_t *position, uint32_t mapped_end,
+                                                 unsigned *remaining_nav_packs) {
+    unsigned char sector[DVD_VIDEO_LB_LEN];
+    uint32_t lba = cell->first_sector;
+    struct cell_source known = {lba, 0};
+    while (lba < mapped_end && *remaining_nav_packs) {
+        (*remaining_nav_packs)--;
+        // The IFO or preceding verified NAV pack identifies this NAV sector
+        // even if its bytes cannot establish the rest of the cell.
+        known.end = lba + 1;
+        if (DVDReadBlocks(vobs, (int)lba, 1, sector) != 1 ||
+            memcmp(sector, "\x00\x00\x01\xba", 4) ||
+            memcmp(sector + 38, "\x00\x00\x01\xbf\x03\xd4\x00", 7) ||
+            memcmp(sector + 1024, "\x00\x00\x01\xbf\x03\xfa\x01", 7)) return known;
+        dsi_t dsi;
+        navRead_DSI(&dsi, sector + DSI_START_BYTE);
+        if (dsi.dsi_gi.nv_pck_lbn != lba || dsi.dsi_gi.vobu_ea > cell->last_sector - lba ||
+            dsi.dsi_gi.vobu_ea >= 1024 || dsi.dsi_gi.vobu_vob_idn != position->vob_id_nr ||
+            dsi.dsi_gi.vobu_c_idn != position->cell_nr ||
+            has_vobu_address(dsi.vobu_sri.prev_vobu) != (lba != cell->first_sector)) return known;
+        uint32_t end = lba + dsi.dsi_gi.vobu_ea;
+        known.end = end < mapped_end ? end + 1 : mapped_end;
+        if (end >= mapped_end) return known;
+        uint32_t next = dsi.vobu_sri.next_vobu;
+        if (end == cell->last_sector) {
+            known.complete = lba == cell->last_vobu_start_sector && !has_vobu_address(next) &&
+                (dsi.dsi_gi.vobu_ea || !has_vobu_address(dsi.vobu_sri.next_video));
+            return known;
+        }
+        // HandBrake advances to the next cell when the primary pointer is
+        // absent or terminal. A fallback pointer cannot extend that cell.
+        if (!has_vobu_address(next)) return known;
+        if (next & 0x40000000u) next = dsi.vobu_sri.next_video;
+        if (!has_vobu_address(next) || !dsi.dsi_gi.vobu_ea || (next & 0x3fffffffu) != end - lba + 1) return known;
+        lba = end + 1;
+    }
+    return known;
+}
+
+static uint32_t mapped_cell_end(const struct vob_layout *layout, const cell_playback_t *cell) {
+    uint32_t end = cell->first_sector;
+    for (unsigned index = 0; index < layout->part_count; index++) {
+        struct vob_part part = layout->parts[index];
+        if (part.offset > end) break;
+        uint32_t part_end = part.offset + part.verified;
+        if (part_end > end) end = part_end;
+    }
+    return end <= cell->last_sector ? end : cell->last_sector + 1;
+}
+
+static struct cell_source map_cell(dvd_file_t *vobs, unsigned vts, const struct vob_layout *layout,
+                                   const cell_playback_t *cell, const cell_position_t *position,
+                                   struct rescue_navigation *navigation) {
+    uint32_t first = cell->first_sector, last = cell->last_sector, last_vobu = cell->last_vobu_start_sector;
+    uint32_t end = mapped_cell_end(layout, cell);
+    if (cell->interleaved) return (struct cell_source){end > first ? first + 1 : first, 0};
+    if (!navigation->cells) return verify_cell_navigation(vobs, cell, position, end, &navigation->remaining_nav_packs);
+    uint32_t identity = (vts << 24) | ((uint32_t)position->vob_id_nr << 8) | position->cell_nr;
+    uint32_t hash = (first * 31u + last) * 31u + last_vobu;
+    hash = (hash * 31u + identity) * 2654435761u;
+    unsigned slot = hash >> 16;
+    while (navigation->cells[slot].identity) {
+        const struct cell_mapping *cached = &navigation->cells[slot];
+        if (cached->identity == identity && cached->first == first && cached->last == last && cached->last_vobu == last_vobu)
+            return cached->source;
+        slot = (slot + 1) % CELL_MAP_CACHE_SIZE;
+    }
+    struct cell_source source = verify_cell_navigation(vobs, cell, position, end, &navigation->remaining_nav_packs);
+    navigation->cells[slot] = (struct cell_mapping){identity, first, last, last_vobu, source};
+    return source;
+}
+
+static void print_source_map(dvd_reader_t *dvd, udfread *udf, dvd_file_t *vobs, struct title_path path,
+                             unsigned vts, const struct vob_layout *layout, uint32_t image_blocks,
+                             struct rescue_navigation *navigation) {
+    printf(",\"sourceMap\":{\"navigation\":{\"ranges\":[");
+    unsigned count = 0;
+    int manager_complete = print_ifo_ranges(dvd, udf, 0, image_blocks, &count);
+    int title_set_complete = print_ifo_ranges(dvd, udf, vts, image_blocks, &count);
+    printf("],\"complete\":%s},\"chapters\":[", manager_complete && title_set_complete ? "true" : "false");
+    for (unsigned chapter = 0; chapter < path.parts->nr_of_ptts; chapter++) {
+        printf("%s{\"ranges\":[", chapter ? "," : "");
+        count = 0;
+        int complete = 1;
+        for (unsigned cell = chapter_first_cell(path, chapter); cell < chapter_first_cell(path, chapter + 1); cell++) {
+            const cell_playback_t *playback = &path.pgc->cell_playback[cell];
+            uint32_t first = playback->first_sector;
+            struct cell_source known = map_cell(vobs, vts, layout, playback, &path.pgc->cell_position[cell], navigation);
+            if (known.end > first) print_range((struct source_range){layout->start + first, known.end - first}, &count);
+            if (!known.complete) complete = 0;
+        }
+        printf("],\"complete\":%s}", complete && count ? "true" : "false");
+    }
+    printf("]}");
+}
+
 static int inspect_rescue(void) {
     /* The parent passes the already opened, hashed ISO as descriptor 3. */
-    dvd_reader_t *dvd = DVDOpen("/proc/self/fd/3");
+    const char *image = "/proc/self/fd/3";
+    dvd_reader_t *dvd = DVDOpen(image);
+    udfread *udf = udfread_init();
+    if (udf && udfread_open(udf, image) < 0) {
+        udfread_close(udf);
+        udf = NULL;
+    }
+    struct stat extent;
+    uint32_t image_blocks = 0;
+    if (fstat(3, &extent) == 0 && extent.st_size > 0 && extent.st_size / DVD_VIDEO_LB_LEN <= UINT32_MAX)
+        image_blocks = extent.st_size / DVD_VIDEO_LB_LEN;
+    struct vob_layout layouts[100] = {{0}};
+    int layout_read[100] = {0};
+    struct rescue_navigation navigation = {calloc(CELL_MAP_CACHE_SIZE, sizeof(struct cell_mapping)), 250000};
     ifo_handle_t *manager = dvd ? ifoOpen(dvd, 0) : NULL;
     tt_srpt_t *titles = manager ? manager->tt_srpt : NULL;
     if (!titles || !titles->title || !titles->nr_of_srpts || titles->nr_of_srpts > 99) {
@@ -138,7 +355,8 @@ static int inspect_rescue(void) {
         for (unsigned index = 0; index < titles->nr_of_srpts; index++) {
             const title_info_t *info = &titles->title[index];
             struct title_path path = inspect_path(dvd, info);
-            const char *reason = verify_rescue_path(dvd, info, path);
+            dvd_file_t *vobs = path.reason ? NULL : DVDOpenFile(dvd, info->title_set_nr, DVD_READ_TITLE_VOBS);
+            const char *reason = verify_rescue_path(vobs, info, path);
             if (reason) {
                 printf("\nSAVED_DVD_RESCUE_PATH {\"titleNumber\":%u,\"reason\":\"%s\"}\n", index + 1, reason);
             } else {
@@ -148,13 +366,23 @@ static int inspect_rescue(void) {
                     "\"navigation\":{\"videoTitleSetNumber\":%u,\"titleSetTitleNumber\":%u,\"programChainNumber\":%u},\"audioStreamIds\":[",
                     index + 1, path.parts->nr_of_ptts, seconds, info->title_set_nr, info->vts_ttn, path.pgcn);
                 print_stream_ids(path);
-                puts("]}");
+                printf("]");
+                unsigned vts = info->title_set_nr;
+                if (!layout_read[vts]) {
+                    layouts[vts] = read_vob_layout(dvd, udf, vts, image_blocks);
+                    layout_read[vts] = 1;
+                }
+                print_source_map(dvd, udf, vobs, path, vts, &layouts[vts], image_blocks, &navigation);
+                puts("}");
             }
+            if (vobs) DVDCloseFile(vobs);
             if (path.vts) ifoClose(path.vts);
         }
     }
     if (manager) ifoClose(manager);
     if (dvd) DVDClose(dvd);
+    if (udf) udfread_close(udf);
+    free(navigation.cells);
     return ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 

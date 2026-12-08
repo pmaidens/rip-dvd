@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 
-import type { SavedDvdRescueInspection, SavedDvdRescuePath } from "@rip-dvd/data-access";
+import type { SavedDvdRescueInspection, SavedDvdRescuePath, SavedDvdRescueSourceRanges } from "@rip-dvd/data-access";
 
 const messages = {
   RESCUE_ANGLE_UNSUPPORTED: "The saved title uses an angle layout this inspection cannot prove.",
@@ -25,8 +25,18 @@ function streamIds(value: unknown, max: number): value is number[] {
     value.every((id) => integer(id, 0, 255));
 }
 
-function decodePath(raw: string, title: number): SavedDvdRescuePath {
-  const { titleNumber, reason, chapterEnd, durationSeconds, navigation, audioStreamIds, subtitleStreamIds } = JSON.parse(raw);
+function decodeRanges(value: unknown, totalSectorCount: number): SavedDvdRescueSourceRanges {
+  if (typeof value !== "object" || value === null || !("complete" in value) || typeof value.complete !== "boolean" ||
+    !("ranges" in value) || !Array.isArray(value.ranges) || value.ranges.length > 255 ||
+    (value.complete && value.ranges.length === 0)) return { complete: false, ranges: [] };
+  const ranges = value.ranges.filter((range) => integer(range?.startLba, 0, totalSectorCount - 1) &&
+    integer(range?.sectorCount, 1, totalSectorCount - range.startLba))
+    .map(({ startLba, sectorCount }) => ({ startLba, sectorCount }));
+  return { complete: value.complete && ranges.length === value.ranges.length, ranges };
+}
+
+function decodePath(raw: string, title: number, totalSectorCount: number): SavedDvdRescuePath {
+  const { titleNumber, reason, chapterEnd, durationSeconds, navigation, audioStreamIds, subtitleStreamIds, sourceMap } = JSON.parse(raw);
   if (titleNumber !== title) throw new Error("Malformed DVD inspection title list");
   if (typeof reason === "string" && Object.hasOwn(messages, reason)) {
     return { titleNumber, state: "unresolved", reason: { code: reason, message: messages[reason as keyof typeof messages] } };
@@ -37,11 +47,16 @@ function decodePath(raw: string, title: number): SavedDvdRescuePath {
     !streamIds(audioStreamIds, 8) || !streamIds(subtitleStreamIds, 32)) {
     throw new Error("Malformed DVD inspection playback path");
   }
+  const source = Array.isArray(sourceMap?.chapters) && sourceMap.chapters.length === chapterEnd
+    ? { sourceMap: {
+      navigation: decodeRanges(sourceMap.navigation, totalSectorCount),
+      chapters: sourceMap.chapters.map((chapter: unknown) => decodeRanges(chapter, totalSectorCount)),
+    } } : {};
   return { titleNumber, state: "proved", effectiveAngle: 1, chapterStart: 1, chapterEnd,
-    durationSeconds, navigation, audioStreamIds, subtitleStreamIds };
+    durationSeconds, navigation, audioStreamIds, subtitleStreamIds, ...source };
 }
 
-export async function inspectSavedDvdRescue(descriptor: number): Promise<SavedDvdRescueInspection> {
+export async function inspectSavedDvdRescue(descriptor: number, totalSectorCount: number): Promise<SavedDvdRescueInspection> {
   try {
     const child = spawn("rip-dvd-preview-title", ["--inspect-rescue"], {
       stdio: ["ignore", "pipe", "ignore", descriptor],
@@ -54,11 +69,11 @@ export async function inspectSavedDvdRescue(descriptor: number): Promise<SavedDv
       stdout.setEncoding("utf8");
       stdout.on("data", (chunk: string) => {
         raw += chunk;
-        if (raw.length > 256_000) child.kill("SIGKILL");
+        if (raw.length > 3_000_000) child.kill("SIGKILL");
       });
       child.once("error", reject);
       child.once("close", (code) => {
-        if (code === 0 && raw.length <= 256_000) resolve(raw);
+        if (code === 0 && raw.length <= 3_000_000) resolve(raw);
         else reject(new Error("DVD navigation inspection failed"));
       });
     });
@@ -71,7 +86,7 @@ export async function inspectSavedDvdRescue(descriptor: number): Promise<SavedDv
       return failure("RESCUE_TITLE_TABLE_UNREADABLE");
     }
     if (!integer(count, 1, 99) || paths.length !== count) return failure("RESCUE_INSPECTOR_UNAVAILABLE");
-    return { paths: paths.map((line, index) => decodePath(line.slice(pathPrefix.length), index + 1)), reason: null };
+    return { paths: paths.map((line, index) => decodePath(line.slice(pathPrefix.length), index + 1, totalSectorCount)), reason: null };
   } catch {
     return failure("RESCUE_INSPECTOR_UNAVAILABLE");
   }

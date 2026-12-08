@@ -25,7 +25,7 @@ RUN pnpm check:toolchain
 
 FROM dependencies AS handbrake-dvd-label-builder
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends libdvdread-dev \
+  && apt-get install --yes --no-install-recommends libdvdread-dev libudfread-dev \
   && rm -rf /var/lib/apt/lists/*
 COPY docker/handbrake-dvd-label.c docker/test-handbrake-dvd-label.c /tmp/
 COPY docker/dvd-preview-title.c /tmp/dvd-preview-title.c
@@ -41,7 +41,7 @@ RUN gcc -std=c17 -O2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
     --output /tmp/test-handbrake-dvd-label \
   && LD_PRELOAD=/usr/local/lib/rip-dvd-handbrake-dvd-label.so /tmp/test-handbrake-dvd-label \
   && gcc -std=c17 -O2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
-    -Wall -Wextra -Werror -Wformat=2 /tmp/dvd-preview-title.c -ldvdread \
+    -Wall -Wextra -Werror -Wformat=2 /tmp/dvd-preview-title.c -ldvdread -ludfread \
     --output /usr/local/bin/rip-dvd-preview-title
 
 FROM build-base AS recovery-atomic-probe-builder
@@ -177,7 +177,7 @@ RUN mkdir --parents /data && chown node:node /data
 
 FROM runtime-base AS encode-output-inspection-runtime
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends ffmpeg libdvdread8 \
+  && apt-get install --yes --no-install-recommends ffmpeg libdvdread8 libudfread0 \
   && rm -rf /var/lib/apt/lists/* \
   && ffprobe -version >/dev/null \
   && flock --version >/dev/null
@@ -274,7 +274,7 @@ CMD ["node", "apps/archive-worker/dist/index.js"]
 
 FROM encode-worker-runtime-base AS encode-worker
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends handbrake-cli ffmpeg util-linux \
+  && apt-get install --yes --no-install-recommends handbrake-cli ffmpeg util-linux libudfread0 \
   && handbrake_package_version="$(dpkg-query --show --showformat='${Version}' handbrake-cli)" \
   && case "$handbrake_package_version" in \
     "${RIP_DVD_HANDBRAKE_VERSION}"+*) ;; \
@@ -315,7 +315,7 @@ RUN node /tmp/test-handbrake-dvd-label.mjs \
 
 FROM dependencies AS validation
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends libdvdread8 \
+  && apt-get install --yes --no-install-recommends libdvdread8 libudfread0 \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=handbrake-dvd-label-builder /usr/local/bin/rip-dvd-preview-title /usr/local/bin/rip-dvd-preview-title
 COPY --from=handbrake-dvd-scan-test /tmp/saved-dvd-rescue-fixtures /tmp/saved-dvd-rescue-fixtures

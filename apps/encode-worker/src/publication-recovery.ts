@@ -1832,6 +1832,8 @@ function resolveClaimInput(access: DataAccess, claim: RunningEncodeJob) {
       preset: source.output.preset, selectionArguments: [...source.output.selectionArguments],
       expectedDurationSeconds: source.output.expectedDurationSeconds ?? undefined,
       expectedAudioSourceIds: source.output.audioStreams.map(({ id }) => id),
+      scanWithEncodePreviews: Boolean(source.savedRescue && source.acceptance === null &&
+        source.selection.sourceIdentity.kind === "dvd_chapters"),
       subtitleScanTitleNumber: source.savedRescue ? source.resolvedSource.titleNumber : source.resolvedSource.displayTitleNumber };
   }
   return access.readConsistentSnapshot((snapshot) => {
@@ -2057,6 +2059,9 @@ export async function executeEncodeClaim(
             input.subtitleScanTitleNumber,
             readSignal,
             descriptor,
+            // A midpoint preview can hit damage outside the selected chapters.
+            // Use the same title scan as the encode to establish subtitle expectations.
+            ...("scanWithEncodePreviews" in input && input.scanWithEncodePreviews ? ["encode_default"] as const : []),
           ),
           "input_unavailable",
         );

@@ -243,12 +243,18 @@ navigation and bounded chapter and cell references to the saved video objects.
 It reports individual paths whose navigation cannot establish those facts.
 A completed Catalog mapping also needs a link to the publication's original
 inspection layout, matching chapter count, duration and stream IDs, and bounds
-that fit the saved path. Damage impact remains unknown until source attribution
-is available for that path. A successful sample is a Playback Observation.
-Recording this evidence leaves Archive Integrity, Title Damage Acceptance and
-Encoding admission as separate decisions.
+that fit the saved path. Each proved title and Catalog selection reports how
+many unique mapped sectors overlap Unrecovered Source and whether the mapping
+is complete for that angle and chapter range. The report includes up to
+64 physical overlap ranges and an exact count of all overlapping sectors.
+The map includes DVD navigation and the selected cells' multiplexed sectors.
+A shared sector counts in every
+selection that uses it. Partial mapping reports known overlap and unknown
+impact together and omits the unique source sector total. Older receipts
+without physical mappings still report unknown impact. A successful sample is
+a Playback Observation.
 
-For a proved selection in a completed Disc Catalog, preview
+For a proved selection with known overlap or incomplete mapping, preview
 `accept_saved_rescue_title_damage` with its `mappingId` from `rescue.mappings`
 and the operator's name in `operator`. Set `observedPlaybackDamage` to true
 when the operator observed damage during playback. The full impact of
@@ -258,14 +264,19 @@ range, saved ISO, and evidence receipt. Commit the same input with
 the decision in `committed-outcomes` history. Acceptance leaves Archive
 Integrity and the Encode Job queue as they were.
 
-The exact accepted selection appears in the Encoding picker and
-`encode-queue`. Pass the binding and completed revision to `encode-resolve`.
+Selections with complete mapping and zero overlap appear in the Encoding picker
+and `encode-queue` as soon as the saved rescue and completed Catalog establish
+the binding. Accepted selections appear there too. Pass the binding and
+completed revision to `encode-resolve`.
 Use its `expectedSourceDecision` JSON with `--source-decision` when enqueueing
 or requeueing. Enqueue, requeue, and worker claim check the current Catalog
-binding, saved source, and acceptance. Claim verifies the ISO checksum.
+binding, saved source, and eligibility. Claim verifies the ISO checksum.
 The worker passes the verified ISO descriptor to the subtitle scan and
-encode and checks the file throughout the read. Output inspection retains
-the accepted source and playback selection separately from validation.
+encode and checks the file throughout the read. For unaffected chapter
+ranges, the subtitle scan uses the same preview count as the encode so a
+single preview outside the selection cannot prevent it from starting.
+Output inspection retains
+the source evidence, playback selection, and any acceptance separately from validation.
 Complete validation failures follow the existing failed-output Keep rules.
 
 ## Archive Review and encoding admission

@@ -102,6 +102,7 @@ export interface ArchivePlaybackHistoryItem {
   readinessReasons: readonly ArchivePlaybackReason[];
   decisionRevision: string;
   reviewEvidence: ArchivePlaybackReviewEvidence;
+  automaticRescueSelectionId?: DiscSelectionId;
 }
 
 export interface EncodeCatalogBinding {

@@ -1,6 +1,7 @@
 import {
   createEncodeWorkConflictCurrent,
   currentSavedRescueFileIdentity,
+  savedRescueDamageImpact,
   ENCODE_WORK_CONFLICT,
   type ArchiveEncodingSource,
   type ArchivePlaybackBinding,
@@ -146,11 +147,11 @@ export function describeEncodingBindings(
           ? state.reviewedContentIdentity : null,
       };
     }
-    if (rescue?.acceptance && binding) {
+    if (rescue && binding && (rescue.acceptance || savedRescueDamageImpact(rescue.damage) === "unaffected")) {
       expectedSourceDecision = {
         checkpoint: null, selectionIdentity: binding.id, titleIdentityId: null, titleIdentityObservationId: null,
         reviewSetIdentity: rescue.evidence.receiptId, catalogMappingProjectionId: completedRevisionId,
-        assessmentIdentity: null, acceptanceIdentity: rescue.acceptance.id, reviewedContentIdentity: null,
+        assessmentIdentity: null, acceptanceIdentity: rescue.acceptance?.id ?? null, reviewedContentIdentity: null,
       };
     }
     const reasons = [

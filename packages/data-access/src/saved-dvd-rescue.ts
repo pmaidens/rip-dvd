@@ -1,6 +1,6 @@
 import type { OutOfRangeDvdReadFailureResult } from "./dvd-read-failure-protocol.js";
 import type { DvdTitle } from "./dvd-scan.js";
-import type { EncodeSourceDecision, OriginalDiscArchiveId } from "./types.js";
+import type { EncodeSourceDecision, OriginalDiscArchiveId, UnreadableSectorRange } from "./types.js";
 
 export interface SavedDvdRescueEvidence {
   schemaVersion: 1;
@@ -45,6 +45,26 @@ export interface SavedDvdRescueReason {
   message: string;
 }
 
+export interface SavedDvdRescueSourceRanges {
+  complete: boolean;
+  ranges: UnreadableSectorRange[];
+}
+
+export interface SavedDvdRescueSourceMap {
+  navigation: SavedDvdRescueSourceRanges;
+  chapters: SavedDvdRescueSourceRanges[];
+}
+
+export interface SavedDvdRescueDamage {
+  mappingComplete: boolean;
+  knownUnrecoveredSourceSectorCount: number;
+  knownUnrecoveredSourceRanges: UnreadableSectorRange[];
+  knownUnrecoveredSourceRangesTruncated: boolean;
+  uniqueSourceSectorCount: number | null;
+}
+
+export type SavedDvdRescueDamageImpact = "unaffected" | "known" | "unknown";
+
 export type SavedDvdRescuePath = {
   titleNumber: number;
 } & ({
@@ -56,6 +76,7 @@ export type SavedDvdRescuePath = {
   audioStreamIds: number[];
   subtitleStreamIds: number[];
   navigation: { videoTitleSetNumber: number; titleSetTitleNumber: number; programChainNumber: number };
+  sourceMap?: SavedDvdRescueSourceMap;
 } | {
   state: "unresolved";
   reason: SavedDvdRescueReason;
@@ -89,7 +110,8 @@ export interface SavedDvdRescueAcceptance extends SavedDvdRescueReviewedEvidence
   recordedAt: string;
   operator: string;
   selection: SavedDvdRescueSelection;
-  damageImpact: "unknown";
+  damageImpact: Exclude<SavedDvdRescueDamageImpact, "unaffected">;
+  damage?: SavedDvdRescueDamage;
   observedPlaybackDamage: boolean;
 }
 
@@ -99,6 +121,12 @@ export interface SavedDvdRescueBindingSource {
   selection: SavedDvdRescueSelection;
   title: DvdTitle;
   acceptance: SavedDvdRescueAcceptance | null;
+  damage: SavedDvdRescueDamage;
+}
+
+export function savedRescueDamageImpact(damage: SavedDvdRescueDamage): SavedDvdRescueDamageImpact {
+  if (!damage.mappingComplete) return "unknown";
+  return damage.knownUnrecoveredSourceSectorCount === 0 ? "unaffected" : "known";
 }
 
 export function isSavedDvdRescueSourceDecision(decision: EncodeSourceDecision | null | undefined) {

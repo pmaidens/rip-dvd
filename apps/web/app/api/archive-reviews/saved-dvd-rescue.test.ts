@@ -78,12 +78,18 @@ it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidat
   }
 });
 
-it("uses the same exact-selection acceptance and Encoding decision over HTTP and the JSON CLI", async () => {
+it.each([false, true])("uses the same saved rescue Encoding decision over HTTP and the JSON CLI (unaffected: %s)", async (unaffected) => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();
   try {
     const { id, evidence, movie, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
-    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true });
+    const navigation = { complete: true, ranges: [{ startLba: 0, sectorCount: 1 }] };
+    const missing = { complete: true, ranges: [{ startLba: 1, sectorCount: 1 }] };
+    const unmapped = { complete: false, ranges: [] };
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true, sourceMaps: [
+      { navigation, chapters: unaffected ? [navigation, navigation] : [navigation, missing] },
+      { navigation, chapters: [missing, unmapped] },
+    ] });
     vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
     const completed = completeSyntheticSavedRescueCatalog(access, movie);
     const profile = access.encodingProfiles.create({ key: "synthetic-rescue-parity", displayName: "Synthetic DVD",
@@ -94,12 +100,23 @@ it("uses the same exact-selection acceptance and Encoding decision over HTTP and
     const archivePathname = `/api/archive-reviews/${id}`;
     const archiveCli = (verb: string, body: unknown, key?: string) =>
       cli.run(["archive-review", verb, id, "--stdin", ...(key ? ["--key", key] : [])], undefined, JSON.stringify(body));
-    const importInput = { action: "record_saved_rescue", evidence };
+    const importInput = { action: "record_saved_rescue", evidence: {
+      ...evidence, playbackObservation: { ...evidence.playbackObservation, titleNumber: 2, chapterEnd: 2 },
+    } };
     const importPreview = (await archiveCli("preview", importInput)).result as { previewToken: string };
     expect(await archiveCli("commit", { ...importInput, previewToken: importPreview.previewToken, acknowledge: true }, "synthetic-parity-rescue"))
       .toMatchObject({ exitCode: 0 });
-    const [first, second] = access.archivePlayback.read(id).items;
-    const input = { action: "accept_saved_rescue_title_damage", mappingId: first!.mapping.mappingId,
+    const currentReview = await readArchiveReviewRoute(new Request(origin + archivePathname),
+      { view: "show", id }, () => access, () => cli.originalsLibraryPath);
+    const reviewed = await currentReview.json();
+    expect(reviewed).toEqual((await cli.run(["archive-review", "show", id])).result);
+    expect(reviewed.rescue.playbackObservation).toMatchObject({ titleNumber: 2, chapterEnd: 2, sampleDecode: "succeeded" });
+    expect(reviewed.rescue.mappings).toMatchObject([
+      { damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: unaffected ? 0 : 1 } },
+      { damage: { mappingComplete: false, knownUnrecoveredSourceSectorCount: 1 } },
+    ]);
+    const [first, second] = reviewed.rescue.mappings;
+    const input = { action: "accept_saved_rescue_title_damage", mappingId: first.mappingId,
       operator: "Synthetic Operator", observedPlaybackDamage: true };
     const post = (verb: "preview" | "commit", body: unknown) => archiveReviewDecisionRoute(
       request(`${archivePathname}/${verb === "preview" ? "preview" : "decisions"}`, body), id, verb,
@@ -108,20 +125,27 @@ it("uses the same exact-selection acceptance and Encoding decision over HTTP and
     expect(preview.status).toBe(200);
     const previewBody = await preview.json();
     expect(previewBody).toEqual((await archiveCli("preview", input)).result);
-    const confirmed = { ...input, previewToken: previewBody.previewToken, acknowledge: true };
-    const key = "synthetic-parity-acceptance";
-    const accepted = await post("commit", { ...confirmed, mutationKey: key });
-    expect(accepted.status).toBe(200);
-    expect(await accepted.json()).toEqual((await archiveCli("commit", confirmed, key)).result);
-    const pair = { bindingId: first!.id, completedRevisionId: completed.id };
+    if (unaffected) {
+      expect(previewBody).toMatchObject({ previewToken: null, blockingReasons: [{ code: "TITLE_DAMAGE_ACCEPTANCE_NOT_REQUIRED" }] });
+    } else {
+      const confirmed = { ...input, previewToken: previewBody.previewToken, acknowledge: true };
+      const key = "synthetic-parity-acceptance";
+      const accepted = await post("commit", { ...confirmed, mutationKey: key });
+      expect(accepted.status).toBe(200);
+      const decision = await accepted.json();
+      expect(decision).toMatchObject({ decision: { damageImpact: "known" } });
+      expect(decision).toEqual((await archiveCli("commit", confirmed, key)).result);
+    }
+    const pair = { bindingId: first.bindingId, completedRevisionId: completed.id };
     const pairArgs = ["--binding-id", pair.bindingId, "--completed-revision-id", pair.completedRevisionId];
     const profileArgs = ["--encoding-profile-id", profile.id];
     const resolved = (await cli.run(["encode-resolve", ...profileArgs, ...pairArgs,
-      "--binding-id", second!.id, "--completed-revision-id", completed.id])).result as {
+      "--binding-id", second.bindingId, "--completed-revision-id", completed.id])).result as {
         resolvedBindings: [{ current: { expectedSourceDecision: unknown } }, { blockingReasons: unknown[] }];
       };
     expect(resolved.resolvedBindings[1].blockingReasons).toEqual([expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED" })]);
     const expectedSourceDecision = resolved.resolvedBindings[0].current.expectedSourceDecision;
+    expect(expectedSourceDecision).toMatchObject({ acceptanceIdentity: unaffected ? null : expect.any(String) });
     const outputPath = join(cli.mediaLibraryPath, "synthetic-http-rescue.mkv");
     const enqueue = (mutationKey: string) => createEncodeJobsRoute(request("/api/encode-jobs",
       { ...pair, mutationKey, outputPath, expectedSourceDecision, encodingProfileId: profile.id }),

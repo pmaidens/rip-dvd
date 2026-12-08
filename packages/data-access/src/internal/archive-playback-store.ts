@@ -15,8 +15,8 @@ import { assessmentHasUnknownSourceImpact, type DvdTitleDamageAssessmentRecord }
 import type { DvdStructuralCheckpoint } from "../dvd-structural-assessment.js";
 import { DVD_RECOVERY_EVIDENCE_ENCODING, DVD_RECOVERY_EVIDENCE_FORMAT } from "../dvd-recovery-evidence.js";
 import { currentSavedRescueFileIdentity } from "../saved-dvd-rescue-file.js";
-import { proveSavedRescueMapping } from "../saved-dvd-rescue-playback.js";
-import type { SavedDvdRescueBindingSource } from "../saved-dvd-rescue.js";
+import { createSavedRescueDamageReader, proveSavedRescueMapping } from "../saved-dvd-rescue-playback.js";
+import { savedRescueDamageImpact, type SavedDvdRescueBindingSource } from "../saved-dvd-rescue.js";
 import type {
   DiscRecordId, DiscSelectionId, DvdArchiveEvidenceHeader, DvdTitleIdentityObservation, DvdTitleDamageDecision, DvdTitleDamageDecisionInspection, OriginalDiscArchiveId,
 } from "../types.js";
@@ -367,6 +367,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
     const rescueLayout = rescueVerified && receipt ? dependencies.savedRescue.playbackLayout(id, receipt.record.evidence, catalog.discRecordId) : null;
     const rescueTitles = rescueLayout?.revision === completed.layoutRevision ? rescueLayout?.titles : undefined;
     const rescueAcceptances = rescueVerified && receipt ? dependencies.savedRescue.readAcceptances(receipt.id, reader) : [];
+    const readRescueDamage = rescueVerified && receipt ? createSavedRescueDamageReader(receipt.record) : undefined;
     const targets = mappings.length ? reader.select({ id: mediaItems.id, title: mediaItems.title }).from(mediaItems)
       .where(inArray(mediaItems.id, mappings.map(({ mediaItemId }) => mediaItemId))).all() : [];
     const targetTitles = new Map(targets.map(({ id, title }) => [id, title]));
@@ -380,7 +381,8 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         ? reason("MAPPING_REVIEW_REQUIRED", "Resolve the completed Catalog against the current Disc Identification and title layout.")
         : !targetTitles.has(mapping.mediaItemId) ? reason("CATALOG_TARGET_UNAVAILABLE", "Review the mapping's missing Media Item in the Disc Catalog.")
         : null;
-      const rescueProof = !blocked && receipt && rescueVerified ? proveSavedRescueMapping(mapping, rescueTitles, receipt.record.inspection) : null;
+      const rescueProof = !blocked && receipt && readRescueDamage
+        ? proveSavedRescueMapping(mapping, rescueTitles, receipt.record.inspection) : null;
       const rescueReceiptId = receipt ? `saved-dvd-rescue-${receipt.id}` : null;
       const rescueCandidate: ArchivePlaybackCandidate | null = rescueProof?.state === "compatible" && rescueReceiptId
         ? { playback: { titleNumber: rescueProof.titleNumber, effectiveAngle: rescueProof.effectiveAngle,
@@ -400,15 +402,15 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const path = selected ?? (retained ? previous : result.automatic);
       const bindingId = archivePlaybackBindingId(id, expected.sourceRevision, completed.id, mapping.mappingId,
         path?.playback && path.proof ? { playback: path.playback, proof: path.proof } : undefined);
-      if (rescueProof?.state === "compatible" && receipt && rescueReceiptId) {
-        const { titleNumber, effectiveAngle, chapterStart, chapterEnd, path: { navigation }, title } = rescueProof;
+      if (rescueProof?.state === "compatible" && receipt && rescueReceiptId && readRescueDamage) {
+        const { titleNumber, effectiveAngle, chapterStart, chapterEnd, path: { navigation, sourceMap }, title } = rescueProof;
         const selection = { titleNumber, effectiveAngle, chapterStart, chapterEnd, navigation };
         const acceptance = rescueAcceptances.find((entry) => canonicalJson(entry.selection) === canonicalJson(selection)) ?? null;
         const { sourceRevision, evidence, fileIdentity } = receipt.record;
         savedRescueByBinding.set(bindingId, {
           evidence: { receiptId: rescueReceiptId, sourceRevision, rescueMapSha256: evidence.rescueMapSha256,
             source: { sha256: evidence.sourceSha256, sizeBytes: evidence.rescueMap.imageByteCount } },
-          acceptance, fileIdentity, selection, title,
+          acceptance, fileIdentity, selection, title, damage: readRescueDamage(sourceMap, chapterStart, chapterEnd),
         });
       }
       const playback = path?.playback;
@@ -428,7 +430,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const reviewReasons = reviewedLegacy && !receipt && path && matches.length !== 1
         ? [reason("PLAYBACK_REVIEW_REQUIRED", "Review this exact playback path and Media Item for this saved source.")] : [];
       const rescueSource = savedRescueByBinding.get(bindingId);
-      if (rescueSource && !rescueSource.acceptance) reviewReasons.push(
+      if (rescueSource && !rescueSource.acceptance && savedRescueDamageImpact(rescueSource.damage) !== "unaffected") reviewReasons.push(
         reason("TITLE_DAMAGE_REVIEW_REQUIRED", "Record Title Damage Acceptance for this exact saved rescue selection."));
       if (rescueSource && matches.length > 1) reviewReasons.push(
         reason("PLAYBACK_REVIEW_REQUIRED", "More than one Disc Selection matches this playback and Media Item."));
@@ -465,18 +467,21 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   }
 
   function record(transaction: Transaction, archiveId: OriginalDiscArchiveId, snapshot: ArchivePlaybackSnapshot,
-    binding: ArchivePlaybackBinding, timestamp: Date, mutationKey?: string): ArchivePlaybackHistoryItem {
+    binding: ArchivePlaybackBinding, timestamp: Date, mutationKey?: string,
+    automaticRescueSelectionId?: DiscSelectionId): ArchivePlaybackHistoryItem {
     const { expected, decisionRevision, reviewEvidence, admissionReasons } = snapshot;
-    if (mutationKey === undefined && binding.reviewed) {
+    if (mutationKey === undefined && automaticRescueSelectionId === undefined && binding.reviewed) {
       const latest = latestReview(transaction, archiveId, expected.sourceRevision, binding.mapping.mappingId);
       if (latest?.decisionRevision === decisionRevision &&
         canonicalJson(latest.expected) === canonicalJson(expected) &&
         canonicalJson(latest.binding) === canonicalJson(binding)) return latest;
     }
-    const historyId = catalogDigest(["archive-playback-history-v1", archiveId, expected, binding, decisionRevision, mutationKey]);
+    const historyId = catalogDigest(["archive-playback-history-v1", archiveId, expected, binding, decisionRevision, mutationKey,
+      ...(automaticRescueSelectionId === undefined ? [] : [automaticRescueSelectionId])]);
     const item = { id: historyId, recordedAt: timestamp.toISOString(), expected,
       binding: mutationKey === undefined ? binding : { ...binding, reviewReceiptId: historyId },
-      readinessReasons: binding.readinessReasons, admissionReasons, decisionRevision, reviewEvidence };
+      readinessReasons: binding.readinessReasons, admissionReasons, decisionRevision, reviewEvidence,
+      ...(automaticRescueSelectionId === undefined ? {} : { automaticRescueSelectionId }) };
     return transaction.insert(archivePlaybackHistory).values({
       id: historyId, archiveId, sourceRevision: expected.sourceRevision, mappingId: binding.mapping.mappingId,
       checkpointRevision: expected.checkpoint?.revision ?? null, reviewed: mutationKey !== undefined, value: item,
@@ -619,7 +624,8 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         record(transaction, id, reviewed, item, timestamp, "rearchive-acceptance");
       }
     },
-    retain(transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, previous?: ArchivePlaybackSnapshot) {
+    retain(transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, previous?: ArchivePlaybackSnapshot,
+      automaticRescueSelections?: ReadonlyMap<string, DiscSelectionId>) {
       let current: ArchivePlaybackSnapshot;
       try {
         current = previous ?? read(id, transaction);
@@ -629,7 +635,9 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         if (error instanceof DomainInvariantError || error instanceof RecordNotFoundError || error instanceof TypeError) return;
         throw error;
       }
-      for (const item of current.items) record(transaction, id, current, item, timestamp);
+      for (const item of current.items) {
+        record(transaction, id, current, item, timestamp, undefined, automaticRescueSelections?.get(item.id));
+      }
     },
   };
 }

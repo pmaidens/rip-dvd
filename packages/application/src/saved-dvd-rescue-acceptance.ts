@@ -1,5 +1,6 @@
 import {
   currentSavedRescueFileIdentity,
+  savedRescueDamageImpact,
   type ConsistentReadAccess,
   type DataAccess,
   type OriginalDiscArchiveId,
@@ -34,6 +35,9 @@ function reviewAcceptance(snapshot: ConsistentReadAccess, id: OriginalDiscArchiv
   const binding = current?.playback.items.find(({ mapping }) => mapping.mappingId === request.mappingId);
   const source = binding && current?.savedRescueByBinding?.get(binding.id);
   const blockingReasons = binding?.readinessReasons.filter(({ code }) => code !== "TITLE_DAMAGE_REVIEW_REQUIRED") ?? [];
+  if (source && savedRescueDamageImpact(source.damage) === "unaffected") {
+    blockingReasons.push({ code: "TITLE_DAMAGE_ACCEPTANCE_NOT_REQUIRED", message: "This selection is eligible without Title Damage Acceptance." });
+  }
   if (source && currentSavedRescueFileIdentity(archive.archivePath, getOriginals?.() ?? "") !== source.fileIdentity) {
     blockingReasons.push({ code: "RESCUE_SOURCE_CHANGED", message: "The saved rescue source could not be verified." });
   }
@@ -52,7 +56,8 @@ export function previewSavedDvdRescueAcceptance(access: DataAccess, id: Original
     reviewAcceptance(snapshot, id, request, getOriginals));
   return { schemaVersion: 1 as const, action: action as typeof action, originalDiscArchiveId: id, ...request, previewToken, blockingReasons, expected,
     acknowledgementRequired: previewToken !== null, affectedIds: { originalDiscArchiveId: id, mappingId: request.mappingId },
-    evidence: source?.evidence ?? null, selection: source?.selection ?? null, damageImpact: "unknown" as const };
+    evidence: source?.evidence ?? null, selection: source?.selection ?? null,
+    damage: source?.damage ?? null, damageImpact: source ? savedRescueDamageImpact(source.damage) : "unknown" as const };
 }
 
 export function commitSavedDvdRescueAcceptance(access: DataAccess, id: OriginalDiscArchiveId, input: unknown, getOriginals?: () => string) {
