@@ -1194,7 +1194,7 @@ describe("encode worker polling", () => {
     const scanCommand = vi.fn(async () => ({ stdout: `JSON Title Set: ${JSON.stringify(scan)}\n` }));
     const removedIndexes = new Set<number>();
     const outputValidator = createNodeEncodeOutputValidator({
-      repairer: { removeEmptyVobSubStreams: vi.fn(async ({ emptyStreamIndexes }) => {
+      repairer: { repairVobSubStreams: vi.fn(async ({ emptyStreamIndexes }) => {
         for (const index of emptyStreamIndexes) removedIndexes.add(index);
       }) },
       runMediaTool: async ({ executable, arguments_ }) => {

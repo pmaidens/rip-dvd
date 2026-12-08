@@ -12,6 +12,7 @@ const MAX_OUTPUT_SUBTITLE_TRACKS = MAX_DVD_SUBTITLES_PER_TITLE + 3;
 export interface HandBrakeVobSubProvenance {
   sourceTrackNumber: number;
   kind: "source" | "foreign_audio_search";
+  selectedBySearch?: true;
   default: boolean;
   forcedOnly: boolean;
 }
@@ -133,16 +134,15 @@ export function createHandBrakeSubtitleProvenanceParser() {
       // Multiple defaults are unsupported; do not infer flags from a subset.
       if (selections.filter((selection) => selection.default).length > 1) invalidProvenance();
       const result: HandBrakeVobSubProvenance[] = [];
-      let searchCount = 0;
       for (const [position, selection] of selections.entries()) {
         if (!selection.picture) continue;
         if (!sourceNumbers.has(selection.sourceTrackNumber)) invalidProvenance();
         let kind: HandBrakeVobSubProvenance["kind"] = "source";
-        if (selection.default || selection.forcedOnly || (position === 0 && selection.id === selectedId)) {
+        const selectedBySearch = position === 0 && selection.id === selectedId;
+        if (selection.default || selection.forcedOnly || selectedBySearch) {
           const stats = statistics.get(selection.id);
           if (
-            ++searchCount > 1 ||
-            selection.id !== selectedId ||
+            !selectedBySearch ||
             !stats ||
             stats.sourceTrackNumber !== selection.sourceTrackNumber ||
             stats.hits === 0 ||
@@ -155,6 +155,7 @@ export function createHandBrakeSubtitleProvenanceParser() {
         result.push({
           sourceTrackNumber: selection.sourceTrackNumber,
           kind,
+          ...(selectedBySearch ? { selectedBySearch: true } : {}),
           default: selection.default,
           forcedOnly: selection.forcedOnly,
         });

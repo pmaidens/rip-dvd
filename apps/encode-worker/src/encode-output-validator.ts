@@ -93,6 +93,11 @@ interface CompleteSubtitleStream extends SubtitleStreamMetadata {
   tags: Record<string, unknown>;
 }
 
+interface MissingSearchTitle {
+  streamIndex: number;
+  title: string;
+}
+
 const ENGLISH_LANGUAGE_NAMES = new Intl.DisplayNames(["en"], {
   fallback: "none",
   type: "language",
@@ -311,12 +316,13 @@ async function runTool(
   return result;
 }
 
-function sourceVobSubStreams(
+function validateVobSubStreamMapping(
   streams: readonly CompleteSubtitleStream[],
-  expectations?: readonly EncodeOutputVobSubExpectation[],
-  provenance?: readonly HandBrakeVobSubProvenance[],
-  declaredExpectations = expectations,
-): readonly CompleteSubtitleStream[] {
+  expectations: readonly EncodeOutputVobSubExpectation[] | undefined,
+  provenance: readonly HandBrakeVobSubProvenance[] | undefined,
+  declaredExpectations: readonly EncodeOutputVobSubExpectation[] | undefined,
+  allowSearchTitleRestoration: boolean,
+): { sourceStreams: readonly CompleteSubtitleStream[]; missingSearchTitle?: MissingSearchTitle } {
   const vobSubStreams = streams.filter(
     (stream) => stream.codec_name === "dvd_subtitle",
   );
@@ -342,6 +348,7 @@ function sourceVobSubStreams(
       throw validationError("subtitle_streams", "multiple default subtitles in HandBrake source provenance");
     }
     const sourceStreams = new Map<number, CompleteSubtitleStream>();
+    let missingSearchTitle: MissingSearchTitle | undefined;
     let searchCount = 0;
     for (const [position, track] of provenance.entries()) {
       // A derived search track can survive cleanup of its empty source track.
@@ -351,6 +358,7 @@ function sourceVobSubStreams(
       if (
         !track || !expectation ||
         typeof track.default !== "boolean" || typeof track.forcedOnly !== "boolean" ||
+        (track.selectedBySearch !== undefined && (track.selectedBySearch !== true || position !== 0)) ||
         (track.kind !== "source" && track.kind !== "foreign_audio_search")
       ) {
         throw validationError("subtitle_streams", "subtitle source provenance is invalid");
@@ -367,6 +375,14 @@ function sourceVobSubStreams(
           "a VobSub stream has a disposition inconsistent with HandBrake source provenance",
         );
       }
+      // HandBrake 1.9.2 replaces the candidate's config during search,
+      // losing its source name even when the candidate carries all packets.
+      if (
+        allowSearchTitleRestoration && track.selectedBySearch === true &&
+        typeof expectation.title === "string" && stream.tags.title === undefined
+      ) {
+        missingSearchTitle = { streamIndex: stream.index, title: expectation.title };
+      }
       if (track.kind === "source") {
         if (sourceStreams.has(track.sourceTrackNumber)) {
           throw validationError("subtitle_streams", "a source VobSub stream was counted more than once");
@@ -376,7 +392,7 @@ function sourceVobSubStreams(
         if (++searchCount > 1 || !track.forcedOnly) {
           throw validationError("subtitle_streams", "foreign-audio-search VobSub provenance is invalid");
         }
-        validateExpectedVobSubStreams([stream], [expectation]);
+        validateExpectedVobSubStreams([stream], [expectation], missingSearchTitle);
       }
     }
     const sources = expectations.flatMap((source) => {
@@ -384,8 +400,8 @@ function sourceVobSubStreams(
       return stream ? [stream] : [];
     });
     // Exact source coverage is checked independently of derived search tracks.
-    validateExpectedVobSubStreams(sources, expectations);
-    return sources;
+    validateExpectedVobSubStreams(sources, expectations, missingSearchTitle);
+    return { sourceStreams: sources, missingSearchTitle };
   }
   const foreignAudioSearchStreams = vobSubStreams.filter((stream) => {
     return (
@@ -412,12 +428,14 @@ function sourceVobSubStreams(
       "a source VobSub stream has an unexpected default or forced disposition",
     );
   }
-  return sourceStreams;
+  validateExpectedVobSubStreams(sourceStreams, expectations);
+  return { sourceStreams };
 }
 
 function validateExpectedVobSubStreams(
   sourceStreams: readonly CompleteSubtitleStream[],
   expectations: readonly EncodeOutputVobSubExpectation[] | undefined,
+  missingSearchTitle?: MissingSearchTitle,
 ): void {
   if (expectations === undefined) {
     return;
@@ -461,7 +479,14 @@ function validateExpectedVobSubStreams(
       continue;
     }
     const expectedTitle = expectation.title?.trim().toLowerCase() ?? null;
-    const actualTitle = sourceStreams[position]!.tags.title;
+    const stream = sourceStreams[position]!;
+    const actualTitle = stream.tags.title;
+    if (
+      actualTitle === undefined && missingSearchTitle?.streamIndex === stream.index &&
+      missingSearchTitle.title === expectation.title
+    ) {
+      continue;
+    }
     const normalizedActualTitle =
       typeof actualTitle === "string" ? actualTitle.trim().toLowerCase() : null;
     if (normalizedActualTitle !== expectedTitle) {
@@ -584,7 +609,7 @@ async function validateSubtitleStreams({
   subtitlePacketTimeoutMs: number;
   timeoutMs: number;
 }): Promise<void> {
-  let removedEmptyStreams = false;
+  let repairedSubtitles = false;
   let expectedVobSubStreams = expectations.expectedVobSubStreams;
   let vobSubProvenance = expectations.vobSubProvenance;
   while (true) {
@@ -616,13 +641,13 @@ async function validateSubtitleStreams({
       "subtitle_streams",
     );
     const subtitleStreams = validatedSubtitleStreams(subtitleProbe);
-    const sourceStreams = sourceVobSubStreams(
+    const { sourceStreams, missingSearchTitle } = validateVobSubStreamMapping(
       subtitleStreams,
       expectedVobSubStreams,
       vobSubProvenance,
       expectations.expectedVobSubStreams,
+      !repairedSubtitles,
     );
-    validateExpectedVobSubStreams(sourceStreams, expectedVobSubStreams);
     const vobSubIndexes = new Set(
       subtitleStreams
         .filter((stream) => stream.codec_name === "dvd_subtitle")
@@ -668,10 +693,16 @@ async function validateSubtitleStreams({
       packetProbe,
       vobSubIndexes,
     );
-    if (emptyIndexes.size === 0) {
+    if (missingSearchTitle !== undefined && emptyIndexes.has(missingSearchTitle.streamIndex)) {
+      throw validationError(
+        "subtitle_packets",
+        "VobSub search result with a missing title has no packets",
+      );
+    }
+    if (emptyIndexes.size === 0 && missingSearchTitle === undefined) {
       return;
     }
-    if (removedEmptyStreams) {
+    if (repairedSubtitles) {
       throw validationError(
         "subtitle_cleanup",
         "subtitle cleanup left an empty VobSub stream",
@@ -689,14 +720,17 @@ async function validateSubtitleStreams({
       (_, position) => !emptyIndexes.has(vobSubStreams[position]!.index),
     );
     try {
-      const completion = await repairer.removeEmptyVobSubStreams({
+      const completion = await repairer.repairVobSubStreams({
         emptyStreamIndexes: [...emptyIndexes],
         outputPath,
-        retainedSubtitleDispositions: subtitleStreams
+        retainedSubtitles: subtitleStreams
           .filter((stream) => !emptyIndexes.has(stream.index))
           .map((stream) => ({
             default: stream.disposition.default === 1,
             forced: stream.disposition.forced === 1,
+            ...(missingSearchTitle?.streamIndex === stream.index
+              ? { restoreTitle: missingSearchTitle.title }
+              : {}),
           })),
         signal,
         timeoutMs: subtitlePacketTimeoutMs,
@@ -704,10 +738,10 @@ async function validateSubtitleStreams({
       if (completion !== undefined) onRepairCompleted(completion);
     } catch (error) {
       signal.throwIfAborted();
-      throw new EncodeOutputValidationError(`subtitle cleanup failed: ${normalizeToolError(error)}`,
+      throw new EncodeOutputValidationError(`subtitle repair failed: ${normalizeToolError(error)}`,
         { kind: "validation_check", check: "subtitle_cleanup" }, error instanceof EncodeOutputValidationError && error.retentionSafe);
     }
-    removedEmptyStreams = true;
+    repairedSubtitles = true;
   }
 }
 
@@ -731,7 +765,7 @@ export function createNodeEncodeOutputValidator({
     throw new Error("Encode output validation timeout is invalid");
   }
   const outputRepairer =
-    repairer ?? createNodeEncodeOutputRepairer({ runMediaTool: (request) => runTool(runMediaTool, request, "subtitle cleanup", "subtitle_cleanup") });
+    repairer ?? createNodeEncodeOutputRepairer({ runMediaTool: (request) => runTool(runMediaTool, request, "subtitle repair", "subtitle_cleanup") });
   return {
     async prepareAndValidate(outputPath, signal, expectations = {}): Promise<EncodeOutputValidationEvidence> {
       signal.throwIfAborted();

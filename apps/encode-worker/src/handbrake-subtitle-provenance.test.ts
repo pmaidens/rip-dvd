@@ -24,7 +24,7 @@ describe("HandBrake subtitle provenance", () => {
 
   it("counts the all-forced source selected by search exactly once in its new output position", () => {
     expect(parse(subtitleLog({ search: true, reused: true }))).toEqual([
-      { sourceTrackNumber: 2, kind: "source", default: true, forcedOnly: true },
+      { sourceTrackNumber: 2, kind: "source", selectedBySearch: true, default: true, forcedOnly: true },
       { sourceTrackNumber: 1, kind: "source", default: false, forcedOnly: false },
     ]);
   });
@@ -49,7 +49,7 @@ describe("HandBrake subtitle provenance", () => {
 
   it("keeps a filtered search result separate from both complete sources", () => {
     expect(parse(subtitleLog({ search: true }))).toEqual([
-      { sourceTrackNumber: 2, kind: "foreign_audio_search", default: true, forcedOnly: true },
+      { sourceTrackNumber: 2, kind: "foreign_audio_search", selectedBySearch: true, default: true, forcedOnly: true },
       { sourceTrackNumber: 1, kind: "source", default: false, forcedOnly: false },
       { sourceTrackNumber: 2, kind: "source", default: false, forcedOnly: false },
     ]);
@@ -57,7 +57,7 @@ describe("HandBrake subtitle provenance", () => {
 
   it("recognizes a complete reused source when search disables the forced-only filter", () => {
     expect(parse(subtitleLog({ search: true, noForcedHits: true }))[0]).toEqual(
-      { sourceTrackNumber: 2, kind: "source", default: true, forcedOnly: false },
+      { sourceTrackNumber: 2, kind: "source", selectedBySearch: true, default: true, forcedOnly: false },
     );
   });
 

@@ -169,7 +169,7 @@ describe("encode output validation", () => {
     ];
     const parser = createHandBrakeSubtitleProvenanceParser();
     parser.push(subtitleLog({ search: true, reused }));
-    const repairer = { removeEmptyVobSubStreams: vi.fn(async () => {}) };
+    const repairer = { repairVobSubStreams: vi.fn(async () => {}) };
     const runMediaTool = createMediaToolRunner({
       subtitleStreams: [
         { index: 2, codec_name: "dvd_subtitle", disposition: { default: 1, forced: 1 }, tags: { language: "eng" } },
@@ -182,7 +182,7 @@ describe("encode output validation", () => {
       expectedVobSubStreams,
       vobSubProvenance: parser.finish(expectedVobSubStreams),
     })).resolves.toMatchObject({ policyVersion: "encode-output-validation-v1", decode: { completed: true } });
-    expect(repairer.removeEmptyVobSubStreams).not.toHaveBeenCalled();
+    expect(repairer.repairVobSubStreams).not.toHaveBeenCalled();
     expect(runMediaTool).toHaveBeenCalledWith(expect.objectContaining({
       arguments_: expect.arrayContaining(["-count_packets"]),
     }));
@@ -190,7 +190,7 @@ describe("encode output validation", () => {
 
   it.each([
     { name: "language", language: "fra", title: "Commentary", defaultFlag: 1, forcedFlag: 1, error: "source VobSub stream 2 has language" },
-    { name: "title", language: "eng", title: undefined, defaultFlag: 1, forcedFlag: 1, error: "source VobSub stream 2 has title" },
+    { name: "title", language: "eng", title: "Wrong", defaultFlag: 1, forcedFlag: 1, error: "source VobSub stream 2 has title Wrong" },
     { name: "default flag", language: "eng", title: "Commentary", defaultFlag: 0, forcedFlag: 1, error: "disposition inconsistent" },
     { name: "forced flag", language: "eng", title: "Commentary", defaultFlag: 1, forcedFlag: 0, error: "disposition inconsistent" },
   ])("rejects incorrect $name on a source reused by search", async ({ language, title, defaultFlag, forcedFlag, error }) => {
@@ -210,6 +210,60 @@ describe("encode output validation", () => {
       expectedVobSubStreams,
       vobSubProvenance: parser.finish(expectedVobSubStreams),
     })).rejects.toThrow(error);
+  });
+
+  it.each([
+    { name: "a complete search result" },
+    { name: "a partial search result alongside empty-stream cleanup", partial: true },
+    { name: "an incomplete packet probe", packetMissing: true, error: "subtitle packet probe returned an invalid result" },
+    { name: "an empty complete search result", searchTrackEmpty: true, error: "VobSub search result with a missing title has no packets" },
+    { name: "an empty partial search result", partial: true, searchTrackEmpty: true, error: "VobSub search result with a missing title has no packets" },
+    { name: "a missing title on the ordinary copy", partial: true, ordinaryTitleMissing: true, error: "source VobSub stream 2 has title undefined" },
+    { name: "a missing title after remux", remuxTitleMissing: true, error: "source VobSub stream 2 has title undefined" },
+  ])("checks title restoration with $name", async ({ partial, packetMissing, searchTrackEmpty, ordinaryTitleMissing, remuxTitleMissing, error }) => {
+    const title = "Closed Caption, Large Type";
+    const expectedVobSubStreams = [
+      { languageCode: "eng", sourceTrackNumber: 1, title: null },
+      { languageCode: "eng", sourceTrackNumber: 2, title },
+    ];
+    const parser = createHandBrakeSubtitleProvenanceParser();
+    parser.push(subtitleLog({ search: true, noForcedHits: !partial, defaultTrack: false }));
+    const vobSubProvenance = parser.finish(expectedVobSubStreams);
+    const stream = (index: number, streamTitle?: string) => ({
+      index, codec_name: "dvd_subtitle", disposition: { default: 0, forced: 0 },
+      tags: { language: "eng", ...(streamTitle === undefined ? {} : { title: streamTitle }) },
+    });
+    let repaired = false;
+    const repairer = { repairVobSubStreams: vi.fn(async () => { repaired = true; }) };
+    const emptyIndexes = new Set<number>();
+    if (partial) emptyIndexes.add(8);
+    if (searchTrackEmpty) emptyIndexes.add(6);
+    const originalStreams = [stream(6), stream(8), ...(partial ? [stream(9, ordinaryTitleMissing ? undefined : title)] : [])];
+    const validator = createNodeEncodeOutputValidator({ repairer, runMediaTool: (request) => {
+      const subtitleStreams = repaired
+        ? originalStreams.filter(({ index }) => !emptyIndexes.has(index)).map(({ index, tags }, position) =>
+          stream(position + 2, index === 6 && !remuxTitleMissing ? title : tags.title))
+        : originalStreams;
+      const subtitlePacketStreams = subtitleStreams.filter(({ index }) => !packetMissing || index !== 6)
+        .map(({ index, codec_name }) => ({ index, codec_name, nb_read_packets: emptyIndexes.has(index) ? "0" : "4" }));
+      return createMediaToolRunner({ subtitleStreams, subtitlePacketStreams })(request);
+    } });
+    const validation = validator.prepareAndValidate("/media/synthetic.mkv", new AbortController().signal,
+      { expectedVobSubStreams, vobSubProvenance });
+    if (error) {
+      await expect(validation).rejects.toThrow(error);
+    } else {
+      await expect(validation).resolves.toMatchObject({ decode: { completed: true } });
+    }
+
+    if (packetMissing || ordinaryTitleMissing || searchTrackEmpty) {
+      expect(repairer.repairVobSubStreams).not.toHaveBeenCalled();
+    } else {
+      expect(repairer.repairVobSubStreams).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        emptyStreamIndexes: partial ? [8] : [],
+        retainedSubtitles: [{ default: false, forced: false, restoreTitle: title }, { default: false, forced: false }],
+      }));
+    }
   });
 
   it("matches source metadata by identity after search reorders a named source", async () => {
@@ -259,7 +313,7 @@ describe("encode output validation", () => {
     const parser = createHandBrakeSubtitleProvenanceParser();
     parser.push(subtitleLog({ search: true, noForcedHits: true }));
     let cleaned = false;
-    const repairer = { removeEmptyVobSubStreams: vi.fn(async () => { cleaned = true; }) };
+    const repairer = { repairVobSubStreams: vi.fn(async () => { cleaned = true; }) };
     const validator = createNodeEncodeOutputValidator({
       repairer,
       runMediaTool: async (request) => createMediaToolRunner({
@@ -286,9 +340,9 @@ describe("encode output validation", () => {
     } else {
       await expect(validation).resolves.toMatchObject({ policyVersion: "encode-output-validation-v1", decode: { completed: true } });
     }
-    expect(repairer.removeEmptyVobSubStreams).toHaveBeenCalledWith(expect.objectContaining({
+    expect(repairer.repairVobSubStreams).toHaveBeenCalledWith(expect.objectContaining({
       emptyStreamIndexes: [8],
-      retainedSubtitleDispositions: [{ default: true, forced: true }],
+      retainedSubtitles: [{ default: true, forced: true }],
     }));
     expect(expectedVobSubStreams).toEqual(originalExpectations);
   });
@@ -308,7 +362,7 @@ describe("encode output validation", () => {
     ];
     const emptyIndex = empty === "derived" ? 6 : 9;
     let cleaned = false;
-    const repairer = { removeEmptyVobSubStreams: vi.fn(async () => { cleaned = true; }) };
+    const repairer = { repairVobSubStreams: vi.fn(async () => { cleaned = true; }) };
     const validator = createNodeEncodeOutputValidator({ repairer, runMediaTool: (request) => {
       const streams = cleaned ? original.filter((stream) => stream.index !== emptyIndex)
         .map((stream, position) => ({ ...stream, index: position + 2 })) : original;
@@ -319,8 +373,8 @@ describe("encode output validation", () => {
     await expect(validator.prepareAndValidate("/media/synthetic.mkv", new AbortController().signal, {
       expectedVobSubStreams, vobSubProvenance: provenance,
     })).resolves.toMatchObject({ decode: { completed: true } });
-    expect(repairer.removeEmptyVobSubStreams).toHaveBeenCalledWith(expect.objectContaining({
-      emptyStreamIndexes: [emptyIndex], retainedSubtitleDispositions: [
+    expect(repairer.repairVobSubStreams).toHaveBeenCalledWith(expect.objectContaining({
+      emptyStreamIndexes: [emptyIndex], retainedSubtitles: [
         { default: false, forced: false }, { default: false, forced: false },
       ],
     }));
@@ -740,7 +794,7 @@ describe("encode output validation", () => {
       ],
     });
     const repairer = {
-      removeEmptyVobSubStreams: vi.fn(async () => {
+      repairVobSubStreams: vi.fn(async () => {
         throw new Error("Unexpected repair");
       }),
     };
@@ -751,7 +805,7 @@ describe("encode output validation", () => {
       expectedVobSubStreams,
     })).resolves.toMatchObject({ policyVersion: "encode-output-validation-v1", decode: { completed: true } });
 
-    expect(repairer.removeEmptyVobSubStreams).not.toHaveBeenCalled();
+    expect(repairer.repairVobSubStreams).not.toHaveBeenCalled();
     expect(runMediaTool).toHaveBeenCalledWith(expect.objectContaining({
       arguments_: expect.arrayContaining(["-count_packets"]),
     }));
@@ -852,7 +906,7 @@ describe("encode output validation", () => {
 
   it("rejects a packet probe that omits a declared VobSub stream", async () => {
     const repairer = {
-      removeEmptyVobSubStreams: vi.fn(async () => {}),
+      repairVobSubStreams: vi.fn(async () => {}),
     };
     const validator = createNodeEncodeOutputValidator({
       repairer,
@@ -864,7 +918,7 @@ describe("encode output validation", () => {
     ).rejects.toThrow(
       "Encode output validation failed: subtitle packet probe returned an invalid result",
     );
-    expect(repairer.removeEmptyVobSubStreams).not.toHaveBeenCalled();
+    expect(repairer.repairVobSubStreams).not.toHaveBeenCalled();
   });
 
   it("removes packetless forced variants before accepting useful VobSub streams", async () => {
@@ -925,7 +979,7 @@ describe("encode output validation", () => {
       return originalRunner(request);
     });
     const repairer = {
-      removeEmptyVobSubStreams: vi.fn(async () => {
+      repairVobSubStreams: vi.fn(async () => {
         remuxed = true;
       }),
     };
@@ -945,10 +999,10 @@ describe("encode output validation", () => {
       ),
     ).resolves.toMatchObject({ policyVersion: "encode-output-validation-v1", decode: { completed: true } });
 
-    expect(repairer.removeEmptyVobSubStreams).toHaveBeenCalledWith({
+    expect(repairer.repairVobSubStreams).toHaveBeenCalledWith({
       emptyStreamIndexes: [9, 10, 11, 12, 13, 14],
       outputPath: "/media/subtitled.mkv",
-      retainedSubtitleDispositions: [
+      retainedSubtitles: [
         { default: true, forced: true },
         ...Array.from({ length: 5 }, () => ({
           default: false,
@@ -1015,7 +1069,7 @@ describe("encode output validation", () => {
       ...(afterFault === "empty" ? { subtitlePacketStreams: [{ index: 2, codec_name: "dvd_subtitle", nb_read_packets: "0" }] } : {}),
     });
     let cleaned = false;
-    const repairer = { removeEmptyVobSubStreams: vi.fn(async () => { cleaned = true; }) };
+    const repairer = { repairVobSubStreams: vi.fn(async () => { cleaned = true; }) };
     const validator = createNodeEncodeOutputValidator({
       repairer, runMediaTool: (request) => (cleaned ? cleanedRunner : originalRunner)(request),
     });
@@ -1025,9 +1079,9 @@ describe("encode output validation", () => {
     const result = validator.prepareAndValidate("/media/bonus.mkv", new AbortController().signal, expectations);
     if (failure) await expect(result).rejects.toThrow(failure);
     else await expect(result).resolves.toMatchObject({ policyVersion: "encode-output-validation-v1", decode: { completed: true } });
-    expect(repairer.removeEmptyVobSubStreams).toHaveBeenCalledTimes(failure && !afterFault ? 0 : 1);
-    if (cleaned) expect(repairer.removeEmptyVobSubStreams).toHaveBeenCalledWith(expect.objectContaining({
-      emptyStreamIndexes: [2], retainedSubtitleDispositions: [{ default: false, forced: false }],
+    expect(repairer.repairVobSubStreams).toHaveBeenCalledTimes(failure && !afterFault ? 0 : 1);
+    if (cleaned) expect(repairer.repairVobSubStreams).toHaveBeenCalledWith(expect.objectContaining({
+      emptyStreamIndexes: [2], retainedSubtitles: [{ default: false, forced: false }],
     }));
     expect(expectations.expectedVobSubStreams).toHaveLength(2);
   });

@@ -5,22 +5,23 @@ import { requireNonEmptyRegularEncodeOutput, sameEncodeOutputMutationSnapshot, s
 import { fingerprintCompletedEncodeOutput, type EncodeOutputRepairCompletion } from "./encode-output-completion.js";
 import type { MediaToolRunner } from "./encode-output-validator.js";
 
-export interface RetainedSubtitleDisposition {
+export interface RetainedSubtitle {
   default: boolean;
   forced: boolean;
+  restoreTitle?: string;
 }
 
-export interface RemoveEmptyVobSubStreamsRequest {
+export interface RepairVobSubStreamsRequest {
   emptyStreamIndexes: readonly number[];
   outputPath: string;
-  retainedSubtitleDispositions: readonly RetainedSubtitleDisposition[];
+  retainedSubtitles: readonly RetainedSubtitle[];
   signal: AbortSignal;
   timeoutMs: number;
 }
 
 export interface EncodeOutputRepairer {
-  removeEmptyVobSubStreams(
-    request: RemoveEmptyVobSubStreamsRequest,
+  repairVobSubStreams(
+    request: RepairVobSubStreamsRequest,
   ): Promise<EncodeOutputRepairCompletion | void>;
 }
 
@@ -35,13 +36,13 @@ async function replaceNodeEncodeOutput(
 ): Promise<void> {
   await requireNonEmptyRegularEncodeOutput(
     replacementPath,
-    "subtitle cleanup did not produce a regular output file",
+    "subtitle repair did not produce a regular output file",
   );
   await rename(replacementPath, outputPath);
 }
 
 function copiedSubtitleDisposition(
-  disposition: RetainedSubtitleDisposition,
+  disposition: RetainedSubtitle,
 ): string {
   return `${disposition.default ? "+default" : "-default"}${
     disposition.forced ? "+forced" : "-forced"
@@ -56,17 +57,17 @@ export function createNodeEncodeOutputRepairer({
   runMediaTool: MediaToolRunner;
 }): EncodeOutputRepairer {
   return {
-    async removeEmptyVobSubStreams({
+    async repairVobSubStreams({
       emptyStreamIndexes,
       outputPath,
-      retainedSubtitleDispositions,
+      retainedSubtitles,
       signal,
       timeoutMs,
     }) {
       const replacementPath =
         `${outputPath}.${randomUUID()}.rip-dvd-subtitle-remux`;
       try {
-        const source = await requireNonEmptyRegularEncodeOutput(outputPath, "subtitle cleanup source is incomplete");
+        const source = await requireNonEmptyRegularEncodeOutput(outputPath, "subtitle repair source is incomplete");
         await runMediaTool({
           arguments_: [
             "-nostdin",
@@ -84,9 +85,12 @@ export function createNodeEncodeOutputRepairer({
             "0",
             "-map_chapters",
             "0",
-            ...retainedSubtitleDispositions.flatMap((disposition, position) => [
+            ...retainedSubtitles.flatMap((subtitle, position) => [
               `-disposition:s:${position}`,
-              copiedSubtitleDisposition(disposition),
+              copiedSubtitleDisposition(subtitle),
+              ...(subtitle.restoreTitle === undefined
+                ? []
+                : [`-metadata:s:s:${position}`, `title=${subtitle.restoreTitle}`]),
             ]),
             "-f",
             "matroska",
@@ -100,11 +104,11 @@ export function createNodeEncodeOutputRepairer({
         const completed = await fingerprintCompletedEncodeOutput(replacementPath, signal);
         if (!sameEncodeOutputMutationSnapshot(source, await lstat(outputPath)) ||
             !sameEncodeOutputMutationSnapshot(completed.metadata, await lstat(replacementPath))) {
-          throw new Error("subtitle cleanup input or output changed before replacement");
+          throw new Error("subtitle repair input or output changed before replacement");
         }
         await replaceOutput(replacementPath, outputPath);
         const output = await lstat(outputPath);
-        if (!sameEncodeOutputAuthoritySnapshot(completed.metadata, output)) throw new Error("subtitle cleanup output changed during replacement");
+        if (!sameEncodeOutputAuthoritySnapshot(completed.metadata, output)) throw new Error("subtitle repair output changed during replacement");
         return { source, output, sha256: completed.sha256 };
       } finally {
         await unlink(replacementPath).catch(() => {});
