@@ -14,14 +14,19 @@ import {
 import { EncodeOutputValidationError } from "../src/encode-output-validator.js";
 import { pollEncodeWorker, type HandBrakeRunRequest } from "../src/encode-worker.js";
 
-it.each(["passes validation", "fails validation", "changes during the subtitle scan"] as const)(
+it.each(["passes validation", "fails validation", "changes during the subtitle scan", "uses an unaffected chapter"] as const)(
   "retains saved rescue claim provenance when the encode %s", async (scenario) => {
     const cli = createOperatorWorkflowFixture();
     const access = cli.openAccess();
     try {
       const { id, archivePath, bytes, evidence, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
-      const completed = completeSyntheticSavedRescueCatalog(access, movie);
-      writeSyntheticSavedRescueInspector(cli.operatorHostPath);
+      const unaffected = scenario === "uses an unaffected chapter";
+      const completed = completeSyntheticSavedRescueCatalog(access, movie, unaffected);
+      const clean = { complete: true, ranges: [{ startLba: 0, sectorCount: 1 }] };
+      const missing = { complete: true, ranges: [{ startLba: 1, sectorCount: 1 }] };
+      writeSyntheticSavedRescueInspector(cli.operatorHostPath, unaffected ? {
+        sourceMaps: [{ navigation: clean, chapters: [clean, missing] }],
+      } : undefined);
       vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
       const review = async (input: unknown, key: string) => {
         const preview = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(input));
@@ -33,9 +38,9 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         return commit.result;
       };
       await review({ action: "record_saved_rescue", evidence }, "synthetic-worker-rescue");
-      const binding = access.archivePlayback.read(id).items.find(({ mapping }) => mapping.role === "main_feature")!;
-      const { decision } = await review({ action: "accept_saved_rescue_title_damage", mappingId: binding.mapping.mappingId,
-        operator: "Synthetic Operator" }, "synthetic-worker-accept") as { decision: { id: string } };
+      const binding = access.archivePlayback.read(id).items.find(({ playback }) => playback?.titleNumber === 1)!;
+      const decision = unaffected ? null : (await review({ action: "accept_saved_rescue_title_damage", mappingId: binding.mapping.mappingId,
+        operator: "Synthetic Operator" }, "synthetic-worker-accept") as { decision: { id: string } }).decision;
       const profile = access.encodingProfiles.create({ key: "synthetic-rescue-worker", displayName: "Synthetic DVD",
         mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
       const pair = ["--binding-id", binding.id, "--completed-revision-id", completed.id, "--encoding-profile-id", profile.id];
@@ -57,13 +62,14 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         expect(child.stdout).toEqual(bytes);
       };
       const runner = { run: vi.fn(async (request: HandBrakeRunRequest) => {
-        expect(request.arguments_).toEqual(expect.arrayContaining(["--no-dvdnav", "--title", "--angle", "--chapters", "1-2"]));
+        expect(request.arguments_).toEqual(expect.arrayContaining(["--no-dvdnav", "--title", "--angle", "--chapters",
+          unaffected ? "1-1" : "1-2"]));
         assertDescriptor(request.arguments_[request.arguments_.indexOf("-i") + 1]!, request.sourceOwnershipDescriptor);
         request.onStderr?.("[00:00:00] Starting Task: Encoding Pass\n[00:00:00] job configuration:\n");
         writeFileSync(request.outputPath, "synthetic complete Encode Output", { flag: "wx" });
       }) };
       const prepareAndValidate = vi.fn(async (_path, _signal, expectations) => {
-        expect(expectations).toMatchObject({ expectedDurationSeconds: 2500 });
+        expect(expectations?.expectedDurationSeconds).toBe(unaffected ? undefined : 2500);
         if (scenario === "fails validation") {
           throw new EncodeOutputValidationError("Synthetic short Encode Output",
             { kind: "duration", expectedSeconds: 2500, observedSeconds: 10 });
@@ -71,9 +77,10 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         return { ...syntheticOutputValidation, duration: { expectedSeconds: 2500, minimumRatio: 0.98, observedSeconds: 2500 } };
       });
       await pollEncodeWorker({ ...cli, access, concurrency: 1, log: () => {}, runner, signal: new AbortController().signal,
-        subtitleScanner: { scan: async (path, title, _signal, descriptor) => {
+        subtitleScanner: { scan: async (path, title, _signal, descriptor, previewMode) => {
           expect(title).toBe(1);
           assertDescriptor(path, descriptor);
+          expect(previewMode).toBe(unaffected ? "encode_default" : undefined);
           if (scenario === "changes during the subtitle scan") writeFileSync(archivePath, Buffer.alloc(bytes.length, 7));
           return [];
         } },
@@ -87,14 +94,15 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         expect(prepareAndValidate, JSON.stringify(access.encodeJobs.listFailureReports([jobId]))).toHaveBeenCalledOnce();
       }
       const listed = await cli.run(["inspect", "encode-jobs", jobId]);
-      expect(listed).toMatchObject({ exitCode: 0, result: { item: { status: scenario === "passes validation" ? "completed" : "failed" } } });
+      const passed = unaffected || scenario === "passes validation";
+      expect(listed).toMatchObject({ exitCode: 0, result: { item: { status: passed ? "completed" : "failed" } } });
       if (scenario === "changes during the subtitle scan") return;
-      const identity = scenario === "passes validation" ? encodeOutputArtifactIdentity(jobId) :
+      const identity = passed ? encodeOutputArtifactIdentity(jobId) :
         (listed.result as { item: { encodeOutputArtifacts: [{ identity: string }] } }).item.encodeOutputArtifacts[0].identity;
       expect(await cli.run(["encode-output", "inspect", identity], undefined, undefined, {
         encodeOutputMediaProbe: async () => ({ durationSeconds: 10, streams: [] }),
       })).toMatchObject({ exitCode: 0, result: { artifact: {
-        validation: { result: scenario === "passes validation" ? "passed" : "failed" },
+        validation: { result: passed ? "passed" : "failed" },
         provenance: { sourceSnapshot: { source: { acceptance: decision } } },
       } } });
       if (scenario === "fails validation") {

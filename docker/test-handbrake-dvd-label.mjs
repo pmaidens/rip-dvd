@@ -120,16 +120,54 @@ try {
   });
 
   // The first VOBU now claims payload in the second chapter despite intact IFO
-  // bounds. Retain both physical ranges and leave only that chapter incomplete.
+  // bounds. Retain the identified NAV sector and the unaffected chapter.
   const inconsistentNav = Buffer.from(original);
   inconsistentNav.writeUInt32BE(firstChapterBlocks, vobRange.startLba * 2048 + 1039);
   const inconsistentNavPath = join(directory, "inconsistent-nav.iso");
   writeFileSync(inconsistentNavPath, inconsistentNav);
   const [, inconsistentPath] = inspectRescue(inconsistentNavPath);
   assert.deepEqual(JSON.parse(inconsistentPath.slice("SAVED_DVD_RESCUE_PATH ".length)).sourceMap.chapters, [
-    { complete: false, ranges: [firstChapter] },
+    { complete: false, ranges: [{ startLba: firstChapter.startLba, sectorCount: 1 }] },
     { complete: true, ranges: [secondChapter] },
   ]);
+
+  // A fallback pointer to the next VOBU cannot rescue a premature primary
+  // end-of-cell marker. HandBrake advances to the next cell in that case.
+  const earlyEnd = Buffer.from(original);
+  const navOffset = vobRange.startLba * 2048;
+  const firstVobuBlocks = earlyEnd.readUInt32BE(navOffset + 1039) + 1;
+  assert.ok(firstVobuBlocks < firstChapterBlocks);
+  earlyEnd.writeUInt32BE(0x80000000 + firstVobuBlocks, navOffset + 1265); // DSI next_video
+  earlyEnd.writeUInt32BE(0x3fffffff, navOffset + 1345); // DSI next_vobu
+  const earlyEndPath = join(directory, "early-cell-end.iso");
+  writeFileSync(earlyEndPath, earlyEnd);
+  const [, earlyEndResult] = inspectRescue(earlyEndPath);
+  assert.deepEqual(JSON.parse(earlyEndResult.slice("SAVED_DVD_RESCUE_PATH ".length)).sourceMap.chapters, [
+    { complete: false, ranges: [{ startLba: firstChapter.startLba, sectorCount: firstVobuBlocks }] },
+    { complete: true, ranges: [secondChapter] },
+  ]);
+
+  // Check the same title scan as the worker uses when only the first chapter
+  // can be read. Subtitle expectations still come from HandBrake's inventory.
+  const damagedLaterChapter = Buffer.from(original);
+  damagedLaterChapter.fill(0, secondChapter.startLba * 2048,
+    (secondChapter.startLba + secondChapter.sectorCount) * 2048);
+  const damagedLaterPath = join(directory, "damaged-later-chapter.iso");
+  writeFileSync(damagedLaterPath, damagedLaterChapter);
+  const [, damagedLaterResult] = inspectRescue(damagedLaterPath);
+  assert.deepEqual(JSON.parse(damagedLaterResult.slice("SAVED_DVD_RESCUE_PATH ".length)).sourceMap.chapters, [
+    { complete: true, ranges: [firstChapter] },
+    { complete: false, ranges: [{ startLba: secondChapter.startLba, sectorCount: 1 }] },
+  ]);
+  const { nodeDvdSubtitleScanner } = await import("/app/apps/encode-worker/dist/dvd-subtitle-scanner.js");
+  const signal = new AbortController().signal;
+  const descriptor = openSync(damagedLaterPath, "r");
+  try {
+    assert.deepEqual(await nodeDvdSubtitleScanner.scan("/proc/self/fd/3", 1, signal, descriptor, "encode_default"),
+      [{ languageCode: "fra", sourceTrackNumber: 1, title: null }]);
+  } finally {
+    closeSync(descriptor);
+  }
 
   // Damage both generated copies of the title-set IFO while retaining the VMG
   // title table so the inspector can report a reason for the specific title.
@@ -171,9 +209,6 @@ try {
     assert.equal(title.SubtitleList[0].LanguageCode, "fra");
     assert.equal(title.SubtitleList[0].SourceName, "VOBSUB");
     assert.equal(title.SubtitleList[0].Format, "bitmap");
-    const { nodeDvdSubtitleScanner } = await import(
-      "/app/apps/encode-worker/dist/dvd-subtitle-scanner.js"
-    );
     const expectedVobSubStreams = await nodeDvdSubtitleScanner.scan(path, 1, new AbortController().signal);
     assert.deepEqual(expectedVobSubStreams, [{ languageCode: "fra", sourceTrackNumber: 1, title: null }],
       "worker must receive the complete subtitle expectation");
@@ -184,7 +219,7 @@ try {
       try {
         assert.deepEqual(await nodeDvdSubtitleScanner.scan(source, 1, new AbortController().signal, descriptor),
           expectedVobSubStreams, "the worker scan must accept the verified ISO descriptor");
-        run("/usr/local/bin/rip-dvd-handbrake", ["--no-dvdnav", "-i", source, "-t", "1", "--angle", "1", "--chapters", "1-1",
+        run("/usr/local/bin/rip-dvd-handbrake", ["--no-dvdnav", "-i", source, "-t", "1", "--angle", "1", "--chapters", "1-2",
           "-o", output, "-f", "av_mkv", "-e", "x264", "--encoder-preset", "ultrafast",
           "-q", "30", "-a", "1", "-E", "av_aac", "-s", "1", "--subtitle-burned=none"],
         { stdio: ["ignore", "pipe", "pipe", descriptor] });

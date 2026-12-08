@@ -272,7 +272,10 @@ Use its `expectedSourceDecision` JSON with `--source-decision` when enqueueing
 or requeueing. Enqueue, requeue, and worker claim check the current Catalog
 binding, saved source, and eligibility. Claim verifies the ISO checksum.
 The worker passes the verified ISO descriptor to the subtitle scan and
-encode and checks the file throughout the read. Output inspection retains
+encode and checks the file throughout the read. For unaffected chapter
+ranges, the subtitle scan uses the same preview count as the encode so a
+single preview outside the selection cannot prevent it from starting.
+Output inspection retains
 the source evidence, playback selection, and any acceptance separately from validation.
 Complete validation failures follow the existing failed-output Keep rules.
 

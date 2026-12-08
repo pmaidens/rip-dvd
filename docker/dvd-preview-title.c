@@ -133,6 +133,7 @@ struct vob_layout {
     unsigned part_count;
     struct vob_part parts[9];
 };
+struct cell_source { uint32_t end; int complete; };
 
 /* The image backend in libdvdread addresses a title's concatenated VOBs
  * linearly from the first VOB. Check those addresses against the UDF block
@@ -220,30 +221,55 @@ static int has_vobu_address(uint32_t address) {
 /* A cell's IFO span is a candidate map. HandBrake uses the NAV pack's
  * addresses and payload length, so require a bounded, contiguous VOBU walk
  * with the same cell identity before certifying the map. */
-static int verify_cell_navigation(dvd_file_t *vobs, const cell_playback_t *cell,
-                                  const cell_position_t *position, unsigned *remaining_nav_packs) {
+static struct cell_source verify_cell_navigation(dvd_file_t *vobs, const cell_playback_t *cell,
+                                                 const cell_position_t *position, uint32_t mapped_end,
+                                                 unsigned *remaining_nav_packs) {
     unsigned char sector[DVD_VIDEO_LB_LEN];
     uint32_t lba = cell->first_sector;
-    while (*remaining_nav_packs) {
+    struct cell_source known = {lba, 0};
+    while (lba < mapped_end && *remaining_nav_packs) {
         (*remaining_nav_packs)--;
+        // The IFO or preceding verified NAV pack identifies this NAV sector
+        // even if its bytes cannot establish the rest of the cell.
+        known.end = lba + 1;
         if (DVDReadBlocks(vobs, (int)lba, 1, sector) != 1 ||
             memcmp(sector, "\x00\x00\x01\xba", 4) ||
             memcmp(sector + 38, "\x00\x00\x01\xbf\x03\xd4\x00", 7) ||
-            memcmp(sector + 1024, "\x00\x00\x01\xbf\x03\xfa\x01", 7)) return 0;
+            memcmp(sector + 1024, "\x00\x00\x01\xbf\x03\xfa\x01", 7)) return known;
         dsi_t dsi;
         navRead_DSI(&dsi, sector + DSI_START_BYTE);
         if (dsi.dsi_gi.nv_pck_lbn != lba || dsi.dsi_gi.vobu_ea > cell->last_sector - lba ||
             dsi.dsi_gi.vobu_ea >= 1024 || dsi.dsi_gi.vobu_vob_idn != position->vob_id_nr ||
             dsi.dsi_gi.vobu_c_idn != position->cell_nr ||
-            has_vobu_address(dsi.vobu_sri.prev_vobu) != (lba != cell->first_sector)) return 0;
+            has_vobu_address(dsi.vobu_sri.prev_vobu) != (lba != cell->first_sector)) return known;
         uint32_t end = lba + dsi.dsi_gi.vobu_ea;
+        known.end = end < mapped_end ? end + 1 : mapped_end;
+        if (end >= mapped_end) return known;
         uint32_t next = dsi.vobu_sri.next_vobu;
-        if (end == cell->last_sector) return lba == cell->last_vobu_start_sector && !has_vobu_address(next);
-        if (!has_vobu_address(next) || (next & 0x40000000u)) next = dsi.vobu_sri.next_video;
-        if (!has_vobu_address(next) || !dsi.dsi_gi.vobu_ea || (next & 0x3fffffffu) != end - lba + 1) return 0;
+        if (end == cell->last_sector) {
+            known.complete = lba == cell->last_vobu_start_sector && !has_vobu_address(next) &&
+                (dsi.dsi_gi.vobu_ea || !has_vobu_address(dsi.vobu_sri.next_video));
+            return known;
+        }
+        // HandBrake advances to the next cell when the primary pointer is
+        // absent or terminal. A fallback pointer cannot extend that cell.
+        if (!has_vobu_address(next)) return known;
+        if (next & 0x40000000u) next = dsi.vobu_sri.next_video;
+        if (!has_vobu_address(next) || !dsi.dsi_gi.vobu_ea || (next & 0x3fffffffu) != end - lba + 1) return known;
         lba = end + 1;
     }
-    return 0;
+    return known;
+}
+
+static uint32_t mapped_cell_end(const struct vob_layout *layout, const cell_playback_t *cell) {
+    uint32_t end = cell->first_sector;
+    for (unsigned index = 0; index < layout->part_count; index++) {
+        struct vob_part part = layout->parts[index];
+        if (part.offset > end) break;
+        uint32_t part_end = part.offset + part.verified;
+        if (part_end > end) end = part_end;
+    }
+    return end <= cell->last_sector ? end : cell->last_sector + 1;
 }
 
 static void print_source_map(dvd_reader_t *dvd, udfread *udf, dvd_file_t *vobs, struct title_path path,
@@ -260,23 +286,12 @@ static void print_source_map(dvd_reader_t *dvd, udfread *udf, dvd_file_t *vobs, 
         int complete = 1;
         for (unsigned cell = chapter_first_cell(path, chapter); cell < chapter_first_cell(path, chapter + 1); cell++) {
             const cell_playback_t *playback = &path.pgc->cell_playback[cell];
-            if (playback->interleaved) {
-                complete = 0;
-                continue;
-            }
-            uint32_t first = playback->first_sector, end = playback->last_sector + 1;
-            uint32_t covered = 0;
-            for (unsigned part = 0; part < layout->part_count; part++) {
-                struct vob_part mapped = layout->parts[part];
-                uint32_t start = first > mapped.offset ? first : mapped.offset;
-                uint32_t mapped_end = mapped.offset + mapped.verified;
-                uint32_t stop = end < mapped_end ? end : mapped_end;
-                if (stop <= start || count == 255) continue;
-                print_range((struct source_range){layout->start + start, stop - start}, &count);
-                covered += stop - start;
-            }
-            if (covered != end - first ||
-                !verify_cell_navigation(vobs, playback, &path.pgc->cell_position[cell], remaining_nav_packs)) complete = 0;
+            uint32_t first = playback->first_sector;
+            uint32_t end = mapped_cell_end(layout, playback);
+            struct cell_source known = playback->interleaved ? (struct cell_source){end > first ? first + 1 : first, 0}
+                : verify_cell_navigation(vobs, playback, &path.pgc->cell_position[cell], end, remaining_nav_packs);
+            if (known.end > first) print_range((struct source_range){layout->start + first, known.end - first}, &count);
+            if (!known.complete) complete = 0;
         }
         printf("],\"complete\":%s}", complete && count ? "true" : "false");
     }

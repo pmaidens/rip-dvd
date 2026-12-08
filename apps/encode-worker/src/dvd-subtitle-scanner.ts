@@ -17,6 +17,7 @@ export interface DvdSubtitleScanner {
     titleNumber: number,
     signal: AbortSignal,
     sourceOwnershipDescriptor?: number,
+    previewMode?: "encode_default",
   ): Promise<readonly EncodeOutputVobSubExpectation[]>;
 }
 
@@ -211,6 +212,7 @@ export function createNodeDvdSubtitleScanner({
       titleNumber,
       signal,
       sourceOwnershipDescriptor,
+      previewMode,
     ) {
       signal.throwIfAborted();
       if (
@@ -231,7 +233,7 @@ export function createNodeDvdSubtitleScanner({
             "--json",
             "--title", String(titleNumber),
             "--min-duration", "0",
-            "--previews", "1:0",
+            ...(previewMode === "encode_default" ? [] : ["--previews", "1:0"]),
             "-i", sourcePath,
           ],
           {
