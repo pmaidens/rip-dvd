@@ -134,6 +134,16 @@ struct vob_layout {
     struct vob_part parts[9];
 };
 struct cell_source { uint32_t end; int complete; };
+struct cell_mapping {
+    uint32_t identity, first, last, last_vobu;
+    struct cell_source source;
+};
+/* At most 99 titles with 255 cells apiece can be inspected. */
+#define CELL_MAP_CACHE_SIZE 65536u
+struct rescue_navigation {
+    struct cell_mapping *cells;
+    unsigned remaining_nav_packs;
+};
 
 /* The image backend in libdvdread addresses a title's concatenated VOBs
  * linearly from the first VOB. Check those addresses against the UDF block
@@ -272,9 +282,31 @@ static uint32_t mapped_cell_end(const struct vob_layout *layout, const cell_play
     return end <= cell->last_sector ? end : cell->last_sector + 1;
 }
 
+static struct cell_source map_cell(dvd_file_t *vobs, unsigned vts, const struct vob_layout *layout,
+                                   const cell_playback_t *cell, const cell_position_t *position,
+                                   struct rescue_navigation *navigation) {
+    uint32_t first = cell->first_sector, last = cell->last_sector, last_vobu = cell->last_vobu_start_sector;
+    uint32_t end = mapped_cell_end(layout, cell);
+    if (cell->interleaved) return (struct cell_source){end > first ? first + 1 : first, 0};
+    if (!navigation->cells) return verify_cell_navigation(vobs, cell, position, end, &navigation->remaining_nav_packs);
+    uint32_t identity = (vts << 24) | ((uint32_t)position->vob_id_nr << 8) | position->cell_nr;
+    uint32_t hash = (first * 31u + last) * 31u + last_vobu;
+    hash = (hash * 31u + identity) * 2654435761u;
+    unsigned slot = hash >> 16;
+    while (navigation->cells[slot].identity) {
+        const struct cell_mapping *cached = &navigation->cells[slot];
+        if (cached->identity == identity && cached->first == first && cached->last == last && cached->last_vobu == last_vobu)
+            return cached->source;
+        slot = (slot + 1) % CELL_MAP_CACHE_SIZE;
+    }
+    struct cell_source source = verify_cell_navigation(vobs, cell, position, end, &navigation->remaining_nav_packs);
+    navigation->cells[slot] = (struct cell_mapping){identity, first, last, last_vobu, source};
+    return source;
+}
+
 static void print_source_map(dvd_reader_t *dvd, udfread *udf, dvd_file_t *vobs, struct title_path path,
                              unsigned vts, const struct vob_layout *layout, uint32_t image_blocks,
-                             unsigned *remaining_nav_packs) {
+                             struct rescue_navigation *navigation) {
     printf(",\"sourceMap\":{\"navigation\":{\"ranges\":[");
     unsigned count = 0;
     int manager_complete = print_ifo_ranges(dvd, udf, 0, image_blocks, &count);
@@ -287,9 +319,7 @@ static void print_source_map(dvd_reader_t *dvd, udfread *udf, dvd_file_t *vobs, 
         for (unsigned cell = chapter_first_cell(path, chapter); cell < chapter_first_cell(path, chapter + 1); cell++) {
             const cell_playback_t *playback = &path.pgc->cell_playback[cell];
             uint32_t first = playback->first_sector;
-            uint32_t end = mapped_cell_end(layout, playback);
-            struct cell_source known = playback->interleaved ? (struct cell_source){end > first ? first + 1 : first, 0}
-                : verify_cell_navigation(vobs, playback, &path.pgc->cell_position[cell], end, remaining_nav_packs);
+            struct cell_source known = map_cell(vobs, vts, layout, playback, &path.pgc->cell_position[cell], navigation);
             if (known.end > first) print_range((struct source_range){layout->start + first, known.end - first}, &count);
             if (!known.complete) complete = 0;
         }
@@ -313,7 +343,7 @@ static int inspect_rescue(void) {
         image_blocks = extent.st_size / DVD_VIDEO_LB_LEN;
     struct vob_layout layouts[100] = {{0}};
     int layout_read[100] = {0};
-    unsigned remaining_nav_packs = 250000;
+    struct rescue_navigation navigation = {calloc(CELL_MAP_CACHE_SIZE, sizeof(struct cell_mapping)), 250000};
     ifo_handle_t *manager = dvd ? ifoOpen(dvd, 0) : NULL;
     tt_srpt_t *titles = manager ? manager->tt_srpt : NULL;
     if (!titles || !titles->title || !titles->nr_of_srpts || titles->nr_of_srpts > 99) {
@@ -342,7 +372,7 @@ static int inspect_rescue(void) {
                     layouts[vts] = read_vob_layout(dvd, udf, vts, image_blocks);
                     layout_read[vts] = 1;
                 }
-                print_source_map(dvd, udf, vobs, path, vts, &layouts[vts], image_blocks, &remaining_nav_packs);
+                print_source_map(dvd, udf, vobs, path, vts, &layouts[vts], image_blocks, &navigation);
                 puts("}");
             }
             if (vobs) DVDCloseFile(vobs);
@@ -352,6 +382,7 @@ static int inspect_rescue(void) {
     if (manager) ifoClose(manager);
     if (dvd) DVDClose(dvd);
     if (udf) udfread_close(udf);
+    free(navigation.cells);
     return ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
