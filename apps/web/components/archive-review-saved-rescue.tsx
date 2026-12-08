@@ -9,6 +9,93 @@ import styles from "./disc-intake-details.module.css";
 
 type Rescue = NonNullable<ArchiveReview["rescue"]>;
 type Preview = Extract<ArchiveReviewPreview, { action: "record_saved_rescue" }>;
+type AcceptancePreview = Extract<ArchiveReviewPreview, { action: "accept_saved_rescue_title_damage" }>;
+
+function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
+  api: string;
+  mappings: Extract<Rescue, { state: "verified" }>["mappings"];
+  disabled: boolean;
+  refresh: () => void;
+}) {
+  const [mappingId, setMappingId] = useState("");
+  const [operator, setOperator] = useState("");
+  const [observedPlaybackDamage, setObservedPlaybackDamage] = useState(false);
+  const [review, setReview] = useState<{ preview: AcceptancePreview; key: string } | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const choices = mappings.filter((mapping) => mapping.state === "compatible" && mapping.bindingId !== null &&
+    mapping.blockingReasons.every(({ code }) => code === "TITLE_DAMAGE_REVIEW_REQUIRED"));
+  if (choices.length === 0) return null;
+
+  async function preview() {
+    setPending(true);
+    setReview(null);
+    setError(null);
+    try {
+      const result = await postDecision<AcceptancePreview>(`${api}/preview`, {
+        action: "accept_saved_rescue_title_damage", mappingId, operator, observedPlaybackDamage,
+      });
+      if (result.previewToken === null) {
+        setError(result.blockingReasons.map(({ message }) => message).join(" "));
+      } else {
+        setReview({ preview: result, key: createMutationKey() });
+      }
+    } catch (cause) {
+      setError(cause instanceof DecisionRejection ? cause.message : "Title Damage Acceptance could not be previewed.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function accept() {
+    if (!review) return;
+    const { action, mappingId, operator, observedPlaybackDamage, previewToken } = review.preview;
+    setPending(true);
+    setError(null);
+    try {
+      await postDecision(`${api}/decisions`, {
+        action, mappingId, operator, observedPlaybackDamage, previewToken, acknowledge: true, mutationKey: review.key,
+      });
+      setReview(null);
+      refresh();
+    } catch (cause) {
+      setError(cause instanceof DecisionRejection ? cause.message : "Title Damage Acceptance could not be recorded.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <form className={styles.rescueAcceptance} onSubmit={(event) => { event.preventDefault(); void preview(); }}>
+    <fieldset disabled={disabled || pending || review !== null}>
+      <legend>Title Damage Acceptance</legend>
+      <label>Catalog selection
+        <select value={mappingId} required onChange={(event) => setMappingId(event.target.value)}>
+          <option value="">Choose a selection</option>
+          {choices.map((mapping) => <option key={mapping.mappingId} value={mapping.mappingId}>{mapping.label}</option>)}
+        </select>
+      </label>
+      <label>Operator name
+        <input value={operator} required maxLength={256} onChange={(event) => setOperator(event.target.value)} />
+      </label>
+      <label>
+        <input type="checkbox" checked={observedPlaybackDamage} onChange={(event) => setObservedPlaybackDamage(event.target.checked)} />
+        I observed damage during playback
+      </label>
+      <button type="submit" disabled={!choices.some((choice) => choice.mappingId === mappingId) || !operator.trim()}>Preview acceptance</button>
+    </fieldset>
+    {review?.preview.selection && <>
+      <p>Title {review.preview.selection.titleNumber}, angle {review.preview.selection.effectiveAngle},
+        chapters {review.preview.selection.chapterStart}–{review.preview.selection.chapterEnd}.
+        The full impact of Unrecovered Source on this selection is unknown.</p>
+      <p>Reviewed ISO SHA-256 <code style={{ overflowWrap: "anywhere" }}>{review.preview.evidence?.source.sha256}</code></p>
+      <div className={styles.controls}>
+        <button type="button" disabled={disabled || pending} onClick={() => void accept()}>Accept damage for this selection</button>
+        <button type="button" disabled={pending} onClick={() => setReview(null)}>Cancel acceptance</button>
+      </div>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
 
 export function ArchiveReviewSavedRescue({
   api, rescue, stale, refresh,
@@ -84,11 +171,14 @@ export function ArchiveReviewSavedRescue({
         <h3>Completed Catalog mappings</h3>
         <ul>{rescue.mappings.map((mapping) => <li key={mapping.mappingId}>
           {mapping.label} · {mapping.state === "compatible"
-            ? `Compatible with title ${mapping.titleNumber}, angle ${mapping.effectiveAngle}, chapters ${mapping.chapterStart}–${mapping.chapterEnd}`
+            ? <>{`Compatible with title ${mapping.titleNumber}, angle ${mapping.effectiveAngle}, chapters ${mapping.chapterStart}–${mapping.chapterEnd}`}
+              {mapping.acceptance && <> · Title Damage Acceptance recorded by {mapping.acceptance.operator}</>}</>
             : mapping.reason.message}
         </li>)}</ul>
       </>}
     </>}
+    {rescue.state === "verified" &&
+      <SavedRescueTitleAcceptance api={api} mappings={rescue.mappings} disabled={stale || pending} refresh={refresh} />}
     <label>
       Rescue evidence JSON
       <input type="file" accept=".json,application/json" disabled={stale || pending} onChange={(event) => {

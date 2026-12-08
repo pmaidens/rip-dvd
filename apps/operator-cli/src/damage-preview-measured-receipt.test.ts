@@ -16,6 +16,7 @@ it("does not upgrade an unknown receipt after verified measured location or sour
   const seeded = await publishMeasuredCorrespondenceOutput(fixture);
   try {
     const source = seeded.snapshot.source;
+    if (!source.checkpoint) throw new Error("Expected a checkpoint source");
     const selection = { mode: "ordinary_playback", titleIdentityObservationId: source.titleIdentity.id,
       playbackRange: { startMilliseconds: 0, endMilliseconds: 5_000 }, intervalIndexes: [],
       assessmentIdentity: source.assessment.id, streams: { audio: [128], subtitles: [] }, encodingProfileId: source.profile.id };

@@ -155,7 +155,8 @@ export function readLegacyPlayback(
       .innerJoin(encodeJobs, eq(encodeJobs.id, encodeClaimSnapshots.encodeJobId))
       .where(eq(encodeJobs.discSelectionId, selection.id))
       .orderBy(desc(encodeClaimSnapshots.createdAt)).all().map(({ source }) => source)
-      .filter((source) => source.archive.id === archiveId &&
+      .filter((source): source is import("../encode-claim-snapshot.js").DvdCheckpointEncodeClaimSource =>
+        !source.savedRescue && source.archive.id === archiveId &&
         source.checkpoint.manifestId === checkpoint.currentManifestId &&
         source.checkpoint.manifestDigest === checkpoint.currentManifestDigest &&
         source.selection.id === selection.id && source.selection.mediaItemId === selection.mediaItemId)

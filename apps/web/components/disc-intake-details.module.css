@@ -97,10 +97,16 @@
 .damageAssessment > span { display: block; margin-block: .35rem; }
 
 .damagePreview > :global(.catalog-pane) { padding: 0; border: 0; }
-.damagePreview :is(fieldset, input, select, button, video) { min-inline-size: 0; max-inline-size: 100%; }
-.damagePreview fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+:is(.damagePreview, .rescueAcceptance) :is(fieldset, input, select, button, video) { min-inline-size: 0; max-inline-size: 100%; }
+:is(.damagePreview, .rescueAcceptance) fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
 .damagePreview label { display: block; }
-.damagePreview :is(input:not([type="checkbox"]), select) { display: block; }
+:is(.damagePreview, .rescueAcceptance) :is(input:not([type="checkbox"]), select) { display: block; }
+
+.rescueAcceptance { margin-block: 1rem; }
+.rescueAcceptance fieldset { margin: 0; padding: .8rem; border: 1px solid #2c453a; border-radius: .5rem; }
+.rescueAcceptance legend { padding-inline: .3rem; font-weight: 600; }
+.rescueAcceptance :is(select, input:not([type="checkbox"])) { margin-block-start: .25rem; padding: .35rem; }
+.rescueAcceptance button[type="submit"] { justify-self: start; }
 
 .panel pre {
   padding: .85rem;

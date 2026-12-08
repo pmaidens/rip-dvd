@@ -35,6 +35,7 @@ import {
   encodingProfileSettingsBlockingReasons,
   ENCODE_JOB_FAILURE_DIAGNOSTIC_MAX_LENGTH,
   ENCODE_JOB_LEASE_DURATION_MS,
+  openSavedRescueSource,
   type DataAccess,
   type DiscSelection,
   type EncodeJobFailureReportInput,
@@ -1826,11 +1827,12 @@ function resolveClaimInput(access: DataAccess, claim: RunningEncodeJob) {
       throw new Error("Encode claim snapshot identity is inconsistent");
     }
     const source = recorded.source;
-    return { archive: source.archive, evidenceFormat: "dvd-recovery-evidence-v1" as const,
+    return { archive: source.archive, evidenceFormat: source.savedRescue ? null : "dvd-recovery-evidence-v1" as const,
+      savedRescue: source.savedRescue,
       preset: source.output.preset, selectionArguments: [...source.output.selectionArguments],
       expectedDurationSeconds: source.output.expectedDurationSeconds ?? undefined,
       expectedAudioSourceIds: source.output.audioStreams.map(({ id }) => id),
-      subtitleScanTitleNumber: source.resolvedSource.displayTitleNumber };
+      subtitleScanTitleNumber: source.savedRescue ? source.resolvedSource.titleNumber : source.resolvedSource.displayTitleNumber };
   }
   return access.readConsistentSnapshot((snapshot) => {
     const selection = snapshot.catalog.listDiscSelections({
@@ -2039,16 +2041,22 @@ export async function executeEncodeClaim(
     let sourceCell: EncodeSourceCellMeasurement | undefined;
     const readArchive = async (
       ownership?: ArchiveImageOwnershipHandle,
+      rescue?: { descriptor: number; assertCurrent: () => void; signal: AbortSignal },
     ): Promise<void> => {
-      const readSignal = ownership?.signal ?? signal;
+      const readSignal = ownership?.signal ?? rescue?.signal ?? signal;
+      // Both child processes inherit the verified ISO itself at descriptor 3.
+      // A pathname replacement cannot redirect either process to another ISO.
+      const inputPath = rescue ? (process.platform === "linux" ? "/proc/self/fd/3" : "/dev/fd/3") : sourcePath;
+      const descriptor = ownership?.descriptor ?? rescue?.descriptor;
+      rescue?.assertCurrent();
       if (ownership !== undefined) await assertEncodeClaimSource(options.access, claim, ownership, options.originalsLibraryPath);
       if (input.subtitleScanTitleNumber !== undefined) {
         expectedVobSubStreams = await runEncodePreparationStep(
           () => options.subtitleScanner.scan(
-            sourcePath,
+            inputPath,
             input.subtitleScanTitleNumber,
             readSignal,
-            ownership?.descriptor,
+            descriptor,
           ),
           "input_unavailable",
         );
@@ -2056,6 +2064,7 @@ export async function executeEncodeClaim(
         ownership?.assertOwned();
         renewClaim();
       }
+      rescue?.assertCurrent();
       const parseProgress = createProgressParser((progress) => {
         failurePhase = progress.phase;
         try {
@@ -2075,7 +2084,7 @@ export async function executeEncodeClaim(
         "--no-dvdnav",
         ...input.selectionArguments,
         "-i",
-        sourcePath,
+        inputPath,
         "-o",
         paths.partialPath,
         "--format",
@@ -2102,13 +2111,12 @@ export async function executeEncodeClaim(
         onOutput: parseProgress,
         onStderr: (text) => { subtitleProvenance.push(text); audioProvenance.push(text); },
         outputPath: paths.partialPath,
-        ...(ownership === undefined
-          ? {}
-          : { sourceOwnershipDescriptor: ownership.descriptor }),
+        ...(descriptor === undefined ? {} : { sourceOwnershipDescriptor: descriptor }),
         signal: readSignal,
       });
       parseProgress("", true);
       readSignal.throwIfAborted();
+      rescue?.assertCurrent();
       ownership?.assertOwned();
       if (ownership !== undefined) {
         const snapshot = options.access.encodeJobs.findClaimSnapshot(claim.claimToken);
@@ -2118,7 +2126,25 @@ export async function executeEncodeClaim(
         }
       }
     };
-    if (input.evidenceFormat === null) {
+    if ("savedRescue" in input && input.savedRescue) {
+      const { file, assertCurrent } = await runEncodePreparationStep(
+        () => openSavedRescueSource(sourcePath, options.originalsLibraryPath, input.savedRescue!.fileIdentity),
+        "input_unavailable",
+      );
+      const sourceController = new AbortController();
+      const verify = () => {
+        try { assertCurrent(); }
+        catch (error) { sourceController.abort(error); }
+      };
+      const monitor = setInterval(verify, 1_000);
+      try {
+        await readArchive(undefined, { descriptor: file.fd, assertCurrent,
+          signal: AbortSignal.any([signal, sourceController.signal]) });
+      } finally {
+        clearInterval(monitor);
+        await file.close();
+      }
+    } else if (input.evidenceFormat === null) {
       await readArchive();
     } else {
       await (options.archiveImageOwnership ?? defaultArchiveImageOwnership)

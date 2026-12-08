@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
-import { constants, fstatSync, lstatSync, realpathSync, type BigIntStats } from "node:fs";
+import { constants, fstatSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
 
-import { isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
+import { proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
 
-import type { DvdTitle } from "@rip-dvd/data-access/dvd-scan";
 
 import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
 import { evidenceBinding } from "./disc-intake-pagination.js";
@@ -17,28 +15,6 @@ export const savedDvdRescueAction = "record_saved_rescue";
 
 export function isSavedDvdRescueDecision(input: unknown) {
   return typeof input === "object" && input !== null && "action" in input && input.action === savedDvdRescueAction;
-}
-
-function fileIdentity(stat: BigIntStats) {
-  return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":") : null;
-}
-
-function pathInOriginals(path: string, root: string) {
-  if (!isAbsolute(path) || !isAbsolute(root)) return null;
-  const canonicalRoot = realpathSync(root);
-  const canonical = realpathSync(path);
-  const location = relative(canonicalRoot, canonical);
-  if (canonical !== path || !location || isAbsolute(location) || location === ".." || location.startsWith(`..${sep}`)) return null;
-  return canonical;
-}
-
-function currentFileIdentity(path: string, getOriginals?: () => string) {
-  try {
-    const canonical = pathInOriginals(path, getOriginals?.() ?? "");
-    return canonical && fileIdentity(lstatSync(canonical, { bigint: true }));
-  } catch {
-    return null;
-  }
 }
 
 type Expected = ReturnType<DataAccess["savedDvdRescue"]["read"]>["expected"];
@@ -93,13 +69,13 @@ export async function commitSavedDvdRescue(
   // These legacy publications have no checkpoint and cannot enter Archive Recovery.
   // Keep the same regular file open for hashing and navigation and recheck its
   // pathname and write timestamps inside the keyed database transaction.
-  const identity = currentFileIdentity(path, getOriginals);
+  const identity = currentSavedRescueFileIdentity(path, getOriginals?.() ?? "");
   if (!identity) throw changed();
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => { throw changed(); });
   try {
     const assertCurrentFile = () => {
-      if (fileIdentity(fstatSync(file.fd, { bigint: true })) !== identity ||
-        currentFileIdentity(path, getOriginals) !== identity) throw changed();
+      if (savedRescueFileIdentity(fstatSync(file.fd, { bigint: true })) !== identity ||
+        currentSavedRescueFileIdentity(path, getOriginals?.() ?? "") !== identity) throw changed();
     };
     assertCurrentFile();
     const { imageByteCount, sectorSizeBytes, recoveryProtocol } = evidence.rescueMap;
@@ -139,22 +115,6 @@ export async function commitSavedDvdRescue(
   }
 }
 
-function sameStreams(left: readonly number[], right: readonly number[]) {
-  return left.length === right.length && left.every((id) => right.includes(id));
-}
-
-function matchesTitle(title: DvdTitle, chapters: number, durationSeconds: number,
-  audioStreamIds: readonly number[], subtitleStreamIds: readonly number[]) {
-  return title.chapters === chapters && title.durationSeconds === durationSeconds &&
-    sameStreams(audioStreamIds, title.audioStreams.map(({ id }) => id)) &&
-    sameStreams(subtitleStreamIds, title.subtitles.map(({ id }) => id));
-}
-
-function sameTitleMetadata(left: DvdTitle, right: DvdTitle) {
-  return matchesTitle(left, right.chapters, right.durationSeconds,
-    right.audioStreams.map(({ id }) => id), right.subtitles.map(({ id }) => id));
-}
-
 export function readSavedDvdRescue(
   access: ConsistentReadAccess, id: OriginalDiscArchiveId, discRecordId: Parameters<ConsistentReadAccess["discCatalog"]["read"]>[0] | null,
   getOriginals?: () => string,
@@ -164,42 +124,22 @@ export function readSavedDvdRescue(
   const { rescue } = access.savedDvdRescue.present(id, latest);
   const evidence = latest.record.evidence;
   if (!available || latest.record.sourceRevision !== expected.sourceRevision ||
-    currentFileIdentity(archive.archivePath, getOriginals) !== latest.record.fileIdentity) {
+    currentSavedRescueFileIdentity(archive.archivePath, getOriginals?.() ?? "") !== latest.record.fileIdentity) {
     return { ...rescue, state: "stale" as const, mappings: [],
       reason: { code: "RESCUE_SOURCE_CHANGED", message: "The saved ISO changed or could not be verified. The recorded playback findings are historical." } };
   }
   const completed = discRecordId ? access.discCatalog.read(discRecordId)?.completed : null;
   const origin = completed && discRecordId ? access.savedDvdRescue.playbackLayout(id, evidence, discRecordId) : null;
   const originalTitles = origin?.revision === completed?.layoutRevision ? origin?.titles : undefined;
+  const encoding = access.archivePlayback.readEncodingSource(id);
   const mappings = completed?.dispositions.filter((mapping) => mapping.action === "map").map((mapping) => {
-    const { mappingId, source, mediaItemId } = mapping;
-    const title = originalTitles?.find((entry) => entry.layoutTitleId === source.layoutTitleId);
-    const label = mapping.label ?? (title ? `Catalog title ${title.number}` : mapping.role.replaceAll("_", " "));
-    const path = rescue.inspection.paths.find((entry) => entry.titleNumber === title?.number);
-    const unresolved = (code: string, message: string) =>
-      ({ mappingId, mediaItemId, label, state: "unresolved" as const, reason: { code, message } });
-    if (!title || !originalTitles) {
-      return unresolved("RESCUE_CATALOG_ORIGIN_UNPROVED", "The original publication inspection cannot establish the completed Catalog layout for this mapping.");
-    }
-    if (!path || path.state === "unresolved") {
-      const reason = path?.reason ?? rescue.inspection.reason;
-      return unresolved(reason?.code ?? "RESCUE_TITLE_UNAVAILABLE", reason?.message ?? "This title was not found in the saved ISO.");
-    }
-    if (!matchesTitle(title, path.chapterEnd, path.durationSeconds, path.audioStreamIds, path.subtitleStreamIds)) {
-      return unresolved("RESCUE_TITLE_LAYOUT_MISMATCH", "The saved title's chapters, duration or streams differ from the original inspection.");
-    }
-    if (originalTitles.filter((entry) => sameTitleMetadata(title, entry)).length !== 1 ||
-      rescue.inspection.paths.filter((entry) => entry.state === "proved" &&
-        matchesTitle(title, entry.chapterEnd, entry.durationSeconds, entry.audioStreamIds, entry.subtitleStreamIds)).length !== 1) {
-      return unresolved("RESCUE_TITLE_LAYOUT_AMBIGUOUS", "More than one title shares this chapter, duration and stream evidence.");
-    }
-    const chapterStart = source.kind === "chapter_range" ? source.chapterStart : path.chapterStart;
-    const chapterEnd = source.kind === "chapter_range" ? source.chapterEnd : path.chapterEnd;
-    if (chapterStart < path.chapterStart || chapterEnd > path.chapterEnd || chapterEnd < chapterStart) {
-      return unresolved("RESCUE_CHAPTER_RANGE_UNPROVED", "The saved playback path does not cover the Catalog chapter range.");
-    }
-    return { mappingId, mediaItemId, label, state: "compatible" as const, titleNumber: path.titleNumber,
-      effectiveAngle: path.effectiveAngle, chapterStart, chapterEnd, damageImpact: "unknown" as const };
+    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record.inspection);
+    if (proof.state === "unresolved") return proof;
+    const { path: _path, title: _title, ...view } = proof;
+    const binding = encoding?.playback.items.find((item) => item.mapping.mappingId === mapping.mappingId);
+    const accepted = binding && encoding?.savedRescueByBinding?.get(binding.id)?.acceptance;
+    return { ...view, acceptance: accepted ?? null, bindingId: binding?.id ?? null,
+      blockingReasons: binding?.readinessReasons ?? [] };
   }) ?? [];
   return { ...rescue, state: "verified" as const, completedRevisionId: completed?.id ?? null, mappings };
 }

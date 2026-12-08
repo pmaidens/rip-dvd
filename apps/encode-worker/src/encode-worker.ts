@@ -104,7 +104,7 @@ export async function pollEncodeWorker(
   const runSlot = async () => {
     while (!options.signal.aborted) {
       const claim = await claimNextEncodeJob(options.access,
-        options.workerId ?? "encode-worker", options.originalsLibraryPath, options.archiveImageOwnership);
+        options.workerId ?? "encode-worker", options.originalsLibraryPath, options.archiveImageOwnership, options.signal);
       if (!claim) {
         return;
       }

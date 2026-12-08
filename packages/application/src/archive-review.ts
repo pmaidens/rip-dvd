@@ -44,6 +44,7 @@ import { InvalidDvdTitleDamageAcceptancePreviewInputError } from "./dvd-title-da
 import { legacyHistoryCollection, readLegacyArchiveHistory } from "./legacy-archive-history.js";
 
 import { commitSavedDvdRescue, isSavedDvdRescueDecision, previewSavedDvdRescue, readSavedDvdRescue } from "./saved-dvd-rescue.js";
+import { commitSavedDvdRescueAcceptance, isSavedDvdRescueAcceptance, previewSavedDvdRescueAcceptance } from "./saved-dvd-rescue-acceptance.js";
 
 export const ARCHIVE_REVIEW_UNAVAILABLE = "Archive Review is temporarily unavailable.";
 
@@ -596,9 +597,10 @@ function parseCompletion(input: unknown, committing: boolean): ArchiveReviewComp
   return { action: input.action, expected, replacementEncodes };
 }
 
-export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown, getMediaLibraryPath?: () => string) {
+export function previewArchiveReview(access: DataAccess, archiveId: string, input: unknown, getMediaLibraryPath?: () => string, getOriginals?: () => string) {
   const id = validateArchiveId(archiveId);
   if (isSavedDvdRescueDecision(input)) return previewSavedDvdRescue(access, id, input);
+  if (isSavedDvdRescueAcceptance(input)) return previewSavedDvdRescueAcceptance(access, id, input, getOriginals);
   const rearchive = parseRearchive(input, false);
   if (rearchive) return access.archiveReviewRearchive.preview(id, rearchive,
     () => validateReplacementDestinations(rearchive, getMediaLibraryPath));
@@ -630,6 +632,7 @@ export function previewArchiveReview(access: DataAccess, archiveId: string, inpu
 export function commitArchiveReview(access: DataAccess, archiveId: string, input: unknown, ownership?: ArchiveImageOwnership, getMediaLibraryPath?: () => string, getOriginals?: () => string) {
   const id = validateArchiveId(archiveId);
   if (isSavedDvdRescueDecision(input)) return commitSavedDvdRescue(access, id, input, getOriginals);
+  if (isSavedDvdRescueAcceptance(input)) return commitSavedDvdRescueAcceptance(access, id, input, getOriginals);
   const rearchive = parseRearchive(input, true);
   if (rearchive) {
     const body = input as Record<string, unknown>;

@@ -35,8 +35,9 @@ function parseQuery(value: unknown): IntervalQuery {
 }
 
 type SourceSnapshot = NonNullable<EncodeOutputInspection["artifact"]["provenance"]["sourceSnapshot"]>;
+type CheckpointSource = Exclude<SourceSnapshot["source"], { checkpoint: null }>;
 
-type SourceInterval = SourceSnapshot["source"]["assessment"]["items"][number]["estimatedAffectedPlayback"];
+type SourceInterval = CheckpointSource["assessment"]["items"][number]["estimatedAffectedPlayback"];
 type RecordedInterval = NonNullable<SourceInterval>["intervals"][number];
 
 export interface IntervalClassification {
@@ -53,8 +54,8 @@ export interface IntervalClassification {
     observedFileIdentity: string | null;
     observedOutputBytesSha256: string | null;
     inspectionReasonCode: string | null;
-    requestedMapping: SourceSnapshot["source"]["assessment"]["items"][number] | null;
-    selectedMapping: SourceSnapshot["source"]["assessment"]["items"][number] | null;
+    requestedMapping: CheckpointSource["assessment"]["items"][number] | null;
+    selectedMapping: CheckpointSource["assessment"]["items"][number] | null;
     measuredCorrespondence: NonNullable<EncodeOutputInspection["artifact"]["validation"]["checks"]>["correspondence"] | null;
   };
 }
@@ -64,7 +65,7 @@ function classifyInterval(
   query: IntervalQuery, intervalIndex: number, observedOutputBytesSha256: string | null,
 ): IntervalClassification {
   const { artifact } = inspection;
-  const source = snapshot?.source;
+  const source = snapshot?.source.checkpoint ? snapshot.source : undefined;
   const assessment = source?.assessment;
   const requested = assessment?.id === query.assessmentIdentity
     ? assessment.items.find((item) => item.titleIdentityObservationId === query.titleIdentityObservationId)

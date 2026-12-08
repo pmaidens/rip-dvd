@@ -1,5 +1,6 @@
 import {
   createEncodeWorkConflictCurrent,
+  currentSavedRescueFileIdentity,
   ENCODE_WORK_CONFLICT,
   type ArchiveEncodingSource,
   type ArchivePlaybackBinding,
@@ -129,6 +130,7 @@ export function describeEncodingBindings(
       : { code: "CONSISTENCY_FAULT", message: "The current archive checkpoint could not be confirmed for Encoding.", details: {} });
   }
   return (binding?: ArchivePlaybackBinding) => {
+    const rescue = binding && source.savedRescueByBinding?.get(binding.id);
     let expectedSourceDecision: EncodeSourceDecision | null = null;
     if (state && binding) {
       expectedSourceDecision = {
@@ -144,10 +146,23 @@ export function describeEncodingBindings(
           ? state.reviewedContentIdentity : null,
       };
     }
+    if (rescue?.acceptance && binding) {
+      expectedSourceDecision = {
+        checkpoint: null, selectionIdentity: binding.id, titleIdentityId: null, titleIdentityObservationId: null,
+        reviewSetIdentity: rescue.evidence.receiptId, catalogMappingProjectionId: completedRevisionId,
+        assessmentIdentity: null, acceptanceIdentity: rescue.acceptance.id, reviewedContentIdentity: null,
+      };
+    }
     const reasons = [
       ...(binding?.readinessReasons ?? playback.readinessReasons).map((reason) => ({ ...reason, details: {} })),
       ...sourceReasons,
     ];
+    if (rescue) {
+      const [archive] = snapshot.catalog.listOriginalDiscArchives({ ids: [archiveId] });
+      if (!archive || currentSavedRescueFileIdentity(archive.archivePath, context.originalsLibraryPath) !== rescue.fileIdentity) {
+        reasons.push({ code: "RESCUE_SOURCE_CHANGED", message: "The saved rescue source could not be verified.", details: {} });
+      }
+    }
     const discSelectionId = binding ? selectionIdsByBinding.get(binding.id) ?? null : null;
     return {
       discSelectionId,

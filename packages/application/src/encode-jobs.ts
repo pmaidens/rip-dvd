@@ -306,12 +306,25 @@ export function readQueueOptions(
   historyGroup: EncodeQueueHistoryGroup,
   query?: string,
   encodingProfileId?: EncodingProfileId,
+  getOriginals?: () => string,
 ) {
   return access.readConsistentSnapshot((snapshot) => {
     if (encodingProfileId !== undefined) {
       requireQueueEligibleProfile(snapshot, encodingProfileId);
     }
-    const bindings = snapshot.archivePlayback.listEncodingCandidates();
+    const candidates = snapshot.archivePlayback.listEncodingCandidates();
+    const decisions = new Map<string, NonNullable<ReturnType<typeof parseEncodeSourceDecision>>>();
+    const resolve = candidates.some(({ savedRescue }) => savedRescue)
+      ? createEncodingBindingReader(snapshot, { ownership: defaultArchiveImageOwnership, originalsLibraryPath: getOriginals?.() ?? "" })
+      : null;
+    const bindings = candidates.filter((candidate) => {
+      if (!candidate.savedRescue) return true;
+      const result = resolve!(candidate);
+      const decision = result.current?.expectedSourceDecision;
+      if (!decision || result.blockingReasons.length > 0) return false;
+      decisions.set(candidate.bindingId, decision);
+      return true;
+    });
     const bindingsById = new Map(bindings.map((binding) => [binding.bindingId, binding]));
     const selectionPage = snapshot.encodeJobs.listQueueDiscSelections({
       bindings,
@@ -398,6 +411,8 @@ export function readQueueOptions(
         const enqueueRequiredInputs = [
           "mutationKey", "bindingId", "completedRevisionId", "encodingProfileId", "outputPath",
         ];
+        const expectedSourceDecision = decisions.get(bindingId);
+        if (expectedSourceDecision) enqueueRequiredInputs.push("expectedSourceDecision");
         const unavailableAction = (
           name: "enqueue" | "requeue",
           requiredInputs: string[],
@@ -472,6 +487,7 @@ export function readQueueOptions(
           mediaTitle: mediaItem?.title ?? "Unknown Media Item",
           mediaYear: mediaItem?.year ?? null,
           sourceDescription,
+          ...(expectedSourceDecision ? { expectedSourceDecision } : {}),
           ...(recoveryConflict === null
             ? {}
             : { currentWork: recoveryConflict.current }),

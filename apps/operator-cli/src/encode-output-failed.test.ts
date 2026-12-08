@@ -66,6 +66,7 @@ it("inspects and exports a complete failed generation without promising playback
     expect(retained.failure.diagnostic).toContain(path);
     expect(inspected.operatorInspection.history).toEqual([]);
     const source = inspected.artifact.provenance.sourceSnapshot!.source;
+    if (!source.checkpoint) throw new Error("Expected a checkpoint source");
     const intervals = await fixture.run(["encode-output", "intervals", identity, "--json", JSON.stringify({
       assessmentIdentity: source.assessment.id, titleIdentityObservationId: source.titleIdentity.id, intervalIndexes: [0],
     })], undefined, undefined, { encodeOutputMediaProbe: probe });

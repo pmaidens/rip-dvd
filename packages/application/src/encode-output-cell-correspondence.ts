@@ -132,7 +132,7 @@ function lastFrameEnd(frames: readonly TimedFrame[]) {
 }
 
 interface SourceCellMeasurement {
-  snapshot: EncodeClaimSnapshot;
+  snapshot: EncodeClaimSnapshot & { source: import("@rip-dvd/data-access").DvdCheckpointEncodeClaimSource };
   sourceRange: { startLba: number; sectorCount: number };
   sourceBytesSha256: string;
   video: DecodedVideo;
@@ -187,6 +187,7 @@ export async function measureEncodeSourceCell(
 ): Promise<EncodeSourceCellMeasurement> {
   ownership.assertOwned(); ownership.signal.throwIfAborted();
   const source = snapshot.source;
+  if (source.savedRescue) return unknown("OUTPUT_CELL_UNSUPPORTED");
   const selected = source.assessment.items.find((item) => item.titleIdentityObservationId === source.titleIdentity.id);
   const contentRanges = source.titleIdentity.sourceExtents;
   const range = contentRanges[0];
@@ -225,7 +226,7 @@ export async function measureEncodeSourceCell(
     await writeFile(path, bytes, { mode: 0o600, flag: "wx" });
     const video = await decodeVideo(path, ownership.signal, tool);
     ownership.assertOwned(); ownership.signal.throwIfAborted();
-    return { snapshot, sourceRange: { startLba: range.startLba, sectorCount: range.sectorCount }, sourceBytesSha256: createHash("sha256").update(bytes).digest("hex"), video };
+    return { snapshot: { ...snapshot, source }, sourceRange: { startLba: range.startLba, sectorCount: range.sectorCount }, sourceBytesSha256: createHash("sha256").update(bytes).digest("hex"), video };
   } catch {
     ownership.signal.throwIfAborted(); ownership.assertOwned();
     return unknown("OUTPUT_MEASUREMENT_FAILED");

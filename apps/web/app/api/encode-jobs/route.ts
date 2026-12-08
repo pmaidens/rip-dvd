@@ -192,6 +192,7 @@ export async function createEncodeJobsRoute(
       }
       return response(operations.encodeQueueOptions({
         selectionOffset, profileOffset, mediaLibraryPath: config.mediaLibraryPath,
+        getOriginals: () => config.originalsLibraryPath ?? "",
         historyGroup, query, encodingProfileId: encodingProfileId as EncodingProfileId | undefined,
       }));
     }

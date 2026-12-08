@@ -22,6 +22,7 @@ export function previewOutputSourceProof(record: DamagePreviewRecord, receipt: E
   const preview = (JSON.parse(record.reviewJson) as ReturnType<typeof reviewDamagePreviewEvidence>).reviewedRequest;
   if (preview === null || preview.title === null || preview.checkpoint === null || preview.encodingProfile === null || preview.sourceTitle === null) return "FINISHED_OUTPUT_SOURCE_MISMATCH";
   const source = snapshot.source;
+  if (source.savedRescue) return "FINISHED_OUTPUT_SOURCE_MISMATCH";
   const title = preview.title;
   const intended = preview.encodingProfile;
   const output = source.output;

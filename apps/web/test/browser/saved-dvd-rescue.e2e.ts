@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
@@ -53,5 +54,82 @@ test("records and revisits rescue evidence before Cataloging", async ({ page }, 
     if (captures) await rescue.screenshot({ path: resolve(captures, `saved-rescue-stale-${info.project.name}.png`) });
   } finally {
     access.close();
+  }
+});
+
+test("accepts one saved rescue selection and queues it through the Encoding picker", async ({ page }, info) => {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const { createApplicationOperations } = await import("@rip-dvd/application");
+  const { publishSavedDvdRescueFixture, savedDvdRescueFixtureImage, writeSyntheticSavedRescueInspector } =
+    await import("../../../operator-cli/src/saved-dvd-rescue.test-support.js");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const originals = resolve(root, "originals");
+  const access = createDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite"), originalsLibraryPath: originals });
+  const scripts = mkdtempSync(join(tmpdir(), "synthetic-rescue-inspector-"));
+  const path = process.env.PATH;
+  try {
+    const title = `Synthetic Reviewed Rescue ${info.project.name}`;
+    const image = savedDvdRescueFixtureImage();
+    image.bytes.write(title, 1);
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-accepted-rescue-${info.project.name}`, isPresent: true, isEnabled: true });
+    const inspected = await inspectDvd(access, drive.id, title, 2500, image.bytes.length);
+    const { id, evidence } = publishSavedDvdRescueFixture(access, originals, inspected, image);
+    const discRecordId = inspected.inspection.discRecordId!;
+    access.discIdentification.save({ discRecordId, mutationKey: `synthetic-rescue-identify-${info.project.name}`,
+      expectedDecisionRevision: 0, identity: { kind: "movie", title, seasonNumber: null } });
+    const movie = access.catalog.createMediaItem({ kind: "movie", title });
+    const catalog = access.discCatalog.read(discRecordId);
+    access.discCatalog.save({ discRecordId, expected: catalog.expected, mutationKey: `synthetic-rescue-catalog-${info.project.name}`,
+      kind: "movie", intent: "complete", subject: { mediaItemId: movie.id },
+      edits: [{ action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: catalog.layout!.titles[0]!.layoutTitleId },
+        target: { identifiedMovie: true } }] });
+    const profile = access.encodingProfiles.create({ key: `synthetic-rescue-${info.project.name}`, displayName: "Synthetic Rescue DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    writeSyntheticSavedRescueInspector(scripts, { includeSecond: false });
+    process.env.PATH = [scripts, path].join(delimiter);
+    const app = createApplicationOperations(access);
+    const input = { action: "record_saved_rescue", evidence };
+    const preview = app.previewArchiveReview(id, input);
+    await app.commitArchiveReview(id, { ...input, previewToken: preview.previewToken, acknowledge: true,
+      mutationKey: `synthetic-rescue-evidence-${info.project.name}` }, undefined, () => originals);
+
+    await page.goto(`/discs/archives/${id}/review`);
+    const rescue = page.getByRole("region", { name: "Saved DVD rescue" });
+    await rescue.getByLabel("Catalog selection").selectOption({ label: "Catalog title 1" });
+    await rescue.getByLabel("Operator name").fill("Synthetic Operator");
+    await rescue.getByRole("button", { name: "Preview acceptance" }).click();
+    const accept = rescue.getByRole("button", { name: "Accept damage for this selection" });
+    await expect(accept).toBeEnabled();
+    await expect(rescue.getByText(/full impact of Unrecovered Source on this selection is unknown/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(await page.evaluate(() => document.documentElement.clientWidth));
+    const captures = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+    if (captures) {
+      mkdirSync(captures, { recursive: true });
+      await rescue.screenshot({ path: resolve(captures, `title-damage-acceptance-${info.project.name}.png`) });
+    }
+    await accept.click();
+    await expect(rescue.getByText(/Title Damage Acceptance recorded by Synthetic Operator/)).toBeVisible();
+    expect(access.encodeJobs.list().filter(({ encodingProfileId }) => encodingProfileId === profile.id)).toEqual([]);
+
+    await page.goto("/encoding");
+    await page.getByRole("tab", { name: "Queue new jobs" }).click();
+    const picker = page.getByRole("region", { name: "Queue Encode Jobs" });
+    await picker.getByRole("combobox", { name: "Worklist Encoding Profile" }).selectOption(profile.id);
+    const search = picker.getByRole("searchbox", { name: "Search reviewed Disc Selections" });
+    await search.fill(title);
+    await search.press("Enter");
+    await picker.getByRole("checkbox", { name: `Select ${title} · DVD title 1` }).check();
+    await picker.getByRole("button", { name: /Add selected to worklist/ }).click();
+    const queue = picker.getByRole("button", { name: /Queue 1 Encode Job/ });
+    await expect(queue).toBeEnabled();
+    if (captures) await picker.screenshot({ path: resolve(captures, `rescue-encoding-picker-${info.project.name}.png`) });
+    await queue.click();
+    await expect(picker.getByText(/1 new job queued/)).toBeVisible();
+    expect(access.encodeJobs.list().filter(({ encodingProfileId }) => encodingProfileId === profile.id)).toMatchObject([{ status: "queued" }]);
+  } finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+    access.close();
+    rmSync(scripts, { force: true, recursive: true });
   }
 });

@@ -1,14 +1,18 @@
+import { createHash } from "node:crypto";
+
 import {
   canonicalPublicationJson, decodeArchivedDvdTitles, DomainInvariantError,
   DvdCheckpointReadFault, dvdRecoveryEvidenceFormatForArchive,
-  encodingProfileSettingsBlockingReasons, readCommittedDvdCheckpoint,
-  type DataAccess, type EncodeClaimSource, type EncodeJob, type RunningEncodeJob,
+  encodingProfileSettingsBlockingReasons, isSavedDvdRescueSourceDecision, openSavedRescueSource,
+  readCommittedDvdCheckpoint, SavedRescueSourceChangedError,
+  type DataAccess, type EncodeClaimSource, type EncodeJob, type RunningEncodeJob, type SavedRescueEncodeClaimSource,
 } from "@rip-dvd/data-access";
 import {
   ArchiveImageOwnershipError, defaultArchiveImageOwnership,
   type ArchiveImageOwnership, type ArchiveImageOwnershipHandle,
 } from "@rip-dvd/worker-runtime";
 import { describeEncodingReadiness } from "./encoding-readiness.js";
+import { createEncodingBindingReader, EncodeBindingRejectedError, requireEligibleEncodingBinding } from "./encode-binding.js";
 import { EncodeSourceDecisionRejectedError, withEncodeSourceDecision } from "./encode-source-decision.js";
 
 function snapshotClaimSource(
@@ -59,19 +63,92 @@ function snapshotClaimSource(
   });
 }
 
+function snapshotSavedRescueClaim(access: DataAccess, job: EncodeJob, originalsLibraryPath: string,
+  ownership: ArchiveImageOwnership): SavedRescueEncodeClaimSource {
+  return access.readConsistentSnapshot((snapshot) => {
+    const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId] });
+    const decision = job.expectedSourceDecision;
+    if (!selection || !decision?.catalogMappingProjectionId) {
+      throw new DomainInvariantError("Saved rescue claim requires a current Catalog binding");
+    }
+    // The decision records the pair authorized for this attempt. The job
+    // retains the original binding it was created with through requeue.
+    const binding = { bindingId: decision.selectionIdentity, completedRevisionId: decision.catalogMappingProjectionId };
+    const id = selection.originalDiscArchiveId;
+    const resolve = createEncodingBindingReader(snapshot, { originalsLibraryPath, ownership });
+    requireEligibleEncodingBinding(resolve(binding, id), decision, selection.id);
+    const source = snapshot.archivePlayback.readEncodingSource(id)?.savedRescueByBinding?.get(binding.bindingId);
+    const [profile] = snapshot.encodingProfiles.list({ ids: [job.encodingProfileId] });
+    const [archive] = snapshot.catalog.listOriginalDiscArchives({ ids: [id] });
+    if (!source?.acceptance || !archive || !profile ||
+      profile.mediaDomain !== "dvd_video" || encodingProfileSettingsBlockingReasons(profile.settings).length > 0) {
+      throw new DomainInvariantError("Saved rescue claim source or Encoding Profile is unavailable");
+    }
+    const { title, selection: resolvedSource, acceptance } = source;
+    const { titleNumber, effectiveAngle, chapterStart, chapterEnd } = resolvedSource;
+    return {
+      schemaVersion: 1, archive: { id, archivePath: archive.archivePath, fingerprint: archive.fingerprint },
+      checkpoint: null, savedRescue: { fileIdentity: source.fileIdentity }, decision,
+      selection: { id: selection.id, mediaItemId: selection.mediaItemId, sourceIdentity: selection.sourceIdentity },
+      title, resolvedSource, acceptance,
+      profile: { id: profile.id, key: profile.key, version: profile.version, settings: profile.settings },
+      output: { policyVersion: "encode-claim-output-v1", path: job.outputPath, format: "av_mkv",
+        preset: String(profile.settings.preset).trim(),
+        selectionArguments: ["--title", String(titleNumber), "--angle", String(effectiveAngle),
+          "--chapters", `${chapterStart}-${chapterEnd}`, "--all-audio"],
+        audioSelection: "all", subtitleSelection: "all", subtitleBurn: "none", dvdNavigation: "libdvdread",
+        audioStreams: title.audioStreams, subtitleStreams: title.subtitles,
+        expectedDurationSeconds: selection.sourceIdentity.kind === "dvd_chapters" ? null : title.durationSeconds },
+    };
+  });
+}
+
+async function claimSavedRescue(access: DataAccess, workerId: string, queued: EncodeJob, originalsLibraryPath: string,
+  ownership: ArchiveImageOwnership, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const prepared = snapshotSavedRescueClaim(access, queued, originalsLibraryPath, ownership);
+  const { file, assertCurrent } = await openSavedRescueSource(prepared.archive.archivePath, originalsLibraryPath,
+    prepared.savedRescue.fileIdentity);
+  try {
+    const hash = createHash("sha256");
+    try {
+      for await (const chunk of file.createReadStream({ autoClose: false, signal })) hash.update(chunk);
+    } catch {
+      signal?.throwIfAborted();
+      throw new SavedRescueSourceChangedError();
+    }
+    signal?.throwIfAborted();
+    if (hash.digest("hex") !== prepared.acceptance.source.sha256) throw new SavedRescueSourceChangedError();
+    return access.encodeJobs.claimNext(workerId, { jobId: queued.id, snapshotSource(job) {
+      const current = snapshotSavedRescueClaim(access, job, originalsLibraryPath, ownership);
+      if (current.savedRescue.fileIdentity !== prepared.savedRescue.fileIdentity ||
+        current.archive.archivePath !== prepared.archive.archivePath ||
+        current.acceptance.id !== prepared.acceptance.id) throw new SavedRescueSourceChangedError();
+      assertCurrent();
+      return current;
+    } });
+  } finally {
+    await file.close();
+  }
+}
+
 /** The source assertion and snapshot run inside the same archive-wide immediate
  * transaction as the claim. Shared ownership spans checkpoint preparation and commit. */
 export async function claimNextEncodeJob(
   access: DataAccess, workerId: string, originalsLibraryPath: string,
   ownership: ArchiveImageOwnership = defaultArchiveImageOwnership,
+  signal?: AbortSignal,
 ): Promise<RunningEncodeJob | null> {
-  // Preserve the indexed historical queue path while new-format admission is closed.
-  const historical = access.encodeJobs.claimNext(workerId);
-  if (historical) return historical;
   for (let offset = 0;; offset += 100) {
+    signal?.throwIfAborted();
     const candidates = access.encodeJobs.listSourceClaimCandidates({ limit: 100, offset });
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) return access.encodeJobs.claimNext(workerId);
     for (const queued of candidates) {
+      signal?.throwIfAborted();
+      // Compare both queues in priority and creation order before preparing
+      // expensive source proof. A blocked source cannot hold up later jobs.
+      const historical = access.encodeJobs.claimNext(workerId, { before: queued });
+      if (historical) return historical;
       const selection = access.catalog.listDiscSelections({ ids: [queued.discSelectionId] })[0];
       if (!selection) continue;
       const newFormat = dvdRecoveryEvidenceFormatForArchive(
@@ -79,6 +156,11 @@ export async function claimNextEncodeJob(
         access.archiveJobs.listForArchive(selection.originalDiscArchiveId),
       ) !== null;
       try {
+        if (isSavedDvdRescueSourceDecision(queued.expectedSourceDecision)) {
+          const claim = await claimSavedRescue(access, workerId, queued, originalsLibraryPath, ownership, signal);
+          if (claim) return claim;
+          continue;
+        }
         const claim = await withEncodeSourceDecision(access, queued.discSelectionId,
           queued.expectedSourceDecision ?? undefined, originalsLibraryPath,
           (assertSourceDecision) => access.encodeJobs.claimNext(workerId, {
@@ -91,6 +173,8 @@ export async function claimNextEncodeJob(
           }), ownership);
         if (claim) return claim;
       } catch (error) {
+        if (isSavedDvdRescueSourceDecision(queued.expectedSourceDecision) &&
+          (error instanceof EncodeBindingRejectedError || error instanceof DomainInvariantError || error instanceof SavedRescueSourceChangedError)) continue;
         if (!newFormat || !(error instanceof EncodeSourceDecisionRejectedError ||
           error instanceof DvdCheckpointReadFault || error instanceof ArchiveImageOwnershipError ||
           error instanceof DomainInvariantError)) throw error;
@@ -109,6 +193,7 @@ export async function assertEncodeClaimSource(
   const recorded = access.encodeJobs.findClaimSnapshot(claim.claimToken);
   if (!recorded || recorded.encodeJobId !== claim.id) throw new DvdCheckpointReadFault("CONSISTENCY_FAULT");
   const { source } = recorded;
+  if (source.savedRescue) throw new DvdCheckpointReadFault("CONSISTENCY_FAULT");
   const read = () => access.readConsistentSnapshot((reader) => ({
     archive: reader.catalog.listOriginalDiscArchives({ ids: [source.archive.id] })[0],
     header: reader.catalog.findDvdArchiveEvidenceHeader(source.archive.id),

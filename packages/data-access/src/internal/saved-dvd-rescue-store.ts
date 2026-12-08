@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { and, desc, eq } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
@@ -6,18 +6,21 @@ import type { drizzle } from "drizzle-orm/node-sqlite";
 import { archiveBoundaryEvidenceFromRecord } from "../archive-boundary.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { RecordNotFoundError } from "../errors.js";
-import type { SavedDvdRescueEvidence, SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
+import type { SavedDvdRescueAcceptance, SavedDvdRescueBindingSource, SavedDvdRescueEvidence, SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
 import type { DiscRecordId, OriginalDiscArchiveId } from "../types.js";
 import { catalogLayout } from "./disc-catalog-layout.js";
 import { legacyArchiveLayout } from "./disc-catalog-legacy-evidence.js";
 import { readKeyedOutcome, runKeyedWrite } from "./keyed-write.js";
 import {
-  archiveJobs, archiveRecoveries, archiveRequests, dvdArchiveEvidenceHeaders, originalDiscArchives, savedDvdRescueReviews,
+  archiveJobs, archiveRecoveries, archiveRequests, dvdArchiveEvidenceHeaders, originalDiscArchives,
+  savedDvdRescueAcceptances, savedDvdRescueReviews,
 } from "./schema.js";
 
 type Database = ReturnType<typeof drizzle>;
 type Reader = Pick<Database, "select">;
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export const savedDvdRescueOperation = "archive_review.record_saved_rescue";
+export const savedDvdRescueAcceptanceOperation = "archive_review.accept_saved_rescue_title_damage";
 
 export class SavedDvdRescueConflictError extends Error {
   constructor(readonly code: "RESCUE_SOURCE_UNAVAILABLE" | "RESCUE_PROVENANCE_MISMATCH" | "STALE_ARCHIVE_REVIEW", message: string) {
@@ -25,7 +28,9 @@ export class SavedDvdRescueConflictError extends Error {
   }
 }
 
-export function createSavedDvdRescueStore(database: Database) {
+export function createSavedDvdRescueStore(database: Database, materialize: (
+  transaction: Transaction, id: OriginalDiscArchiveId, bindingId: string, timestamp: Date,
+) => void) {
   function read(id: OriginalDiscArchiveId, reader: Reader = database) {
     const archive = reader.select().from(originalDiscArchives).where(eq(originalDiscArchives.id, id)).get();
     if (!archive) throw new RecordNotFoundError("Original Disc Archive", id);
@@ -105,6 +110,30 @@ export function createSavedDvdRescueStore(database: Database) {
 
   return {
     read,
+    readAcceptances(reviewId: number, reader: Reader = database) {
+      return reader.select({ decision: savedDvdRescueAcceptances.decision }).from(savedDvdRescueAcceptances)
+        .where(eq(savedDvdRescueAcceptances.reviewId, reviewId)).orderBy(desc(savedDvdRescueAcceptances.sequence))
+        .all().map(({ decision }) => decision);
+    },
+    accept(key: string, id: OriginalDiscArchiveId,
+      input: { mappingId: string; operator: string; observedPlaybackDamage: boolean; previewToken: string },
+      verify: () => { source: SavedDvdRescueBindingSource; bindingId: string },
+    ) {
+      return runKeyedWrite(database, key, savedDvdRescueAcceptanceOperation, { originalDiscArchiveId: id, ...input }, (transaction, timestamp) => {
+        const { source: { evidence, selection }, bindingId } = verify();
+        const { latest } = read(id, transaction);
+        if (!latest || evidence.receiptId !== `saved-dvd-rescue-${latest.id}`) {
+          throw new SavedDvdRescueConflictError("STALE_ARCHIVE_REVIEW", "The saved rescue evidence changed. Preview again.");
+        }
+        const decision: SavedDvdRescueAcceptance = {
+          ...evidence, selection, operator: input.operator, observedPlaybackDamage: input.observedPlaybackDamage,
+          decision: "accepted", damageImpact: "unknown", id: randomUUID(), recordedAt: timestamp.toISOString(),
+        };
+        transaction.insert(savedDvdRescueAcceptances).values({ reviewId: latest.id, decision }).run();
+        materialize(transaction, id, bindingId, timestamp);
+        return { schemaVersion: 1 as const, originalDiscArchiveId: id, action: "accept_saved_rescue_title_damage" as const, decision };
+      });
+    },
     playbackLayout(id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence, discRecordId: DiscRecordId) {
       const { archive } = requireSource(database, id, evidence);
       const origin = legacyArchiveLayout(database, archive, evidence.archiveJobId as typeof archiveJobs.$inferSelect.id);

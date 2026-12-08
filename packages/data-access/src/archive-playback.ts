@@ -1,4 +1,5 @@
 import type { TitleDisposition } from "./disc-catalog.js";
+import type { SavedDvdRescueBindingSource } from "./saved-dvd-rescue.js";
 import type { CatalogReviewOutcome, DiscSelectionId, DvdTitleDamageDecisionInspection, DvdTitleIdentityId, OriginalDiscArchiveId } from "./types.js";
 
 export type CatalogMapping = Extract<TitleDisposition, { action: "map" }>;
@@ -32,7 +33,7 @@ export interface ArchivePlaybackReason {
 
 export interface ArchivePlaybackCandidate {
   playback: ArchivePlaybackPath;
-  proof: { kind: "original_full_copy"; id: string } | {
+  proof: { kind: "original_full_copy" | "saved_dvd_rescue"; id: string } | {
     kind: "title_identity"; id: string; originalObservationId: string; originalStructuralAssessmentId: string | null;
   };
 }
@@ -112,12 +113,14 @@ export interface EncodeQueueCandidate extends EncodeCatalogBinding {
   discSelectionId: DiscSelectionId;
   label: string | null;
   sourceDescription: string;
+  savedRescue?: true;
 }
 
 export interface ArchiveEncodingSource {
   archiveId: OriginalDiscArchiveId;
   playback: ArchivePlaybackSnapshot;
   selectionIdsByBinding: ReadonlyMap<string, DiscSelectionId>;
+  savedRescueByBinding?: ReadonlyMap<string, SavedDvdRescueBindingSource>;
 }
 
 export interface ArchivePlaybackReadAccess {

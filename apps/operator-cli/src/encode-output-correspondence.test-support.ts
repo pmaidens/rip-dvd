@@ -112,6 +112,7 @@ export async function seedFailedCorrespondenceOutput(fixture: ReturnType<typeof 
   const seeded = await seedCorrespondenceClaim(fixture, { sharedSource: true });
   try {
     const snapshot = seeded.access.encodeJobs.findClaimSnapshot(seeded.claim.claimToken)!;
+    if (!snapshot.source.checkpoint) throw new Error("Expected a checkpoint source");
     const failed = retainSyntheticFailedOutput(seeded.access, seeded.claim, fixture.mediaLibraryPath);
     return { ...seeded, snapshot, artifactIdentity: validationFailedEncodeOutputArtifactIdentity(failed.id), query: {
       assessmentIdentity: snapshot.source.assessment.id, titleIdentityObservationId: snapshot.source.titleIdentity.id, intervalIndexes: [0],
