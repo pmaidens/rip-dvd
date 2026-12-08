@@ -1,12 +1,11 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { createDataAccess } from "@rip-dvd/data-access";
 import { expect, test } from "@playwright/test";
 
-import { nativeRescueFixtures, seedSavedDvdRescue } from "../../../operator-cli/src/saved-dvd-rescue.test-support";
-
 test("records and revisits rescue evidence before Cataloging", async ({ page }, info) => {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const { nativeRescueFixtures, seedSavedDvdRescue } = await import("../../../operator-cli/src/saved-dvd-rescue.test-support.js");
   const root = resolve("test-results/catalog-review-browser-data");
   const originals = resolve(root, "originals");
   const access = createDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite"), originalsLibraryPath: originals });
