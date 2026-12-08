@@ -3,15 +3,20 @@ import { resolve } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { inspectDvd } from "./disc-inspection-fixture";
+
 test("records and revisits rescue evidence before Cataloging", async ({ page }, info) => {
   const { createDataAccess } = await import("@rip-dvd/data-access");
-  const { nativeRescueFixtures, seedSavedDvdRescue } = await import("../../../operator-cli/src/saved-dvd-rescue.test-support.js");
+  const { nativeRescueFixtures, publishSavedDvdRescueFixture, savedDvdRescueFixtureImage } =
+    await import("../../../operator-cli/src/saved-dvd-rescue.test-support.js");
   const root = resolve("test-results/catalog-review-browser-data");
   const originals = resolve(root, "originals");
   const access = createDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite"), originalsLibraryPath: originals });
   try {
-    const { id, evidence, archivePath, bytes } = seedSavedDvdRescue(access, originals, `Synthetic Rescue ${info.project.name}`,
-      { nativeFixture: nativeRescueFixtures ? "proved" : undefined });
+    const drive = access.catalog.upsertOpticalDrive({ devicePath: `/dev/synthetic-rescue-${info.project.name}`, isPresent: true, isEnabled: true });
+    const image = savedDvdRescueFixtureImage(nativeRescueFixtures ? "proved" : undefined);
+    const inspected = await inspectDvd(access, drive.id, `Synthetic Rescue ${info.project.name}`, 3, image.bytes.length);
+    const { id, evidence, archivePath, bytes } = publishSavedDvdRescueFixture(access, originals, inspected, image);
     await page.goto(`/discs/archives/${id}/review`);
     const rescue = page.getByRole("region", { name: "Saved DVD rescue" });
     await page.getByText("Committed outcomes", { exact: true }).click();
