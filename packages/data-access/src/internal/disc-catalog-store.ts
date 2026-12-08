@@ -415,6 +415,7 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
   ensureTmdbIdentity: (transaction: Transaction, item: MediaItem, identity: TmdbIdentity, timestamp: Date) => void;
   readArchivePlayback: (id: OriginalDiscArchiveId, reader: Reader) => ArchivePlaybackSnapshot;
   retainArchivePlayback: (transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date, previous: ArchivePlaybackSnapshot) => void;
+  materializeUnaffectedRescue: (transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date) => void;
 }): DiscCatalogAccess & {
   readFrom(id: DiscRecordId, reader: Reader): DiscCatalogState;
   snapshot: DiscCatalogReadAccess & {
@@ -878,6 +879,9 @@ export function createDiscCatalogAccess(database: Database, dependencies: {
         if (prior && preview) {
           if (preview.outcome !== catalogDigest(proposedEffects(transaction, next, prior))) throw stalePreview();
           transaction.delete(mutationInvocations).where(eq(mutationInvocations.key, preview.key)).run();
+        }
+        if (complete) {
+          for (const archiveId of next.archiveIds) dependencies.materializeUnaffectedRescue(transaction, archiveId, timestamp);
         }
         return next;
       });

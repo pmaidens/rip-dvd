@@ -93,6 +93,16 @@ try {
   assert.equal(savedPath.titleNumber, 1);
   assert.equal(savedPath.chapterEnd, 1);
   assert.deepEqual(savedPath.navigation, { videoTitleSetNumber: 1, titleSetTitleNumber: 1, programChainNumber: 1 });
+  function imageRange(fileName) {
+    const file = readFileSync(join(directory, "dvd", "VIDEO_TS", fileName));
+    const offset = original.indexOf(file);
+    assert.ok(offset >= 0 && offset % 2048 === 0 && file.length % 2048 === 0);
+    return { startLba: offset / 2048, sectorCount: file.length / 2048 };
+  }
+  assert.deepEqual(savedPath.sourceMap, {
+    navigation: { complete: true, ranges: [imageRange("VIDEO_TS.IFO"), imageRange("VTS_01_0.IFO")] },
+    chapters: [{ complete: true, ranges: [imageRange("VTS_01_1.VOB")] }],
+  });
 
   // Damage both generated copies of the title-set IFO while retaining the VMG
   // title table so the inspector can report a reason for the specific title.

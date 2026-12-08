@@ -573,6 +573,11 @@ function outputProvenance(input: ResolvedEncodeOutput) {
 
 function recordedSourceDamage(record: EncodeOutputValidationRecord | null) {
   const source = record?.sourceSnapshot?.source;
+  if (source?.savedRescue && source.damage) {
+    const { mappingComplete, knownUnrecoveredSourceSectorCount } = source.damage;
+    return { knownSourceDamage: knownUnrecoveredSourceSectorCount > 0 ? true : mappingComplete ? false : null,
+      unknownImpact: !mappingComplete, sourceContinuityRisk: null, watchability: "not_assessed" as const };
+  }
   const item = !source?.savedRescue ? source?.assessment.items.find((candidate) => candidate.titleIdentityId === source.decision.titleIdentityId) : undefined;
   return {
     knownSourceDamage: item === undefined ? null : item.unrecoveredUniqueSourceSectorCount > 0,

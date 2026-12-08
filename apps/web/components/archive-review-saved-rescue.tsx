@@ -1,6 +1,7 @@
 "use client";
 
 import type { ArchiveReview, ArchiveReviewPreview } from "@rip-dvd/application";
+import type { SavedDvdRescueDamage } from "@rip-dvd/data-access";
 import { useState } from "react";
 
 import { createMutationKey } from "../lib/mutation-key";
@@ -10,6 +11,18 @@ import styles from "./disc-intake-details.module.css";
 type Rescue = NonNullable<ArchiveReview["rescue"]>;
 type Preview = Extract<ArchiveReviewPreview, { action: "record_saved_rescue" }>;
 type AcceptancePreview = Extract<ArchiveReviewPreview, { action: "accept_saved_rescue_title_damage" }>;
+
+function RescueDamage({ damage }: { damage: SavedDvdRescueDamage }) {
+  const { knownUnrecoveredSourceSectorCount: missing, uniqueSourceSectorCount, mappingComplete } = damage;
+  return <>
+    {missing > 0
+      ? <> · {missing.toLocaleString()} known unrecovered {missing === 1 ? "sector" : "sectors"}</>
+      : mappingComplete && <> · No overlap with Unrecovered Source</>}
+    {mappingComplete
+      ? <> · {uniqueSourceSectorCount?.toLocaleString()} mapped source sectors</>
+      : <> · Source mapping incomplete, damage impact unknown</>}
+  </>;
+}
 
 function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
   api: string;
@@ -24,6 +37,7 @@ function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const choices = mappings.filter((mapping) => mapping.state === "compatible" && mapping.bindingId !== null &&
+    mapping.damageImpact !== "unaffected" &&
     mapping.blockingReasons.every(({ code }) => code === "TITLE_DAMAGE_REVIEW_REQUIRED"));
   if (choices.length === 0) return null;
 
@@ -85,8 +99,8 @@ function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
     </fieldset>
     {review?.preview.selection && <>
       <p>Title {review.preview.selection.titleNumber}, angle {review.preview.selection.effectiveAngle},
-        chapters {review.preview.selection.chapterStart}–{review.preview.selection.chapterEnd}.
-        The full impact of Unrecovered Source on this selection is unknown.</p>
+        chapters {review.preview.selection.chapterStart}–{review.preview.selection.chapterEnd}
+        {review.preview.damage && <RescueDamage damage={review.preview.damage} />}</p>
       <p>Reviewed ISO SHA-256 <code style={{ overflowWrap: "anywhere" }}>{review.preview.evidence?.source.sha256}</code></p>
       <div className={styles.controls}>
         <button type="button" disabled={disabled || pending} onClick={() => void accept()}>Accept damage for this selection</button>
@@ -155,7 +169,7 @@ export function ArchiveReviewSavedRescue({
       {rescue.inspection.paths.length > 0 && <ul aria-label="Saved playback paths">
         {rescue.inspection.paths.map((path) => <li key={path.titleNumber}>
           Title {path.titleNumber} · {path.state === "proved"
-            ? `Angle ${path.effectiveAngle} · Chapters ${path.chapterStart}–${path.chapterEnd} · Damage impact unknown`
+            ? <>Angle {path.effectiveAngle} · Chapters {path.chapterStart}–{path.chapterEnd}<RescueDamage damage={path.damage} /></>
             : path.reason.message}
         </li>)}
       </ul>}
@@ -172,6 +186,8 @@ export function ArchiveReviewSavedRescue({
         <ul>{rescue.mappings.map((mapping) => <li key={mapping.mappingId}>
           {mapping.label} · {mapping.state === "compatible"
             ? <>{`Compatible with title ${mapping.titleNumber}, angle ${mapping.effectiveAngle}, chapters ${mapping.chapterStart}–${mapping.chapterEnd}`}
+              <RescueDamage damage={mapping.damage} />
+              {mapping.damageImpact === "unaffected" && mapping.blockingReasons.length === 0 && <> · Eligible for Encoding</>}
               {mapping.acceptance && <> · Title Damage Acceptance recorded by {mapping.acceptance.operator}</>}</>
             : mapping.reason.message}
         </li>)}</ul>

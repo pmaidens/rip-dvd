@@ -12,6 +12,87 @@ import { publishSyntheticClaim } from "./encode-output-provenance.test-support.j
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 import { completeSyntheticSavedRescueCatalog, nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector } from "./saved-dvd-rescue.test-support.js";
 
+it.each([false, true])("queues an unaffected chapter range without acceptance (Catalog first: %s)", async (catalogFirst) => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    const clean = { startLba: 0, sectorCount: 1 };
+    const missing = { startLba: 1, sectorCount: 1 };
+    const complete = (range: typeof clean) => ({ complete: true, ranges: [range] });
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true, sourceMaps: [
+      { navigation: complete(clean), chapters: [complete(clean), complete(missing)] },
+      { navigation: complete(clean), chapters: [complete(missing), { complete: false, ranges: [] }] },
+    ] });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const prior = catalogFirst ? completeSyntheticSavedRescueCatalog(access, movie, true) : null;
+    const input = { action: "record_saved_rescue", evidence: {
+      ...evidence, playbackObservation: { ...evidence.playbackObservation, titleNumber: 2, chapterEnd: 2 },
+    } };
+    const preview = await cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(input));
+    const { previewToken } = preview.result as { previewToken: string };
+    expect(await cli.run(["archive-review", "commit", id, "--key", "synthetic-source-map", "--stdin"], undefined,
+      JSON.stringify({ ...input, previewToken, acknowledge: true }))).toMatchObject({ exitCode: 0 });
+    const completed = prior ?? completeSyntheticSavedRescueCatalog(access, movie, true);
+    expect(await cli.run(["archive-review", "show", id])).toMatchObject({ exitCode: 0, result: { rescue: {
+      playbackObservation: { titleNumber: 2, chapterEnd: 2, sampleDecode: "succeeded" },
+      inspection: { paths: [
+        { titleNumber: 1, damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 1, uniqueSourceSectorCount: 2 } },
+        { titleNumber: 2, damage: { mappingComplete: false, knownUnrecoveredSourceSectorCount: 1, uniqueSourceSectorCount: null } },
+      ] },
+      mappings: [
+        { chapterStart: 1, chapterEnd: 1, acceptance: null, blockingReasons: [],
+          damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 0, uniqueSourceSectorCount: 1 } },
+        { acceptance: null, blockingReasons: [{ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }] },
+      ],
+    } } });
+    const profile = access.encodingProfiles.create({ key: "synthetic-unaffected", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const profileArgs = ["--encoding-profile-id", profile.id];
+    const queue = await cli.run(["encode-queue", ...profileArgs]);
+    expect(queue).toMatchObject({ exitCode: 0, result: { selections: [
+      { bindingId: expect.any(String), completedRevisionId: completed.id, logicalJob: null },
+    ] } });
+    const { selections: [{ bindingId }] } = queue.result as { selections: [{ bindingId: string }] };
+    const pair = ["--binding-id", bindingId, "--completed-revision-id", completed.id];
+    const resolve = await cli.run(["encode-resolve", ...pair, ...profileArgs]);
+    const { resolvedBindings: [binding] } = resolve.result as { resolvedBindings: [EncodeQueueBindingResolution] };
+    expect(binding).toMatchObject({ current: { expectedSourceDecision: { acceptanceIdentity: null } }, blockingReasons: [] });
+    const enqueue = (name: string) => cli.run(["encode-enqueue", ...pair, ...profileArgs, "--key", name,
+      "--output-path", join(cli.mediaLibraryPath, "synthetic-unaffected.mkv"),
+      "--source-decision", JSON.stringify(binding.current!.expectedSourceDecision)]);
+    const scheduled = await enqueue("synthetic-unaffected-encode");
+    expect(scheduled).toMatchObject({ exitCode: 0, result: { job: { status: "queued" } } });
+    const { job } = scheduled.result as { job: { id: string } };
+    if (catalogFirst) {
+      const claim = await claimNextEncodeJob(access, "synthetic-worker", cli.originalsLibraryPath);
+      expect(claim).toMatchObject({ id: job.id });
+      expect(access.encodeJobs.findClaimSnapshot(claim!.claimToken)).toMatchObject({ source: {
+        acceptance: null, damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 0 },
+        resolvedSource: { chapterStart: 1, chapterEnd: 1 }, rescueEvidence: { source: { sha256: evidence.sourceSha256 } },
+      } });
+      publishSyntheticClaim(access, claim!);
+      expect(await cli.run(["encode-output", "inspect", encodeOutputArtifactIdentity(claim!.id)], undefined, undefined,
+        { encodeOutputMediaProbe: async () => ({ durationSeconds: 10, streams: [] }) })).toMatchObject({
+        exitCode: 0, result: { artifact: { sourceDamage: { knownSourceDamage: false, unknownImpact: false },
+          validation: { result: "passed" } } },
+      });
+    } else {
+      const changed = Buffer.from(bytes);
+      changed[0] = 7;
+      writeFileSync(archivePath, changed);
+      expect(await enqueue("synthetic-unaffected-stale")).toMatchObject({
+        exitCode: 2, result: { error: { code: "STALE_ENCODE_BINDING" } },
+      });
+      expect(await claimNextEncodeJob(access, "synthetic-worker", cli.originalsLibraryPath)).toBeNull();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
 it("records a retained rescue before Cataloging and invalidates its evidence when the saved bytes change", async () => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();
@@ -249,7 +330,8 @@ it.runIf(Boolean(nativeRescueFixtures)).each(["proved", "unresolved"] as const)(
       const recorded = await cli.run(["archive-review", "commit", id, "--key", "synthetic-native-rescue", "--stdin"], undefined,
         JSON.stringify({ ...input, previewToken, acknowledge: true }));
       const path = nativeFixture === "proved"
-        ? { state: "proved", titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1, damageImpact: "unknown" }
+        ? { state: "proved", titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 1, damageImpact: "unaffected",
+          damage: { mappingComplete: true, knownUnrecoveredSourceSectorCount: 0, uniqueSourceSectorCount: expect.any(Number) } }
         : { state: "unresolved", titleNumber: 1, reason: { code: "RESCUE_NAVIGATION_UNREADABLE" } };
       expect(recorded).toMatchObject({ exitCode: 0, result: { rescue: { inspection: { paths: [path] } } } });
       expect(await cli.run(["archive-review", "show", id])).toMatchObject({

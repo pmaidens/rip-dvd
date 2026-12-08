@@ -213,6 +213,8 @@ function EncodeOutputInspectionDetails({
   inspection: EncodeOutputInspection;
 }) {
   const artifact = inspection.artifact;
+  const source = artifact.provenance.sourceSnapshot?.source;
+  const rescueAcceptance = source?.savedRescue ? source.acceptance : null;
   return (
     <section
       className="encode-output-inspection"
@@ -353,14 +355,14 @@ function EncodeOutputInspectionDetails({
           <dt>Source snapshot</dt>
           <dd>{displayTerm(artifact.provenance.sourceSnapshotAvailability)}</dd>
         </div>
-        {artifact.provenance.sourceSnapshot?.source.savedRescue && <div>
+        {rescueAcceptance && <div>
           <dt>Title Damage Acceptance</dt>
           <dd>
-            {artifact.provenance.sourceSnapshot.source.acceptance.operator} accepted title{" "}
-            {artifact.provenance.sourceSnapshot.source.acceptance.selection.titleNumber}, angle{" "}
-            {artifact.provenance.sourceSnapshot.source.acceptance.selection.effectiveAngle}, chapters{" "}
-            {artifact.provenance.sourceSnapshot.source.acceptance.selection.chapterStart}–{artifact.provenance.sourceSnapshot.source.acceptance.selection.chapterEnd}.
-            {artifact.provenance.sourceSnapshot.source.acceptance.observedPlaybackDamage && " The operator observed damage during playback."}
+            {rescueAcceptance.operator} accepted title{" "}
+            {rescueAcceptance.selection.titleNumber}, angle{" "}
+            {rescueAcceptance.selection.effectiveAngle}, chapters{" "}
+            {rescueAcceptance.selection.chapterStart}–{rescueAcceptance.selection.chapterEnd}.
+            {rescueAcceptance.observedPlaybackDamage && " The operator observed damage during playback."}
           </dd>
         </div>}
         <div>

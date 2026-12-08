@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, fstatSync } from "node:fs";
 import { open } from "node:fs/promises";
 
-import { proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
+import { createSavedRescueDamageReader, proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId, type SavedDvdRescueEvidence, type SavedDvdRescueInspection } from "@rip-dvd/data-access";
 
 
 import { ArchiveReviewError, invalid, record } from "./archive-review-input.js";
@@ -106,7 +106,7 @@ export async function commitSavedDvdRescue(
     if (nonzeroBadSector) throw new ArchiveReviewError("RESCUE_PROVENANCE_MISMATCH",
       "The rescue map marks sectors that do not contain the rescue reader's zero fill in the saved ISO.");
     assertCurrentFile();
-    const inspection = await inspectSavedDvdRescue(file.fd);
+    const inspection = await inspectSavedDvdRescue(file.fd, evidence.rescueMap.totalSectorCount);
     verifyObservation(evidence.playbackObservation, inspection);
     return access.savedDvdRescue.record(key, id, previewToken, evidenceDigest, expected,
       { evidence, sourceRevision: expected.sourceRevision, fileIdentity: identity, inspection }, assertCurrentFile);
@@ -132,8 +132,9 @@ export function readSavedDvdRescue(
   const origin = completed && discRecordId ? access.savedDvdRescue.playbackLayout(id, evidence, discRecordId) : null;
   const originalTitles = origin?.revision === completed?.layoutRevision ? origin?.titles : undefined;
   const encoding = access.archivePlayback.readEncodingSource(id);
+  const readDamage = createSavedRescueDamageReader(latest.record);
   const mappings = completed?.dispositions.filter((mapping) => mapping.action === "map").map((mapping) => {
-    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record.inspection);
+    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record, readDamage);
     if (proof.state === "unresolved") return proof;
     const { path: _path, title: _title, ...view } = proof;
     const binding = encoding?.playback.items.find((item) => item.mapping.mappingId === mapping.mappingId);

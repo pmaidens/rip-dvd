@@ -64,7 +64,7 @@ function snapshotClaimSource(
 }
 
 function snapshotSavedRescueClaim(access: DataAccess, job: EncodeJob, originalsLibraryPath: string,
-  ownership: ArchiveImageOwnership): SavedRescueEncodeClaimSource {
+  ownership: ArchiveImageOwnership): Extract<SavedRescueEncodeClaimSource, { rescueEvidence: object }> {
   return access.readConsistentSnapshot((snapshot) => {
     const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId] });
     const decision = job.expectedSourceDecision;
@@ -80,17 +80,17 @@ function snapshotSavedRescueClaim(access: DataAccess, job: EncodeJob, originalsL
     const source = snapshot.archivePlayback.readEncodingSource(id)?.savedRescueByBinding?.get(binding.bindingId);
     const [profile] = snapshot.encodingProfiles.list({ ids: [job.encodingProfileId] });
     const [archive] = snapshot.catalog.listOriginalDiscArchives({ ids: [id] });
-    if (!source?.acceptance || !archive || !profile ||
+    if (!source || !archive || !profile ||
       profile.mediaDomain !== "dvd_video" || encodingProfileSettingsBlockingReasons(profile.settings).length > 0) {
       throw new DomainInvariantError("Saved rescue claim source or Encoding Profile is unavailable");
     }
-    const { title, selection: resolvedSource, acceptance } = source;
+    const { title, selection: resolvedSource, acceptance, evidence: rescueEvidence, damage } = source;
     const { titleNumber, effectiveAngle, chapterStart, chapterEnd } = resolvedSource;
     return {
       schemaVersion: 1, archive: { id, archivePath: archive.archivePath, fingerprint: archive.fingerprint },
       checkpoint: null, savedRescue: { fileIdentity: source.fileIdentity }, decision,
       selection: { id: selection.id, mediaItemId: selection.mediaItemId, sourceIdentity: selection.sourceIdentity },
-      title, resolvedSource, acceptance,
+      title, resolvedSource, acceptance, rescueEvidence, damage,
       profile: { id: profile.id, key: profile.key, version: profile.version, settings: profile.settings },
       output: { policyVersion: "encode-claim-output-v1", path: job.outputPath, format: "av_mkv",
         preset: String(profile.settings.preset).trim(),
@@ -118,12 +118,12 @@ async function claimSavedRescue(access: DataAccess, workerId: string, queued: En
       throw new SavedRescueSourceChangedError();
     }
     signal?.throwIfAborted();
-    if (hash.digest("hex") !== prepared.acceptance.source.sha256) throw new SavedRescueSourceChangedError();
+    if (hash.digest("hex") !== prepared.rescueEvidence.source.sha256) throw new SavedRescueSourceChangedError();
     return access.encodeJobs.claimNext(workerId, { jobId: queued.id, snapshotSource(job) {
       const current = snapshotSavedRescueClaim(access, job, originalsLibraryPath, ownership);
       if (current.savedRescue.fileIdentity !== prepared.savedRescue.fileIdentity ||
         current.archive.archivePath !== prepared.archive.archivePath ||
-        current.acceptance.id !== prepared.acceptance.id) throw new SavedRescueSourceChangedError();
+        canonicalPublicationJson(current.decision) !== canonicalPublicationJson(prepared.decision)) throw new SavedRescueSourceChangedError();
       assertCurrent();
       return current;
     } });

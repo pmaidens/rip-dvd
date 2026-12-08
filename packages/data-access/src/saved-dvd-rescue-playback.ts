@@ -1,7 +1,32 @@
 import type { DvdTitle } from "./dvd-scan.js";
 import type { CatalogMapping } from "./archive-playback.js";
 import type { DiscCatalogLayout } from "./disc-catalog.js";
-import type { SavedDvdRescueInspection } from "./saved-dvd-rescue.js";
+import { isBadSector } from "./dvd-bad-sector-bitmap.js";
+import { savedRescueDamageImpact, type SavedDvdRescueDamage, type SavedDvdRescueRecord } from "./saved-dvd-rescue.js";
+import type { UnreadableSectorRange } from "./types.js";
+
+export function createSavedRescueDamageReader(record: SavedDvdRescueRecord) {
+  const bitmap = Buffer.from(record.evidence.rescueMap.recoveryProtocol.badSectorBitmapHex, "hex");
+  return (sourceMap: Extract<SavedDvdRescueRecord["inspection"]["paths"][number], { state: "proved" }>["sourceMap"],
+    chapterStart: number, chapterEnd: number): SavedDvdRescueDamage => {
+    const groups = sourceMap ? [sourceMap.navigation, ...sourceMap.chapters.slice(chapterStart - 1, chapterEnd)] : [];
+    const mappingComplete = groups.length === chapterEnd - chapterStart + 2 && groups.every(({ complete }) => complete);
+    const ranges = groups.flatMap(({ ranges }) => ranges).sort((left, right) => left.startLba - right.startLba);
+    let end = 0;
+    let uniqueSourceSectorCount = 0;
+    let knownUnrecoveredSourceSectorCount = 0;
+    for (const { startLba, sectorCount } of ranges) {
+      const start = Math.max(end, startLba);
+      end = Math.max(end, startLba + sectorCount);
+      uniqueSourceSectorCount += end - start;
+      for (let lba = start; lba < end; lba++) {
+        if (isBadSector(bitmap, lba)) knownUnrecoveredSourceSectorCount++;
+      }
+    }
+    return { mappingComplete, knownUnrecoveredSourceSectorCount,
+      uniqueSourceSectorCount: mappingComplete ? uniqueSourceSectorCount : null };
+  };
+}
 
 function sameStreams(left: readonly number[], right: readonly number[]) {
   return left.length === right.length && left.every((id) => right.includes(id));
@@ -20,7 +45,8 @@ function sameTitleMetadata(left: DvdTitle, right: DvdTitle) {
 }
 
 export function proveSavedRescueMapping(mapping: CatalogMapping, originalTitles: DiscCatalogLayout["titles"] | undefined,
-  inspection: SavedDvdRescueInspection) {
+  record: SavedDvdRescueRecord, readDamage = createSavedRescueDamageReader(record)) {
+  const { inspection } = record;
   const { mappingId, source, mediaItemId } = mapping;
     const title = originalTitles?.find((entry) => entry.layoutTitleId === source.layoutTitleId);
     const label = mapping.label ?? (title ? `Catalog title ${title.number}` : mapping.role.replaceAll("_", " "));
@@ -47,6 +73,7 @@ export function proveSavedRescueMapping(mapping: CatalogMapping, originalTitles:
     if (chapterStart < path.chapterStart || chapterEnd > path.chapterEnd || chapterEnd < chapterStart) {
       return unresolved("RESCUE_CHAPTER_RANGE_UNPROVED", "The saved playback path does not cover the Catalog chapter range.");
     }
-    return { mappingId, mediaItemId, label, state: "compatible" as const, titleNumber: path.titleNumber,
-      effectiveAngle: path.effectiveAngle, chapterStart, chapterEnd, damageImpact: "unknown" as const, path, title };
+  const damage = readDamage(path.sourceMap, chapterStart, chapterEnd);
+  return { mappingId, mediaItemId, label, state: "compatible" as const, titleNumber: path.titleNumber,
+    effectiveAngle: path.effectiveAngle, chapterStart, chapterEnd, damage, damageImpact: savedRescueDamageImpact(damage), path, title };
 }

@@ -1,5 +1,5 @@
 import { createSavedDvdRescueStore } from "./saved-dvd-rescue-store.js";
-import { isSavedDvdRescueSourceDecision } from "../saved-dvd-rescue.js";
+import { isSavedDvdRescueSourceDecision, savedRescueDamageImpact } from "../saved-dvd-rescue.js";
 import { acceptedRearchiveFrom, createArchiveReviewRearchiveAccess, type RearchiveReviewContext } from "./archive-review-rearchive-store.js";
 import type { ArchiveReviewRearchivePlan, RearchiveDecisionRequest, RearchiveWorkPreview } from "../archive-review-rearchive.js";
 import { DVD_RECOVERY_EVIDENCE_ENCODING } from "../dvd-recovery-evidence.js";
@@ -12597,20 +12597,31 @@ export function createDataAccessInternal(
     ensureTmdbIdentity: ensureMediaItemTmdbIdentity,
     readArchivePlayback: (id, reader) => archivePlayback.read(id, reader),
     retainArchivePlayback: (transaction, id, timestamp, previous) => archivePlayback.retain(transaction, id, timestamp, previous),
+    materializeUnaffectedRescue: (transaction, id, timestamp) => {
+      if (savedDvdRescue.read(id, transaction).latest) materializeSavedRescue(transaction, id, timestamp);
+    },
   });
-  const savedDvdRescue = createSavedDvdRescueStore(database, (transaction, id, bindingId, timestamp) => {
+  function materializeSavedRescue(transaction: CatalogTransaction, id: OriginalDiscArchiveId, timestamp: Date, bindingId?: string) {
     const source = archivePlayback.readEncoding(id, transaction);
-    const binding = source.playback.items.find((item) => item.id === bindingId);
-    if (!binding || !source.savedRescueByBinding?.has(bindingId) || source.ambiguousSelectionBindings.has(bindingId)) {
+    const bindings = source.playback.items.filter((item) => {
+      const rescue = source.savedRescueByBinding?.get(item.id);
+      if (!rescue || source.ambiguousSelectionBindings.has(item.id) || !source.selectionSourcesByBinding.has(item.id)) return false;
+      return bindingId === undefined
+        ? item.readinessReasons.length === 0 && savedRescueDamageImpact(rescue.damage) === "unaffected"
+        : item.id === bindingId;
+    });
+    if (bindings.length === 0 && bindingId !== undefined) {
       throw new DomainInvariantError("A current, unambiguous saved rescue binding is required");
     }
+    if (bindings.length === 0) return;
     const archive = requireRow(transaction.select().from(originalDiscArchives)
       .where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
-    materializeBindings(transaction, archive, [{
-      bindingId, mapping: binding.mapping, replacementDiscSelectionId: source.selectionIdsByBinding.get(bindingId) ?? null,
-    }], source.selectionSourcesByBinding, timestamp);
-    archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: [binding] });
-  });
+    materializeBindings(transaction, archive, bindings.map((item) => ({
+      bindingId: item.id, mapping: item.mapping, replacementDiscSelectionId: source.selectionIdsByBinding.get(item.id) ?? null,
+    })), source.selectionSourcesByBinding, timestamp);
+    archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: bindings });
+  }
+  const savedDvdRescue = createSavedDvdRescueStore(database, materializeSavedRescue);
   const archivePlayback = createArchivePlaybackAccess(database, {
     savedRescue: savedDvdRescue,
     readCatalog: discCatalog.readFrom,

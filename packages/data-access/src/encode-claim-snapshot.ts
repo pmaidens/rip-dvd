@@ -1,6 +1,6 @@
 import type { DvdTitle } from "./dvd-scan.js";
 import type { DvdTitleDamageAssessmentRecord } from "./dvd-title-damage-assessment.js";
-import type { SavedDvdRescueAcceptance, SavedDvdRescueSelection } from "./saved-dvd-rescue.js";
+import type { SavedDvdRescueAcceptance, SavedDvdRescueDamage, SavedDvdRescueReviewedEvidence, SavedDvdRescueSelection } from "./saved-dvd-rescue.js";
 import type {
   DiscSelection, DvdTitleDamageDecision, DvdTitleIdentityObservation,
   EncodeJob, EncodeJobClaimToken, EncodeJobId, EncodeSourceDecision, EncodingProfile,
@@ -47,12 +47,21 @@ export interface DvdCheckpointEncodeClaimSource extends EncodeClaimSourceDetails
   sourceContinuityRisk: boolean;
 }
 
-export interface SavedRescueEncodeClaimSource extends EncodeClaimSourceDetails {
+interface SavedRescueEncodeClaimDetails extends EncodeClaimSourceDetails {
   checkpoint: null;
   savedRescue: { fileIdentity: string };
   resolvedSource: SavedDvdRescueSelection;
-  acceptance: SavedDvdRescueAcceptance;
 }
+
+export type SavedRescueEncodeClaimSource = SavedRescueEncodeClaimDetails & ({
+  rescueEvidence: SavedDvdRescueReviewedEvidence;
+  damage: SavedDvdRescueDamage;
+  acceptance: SavedDvdRescueAcceptance | null;
+} | {
+  rescueEvidence?: never;
+  damage?: never;
+  acceptance: SavedDvdRescueAcceptance;
+});
 
 export type EncodeClaimSource = DvdCheckpointEncodeClaimSource | SavedRescueEncodeClaimSource;
 

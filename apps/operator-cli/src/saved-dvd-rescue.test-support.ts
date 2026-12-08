@@ -20,10 +20,12 @@ export function rescueSidecarInput(map: unknown) {
 
 export const nativeRescueFixtures = process.env.RIP_DVD_TEST_SAVED_RESCUE_FIXTURES;
 
-export function writeSyntheticSavedRescueInspector(directory: string, { secondProved = false, includeSecond = true } = {}) {
+export function writeSyntheticSavedRescueInspector(directory: string, { secondProved = false, includeSecond = true,
+  sourceMaps = [] }: { secondProved?: boolean; includeSecond?: boolean; sourceMaps?: unknown[] } = {}) {
   const path = (titleNumber: number, durationSeconds: number) => ({
     titleNumber, chapterEnd: 2, durationSeconds, audioStreamIds: [], subtitleStreamIds: [],
     navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: titleNumber, programChainNumber: titleNumber },
+    sourceMap: sourceMaps[titleNumber - 1],
   });
   const second = secondProved ? path(2, 45) : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
   const paths = [path(1, 2500), ...(includeSecond ? [second] : [])];
@@ -34,16 +36,18 @@ export function writeSyntheticSavedRescueInspector(directory: string, { secondPr
   ].join("\n"), { mode: 0o700 });
 }
 
-export function completeSyntheticSavedRescueCatalog(access: DataAccess, movie: ReturnType<typeof seedMovie>) {
+export function completeSyntheticSavedRescueCatalog(access: DataAccess, movie: ReturnType<typeof seedMovie>, firstChapterOnly = false) {
   const draft = access.discCatalog.read(movie.id);
   const [feature, extra] = draft.layout!.titles;
   return access.discCatalog.save({
     discRecordId: movie.id, expected: draft.expected, mutationKey: "synthetic-rescue-catalog-" + movie.id,
     kind: "movie", intent: "complete", subject: { mediaItemId: movie.movie.id },
     edits: [
-      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: (firstChapterOnly ? extra : feature)!.layoutTitleId },
         target: { identifiedMovie: true } },
-      { action: "map", role: "bonus_feature", source: { kind: "whole_title", layoutTitleId: extra!.layoutTitleId },
+      { action: "map", role: "bonus_feature", source: firstChapterOnly
+        ? { kind: "chapter_range", layoutTitleId: feature!.layoutTitleId, chapterStart: 1, chapterEnd: 1 }
+        : { kind: "whole_title", layoutTitleId: extra!.layoutTitleId },
         target: { createExtra: { title: "Synthetic Extra" } } },
     ],
   }).completed!;
