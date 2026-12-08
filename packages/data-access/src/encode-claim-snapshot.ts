@@ -1,5 +1,6 @@
 import type { DvdTitle } from "./dvd-scan.js";
 import type { DvdTitleDamageAssessmentRecord } from "./dvd-title-damage-assessment.js";
+import type { SavedDvdRescueAcceptance, SavedDvdRescueSelection } from "./saved-dvd-rescue.js";
 import type {
   DiscSelection, DvdTitleDamageDecision, DvdTitleIdentityObservation,
   EncodeJob, EncodeJobClaimToken, EncodeJobId, EncodeSourceDecision, EncodingProfile,
@@ -12,19 +13,12 @@ export type EncodeClaimEvidence<T> = T extends Date ? string
   : T extends readonly (infer Item)[] ? readonly EncodeClaimEvidence<Item>[]
   : T extends object ? { readonly [Key in keyof T]: EncodeClaimEvidence<T[Key]> } : T;
 
-export interface EncodeClaimSource {
+interface EncodeClaimSourceDetails {
   schemaVersion: 1;
   archive: Pick<OriginalDiscArchive, "id" | "archivePath" | "fingerprint">;
-  checkpoint: NonNullable<EncodeSourceDecision["checkpoint"]>;
   decision: EncodeSourceDecision;
   selection: Pick<DiscSelection, "id" | "mediaItemId" | "sourceIdentity">;
-  resolvedSource: Pick<DvdTitleIdentityObservation,
-    "navigation" | "selectedPath" | "displayTitleNumber" | "angleNumber" | "chapterStart" | "chapterEnd">;
   title: DvdTitle;
-  titleIdentity: EncodeClaimEvidence<DvdTitleIdentityObservation>;
-  assessment: EncodeClaimEvidence<DvdTitleDamageAssessmentRecord>;
-  acceptance: EncodeClaimEvidence<DvdTitleDamageDecision> | null;
-  sourceContinuityRisk: boolean;
   profile: Pick<EncodingProfile, "id" | "key" | "version" | "settings">;
   output: {
     policyVersion: "encode-claim-output-v1";
@@ -41,6 +35,26 @@ export interface EncodeClaimSource {
     expectedDurationSeconds: number | null;
   };
 }
+
+export interface DvdCheckpointEncodeClaimSource extends EncodeClaimSourceDetails {
+  savedRescue?: never;
+  checkpoint: NonNullable<EncodeSourceDecision["checkpoint"]>;
+  resolvedSource: Pick<DvdTitleIdentityObservation,
+    "navigation" | "selectedPath" | "displayTitleNumber" | "angleNumber" | "chapterStart" | "chapterEnd">;
+  titleIdentity: EncodeClaimEvidence<DvdTitleIdentityObservation>;
+  assessment: EncodeClaimEvidence<DvdTitleDamageAssessmentRecord>;
+  acceptance: EncodeClaimEvidence<DvdTitleDamageDecision> | null;
+  sourceContinuityRisk: boolean;
+}
+
+export interface SavedRescueEncodeClaimSource extends EncodeClaimSourceDetails {
+  checkpoint: null;
+  savedRescue: { fileIdentity: string };
+  resolvedSource: SavedDvdRescueSelection;
+  acceptance: SavedDvdRescueAcceptance;
+}
+
+export type EncodeClaimSource = DvdCheckpointEncodeClaimSource | SavedRescueEncodeClaimSource;
 
 export interface EncodeClaimSnapshot {
   id: EncodeJobClaimToken;

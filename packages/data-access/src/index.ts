@@ -246,7 +246,12 @@ export { discInspectionAttemptId } from "./disc-inspection-attempt.js";
 
 export { suggestedMediaOutputRelativePath } from "./media-output-name.js";
 
-export type { SavedDvdRescueEvidence, SavedDvdRescueInspection, SavedDvdRescuePath } from "./saved-dvd-rescue.js";
+export type {
+  SavedDvdRescueAcceptance, SavedDvdRescueBindingSource, SavedDvdRescueEvidence, SavedDvdRescueInspection, SavedDvdRescuePath,
+} from "./saved-dvd-rescue.js";
+export { currentSavedRescueFileIdentity, openSavedRescueSource, savedRescueFileIdentity, SavedRescueSourceChangedError } from "./saved-dvd-rescue-file.js";
+export { proveSavedRescueMapping } from "./saved-dvd-rescue-playback.js";
+export { isSavedDvdRescueSourceDecision } from "./saved-dvd-rescue.js";
 export { SavedDvdRescueConflictError } from "./internal/saved-dvd-rescue-store.js";
 export { badSectorRanges, isBadSector, parseBadSectorBitmap, readBadSectorBitmap } from "./dvd-bad-sector-bitmap.js";
 export * from "./dvd-read-failure-protocol.js";

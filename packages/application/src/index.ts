@@ -577,10 +577,11 @@ export function createApplicationOperations(
       historyGroup?: EncodeQueueHistoryGroup;
       query?: string;
       encodingProfileId?: EncodingProfileId;
+      getOriginals?: () => string;
     }) => readQueueOptions(
       access, input.selectionOffset ?? 0, input.profileOffset ?? 0,
       input.mediaLibraryPath, input.historyGroup ?? "not_encoded",
-      input.query, input.encodingProfileId,
+      input.query, input.encodingProfileId, input.getOriginals,
     ),
     resolveEncodeQueue: (input: {
       bindings: Parameters<typeof resolveQueueLogicalJobs>[1];
@@ -608,8 +609,8 @@ export function createApplicationOperations(
     readArchiveReviewHistory: (archiveId: string, params: URLSearchParams) => readArchiveReviewHistory(access, archiveId, params),
     readArchiveReviewDamage: (archiveId: string, params: URLSearchParams) =>
       readArchiveReviewDamage(access, archiveId, params, dependencies.archiveImageOwnership),
-    previewArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string) =>
-      previewArchiveReview(access, archiveId, input, getMediaLibraryPath),
+    previewArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string, getOriginals?: () => string) =>
+      previewArchiveReview(access, archiveId, input, getMediaLibraryPath, getOriginals),
     commitArchiveReview: (archiveId: string, input: unknown, getMediaLibraryPath?: () => string, getOriginals?: () => string) =>
       commitArchiveReview(access, archiveId, input, dependencies.archiveImageOwnership, getMediaLibraryPath, getOriginals),
     inspectArchiveEvidence: (archiveId: string, options?: { limit?: number; cursor?: string }) =>

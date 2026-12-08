@@ -1,8 +1,12 @@
 import { writeFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { delimiter, join } from "node:path";
+import { expect, it, vi } from "vitest";
 
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
-import { nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue } from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
+import {
+  completeSyntheticSavedRescueCatalog, nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector,
+} from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
+import { createEncodeJobsRoute } from "../encode-jobs/route";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 
 const fixtures = nativeRescueFixtures ? (["proved", "unresolved", "corrected"] as const) : (["synthetic", "corrected"] as const);
@@ -69,6 +73,71 @@ it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidat
     expect(changed).toMatchObject({ rescue: { state: "stale", reason: { code: "RESCUE_SOURCE_CHANGED" } } });
     expect(changed).toEqual((await cli.run(["archive-review", "show", id])).result);
   } finally {
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("uses the same exact-selection acceptance and Encoding decision over HTTP and the JSON CLI", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const completed = completeSyntheticSavedRescueCatalog(access, movie);
+    const profile = access.encodingProfiles.create({ key: "synthetic-rescue-parity", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const origin = "http://operator.example";
+    const request = (path: string, body: unknown) => new Request(origin + path, { method: "POST",
+      headers: { Origin: origin, Host: "operator.example", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const archivePathname = `/api/archive-reviews/${id}`;
+    const archiveCli = (verb: string, body: unknown, key?: string) =>
+      cli.run(["archive-review", verb, id, "--stdin", ...(key ? ["--key", key] : [])], undefined, JSON.stringify(body));
+    const importInput = { action: "record_saved_rescue", evidence };
+    const importPreview = (await archiveCli("preview", importInput)).result as { previewToken: string };
+    expect(await archiveCli("commit", { ...importInput, previewToken: importPreview.previewToken, acknowledge: true }, "synthetic-parity-rescue"))
+      .toMatchObject({ exitCode: 0 });
+    const [first, second] = access.archivePlayback.read(id).items;
+    const input = { action: "accept_saved_rescue_title_damage", mappingId: first!.mapping.mappingId,
+      operator: "Synthetic Operator", observedPlaybackDamage: true };
+    const post = (verb: "preview" | "commit", body: unknown) => archiveReviewDecisionRoute(
+      request(`${archivePathname}/${verb === "preview" ? "preview" : "decisions"}`, body), id, verb,
+      () => access, () => origin, () => cli.mediaLibraryPath, () => cli.originalsLibraryPath);
+    const preview = await post("preview", input);
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json();
+    expect(previewBody).toEqual((await archiveCli("preview", input)).result);
+    const confirmed = { ...input, previewToken: previewBody.previewToken, acknowledge: true };
+    const key = "synthetic-parity-acceptance";
+    const accepted = await post("commit", { ...confirmed, mutationKey: key });
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual((await archiveCli("commit", confirmed, key)).result);
+    const pair = { bindingId: first!.id, completedRevisionId: completed.id };
+    const pairArgs = ["--binding-id", pair.bindingId, "--completed-revision-id", pair.completedRevisionId];
+    const profileArgs = ["--encoding-profile-id", profile.id];
+    const resolved = (await cli.run(["encode-resolve", ...profileArgs, ...pairArgs,
+      "--binding-id", second!.id, "--completed-revision-id", completed.id])).result as {
+        resolvedBindings: [{ current: { expectedSourceDecision: unknown } }, { blockingReasons: unknown[] }];
+      };
+    expect(resolved.resolvedBindings[1].blockingReasons).toEqual([expect.objectContaining({ code: "TITLE_DAMAGE_REVIEW_REQUIRED" })]);
+    const expectedSourceDecision = resolved.resolvedBindings[0].current.expectedSourceDecision;
+    const outputPath = join(cli.mediaLibraryPath, "synthetic-http-rescue.mkv");
+    const enqueue = (mutationKey: string) => createEncodeJobsRoute(request("/api/encode-jobs",
+      { ...pair, mutationKey, outputPath, expectedSourceDecision, encodingProfileId: profile.id }),
+    () => access, () => ({ ...cli, webTrustedOrigin: origin }));
+    const enqueueCli = (mutationKey: string) => cli.run(["encode-enqueue", ...pairArgs, ...profileArgs, "--key", mutationKey,
+      "--output-path", outputPath, "--source-decision", JSON.stringify(expectedSourceDecision)]);
+    const scheduled = await enqueue("synthetic-parity-encode");
+    expect(scheduled.ok).toBe(true);
+    const cliScheduled = await enqueueCli("synthetic-parity-encode");
+    expect(cliScheduled).toMatchObject({ exitCode: 0, result: await scheduled.json() });
+    writeFileSync(archivePath, Buffer.alloc(bytes.length, 7));
+    const changed = await enqueue("synthetic-parity-changed");
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toEqual((await enqueueCli("synthetic-parity-changed")).result);
+  } finally {
+    vi.unstubAllEnvs();
     access.close();
     cli.dispose();
   }

@@ -19,8 +19,9 @@ export function EncodeOutputCorrespondence({ artifactIdentity, snapshot, renditi
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   useEffect(() => () => { sequence.current += 1; }, []);
-  const choices = snapshot?.source.assessment.items.flatMap((item) => item.estimatedAffectedPlayback?.intervals.map((interval, index) => ({
-    value: JSON.stringify({ assessmentIdentity: snapshot.source.assessment.id, titleIdentityObservationId: item.titleIdentityObservationId, intervalIndexes: [index] }),
+  const assessment = snapshot?.source.checkpoint ? snapshot.source.assessment : undefined;
+  const choices = assessment?.items.flatMap((item) => item.estimatedAffectedPlayback?.intervals.map((interval, index) => ({
+    value: JSON.stringify({ assessmentIdentity: assessment.id, titleIdentityObservationId: item.titleIdentityObservationId, intervalIndexes: [index] }),
     label: `Title identity ${item.titleIdentityObservationId}, interval ${index + 1}: ${intervalLabel(interval)}, ${interval.coverage}`,
   })) ?? []) ?? [];
   async function inspect(seek: boolean) {

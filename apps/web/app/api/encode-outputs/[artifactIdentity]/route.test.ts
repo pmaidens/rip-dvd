@@ -167,6 +167,7 @@ it("shares failed-artifact inspection and acknowledgement without changing norma
     expect(inspection.artifact).toMatchObject({ state: "validation_failed", validation: { result: "failed" },
       file: { completeness: "complete" }, inspectability: { status: "unknown" }, media: { playability: "not_assessed" } });
     const source = inspection.artifact.provenance.sourceSnapshot!.source;
+    if (!source.checkpoint) throw new Error("Expected a checkpoint source");
     const query = { assessmentIdentity: source.assessment.id, titleIdentityObservationId: source.titleIdentity.id, intervalIndexes: [0] };
     const intervalWeb = await createEncodeOutputIntervalsRoute(new Request(`${origin}/api/encode-outputs/${identity}/intervals?query=${encodeURIComponent(JSON.stringify(query))}`), identity, () => access, failedProbe);
     const intervalCli = await fixture.run(["encode-output", "intervals", identity, "--json", JSON.stringify(query)], undefined, undefined, { encodeOutputMediaProbe: failedProbe });

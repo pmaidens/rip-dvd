@@ -542,11 +542,11 @@ function presentedValidation(
   };
 }
 
+type PresentedClaimSource<T extends EncodeClaimSource> = T extends EncodeClaimSource
+  ? Omit<T, "archive" | "output"> & { archive: Omit<T["archive"], "archivePath">; output: Omit<T["output"], "path"> }
+  : never;
 type InspectedEncodeOutputSourceSnapshot = Omit<EncodeOutputSourceSnapshot, "source"> & {
-  source: Omit<EncodeClaimSource, "archive" | "output"> & {
-    archive: Omit<EncodeClaimSource["archive"], "archivePath">;
-    output: Omit<EncodeClaimSource["output"], "path">;
-  };
+  source: PresentedClaimSource<EncodeClaimSource>;
 };
 
 function presentedSourceSnapshot(record: EncodeOutputValidationRecord | null): InspectedEncodeOutputSourceSnapshot | null {
@@ -573,12 +573,12 @@ function outputProvenance(input: ResolvedEncodeOutput) {
 
 function recordedSourceDamage(record: EncodeOutputValidationRecord | null) {
   const source = record?.sourceSnapshot?.source;
-  const item = source?.assessment.items.find((candidate) => candidate.titleIdentityId === source.decision.titleIdentityId);
+  const item = !source?.savedRescue ? source?.assessment.items.find((candidate) => candidate.titleIdentityId === source.decision.titleIdentityId) : undefined;
   return {
     knownSourceDamage: item === undefined ? null : item.unrecoveredUniqueSourceSectorCount > 0,
     unknownImpact: source === undefined || item === undefined || item.mappingCoverage.state !== "complete" ||
-      assessmentHasUnknownSourceImpact(source.assessment),
-    sourceContinuityRisk: source?.sourceContinuityRisk ?? null,
+      (!source.savedRescue && assessmentHasUnknownSourceImpact(source.assessment)),
+    sourceContinuityRisk: source && !source.savedRescue ? source.sourceContinuityRisk : null,
     watchability: "not_assessed" as const,
   };
 }

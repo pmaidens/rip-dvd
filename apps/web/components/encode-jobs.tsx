@@ -9,6 +9,7 @@ import {
   type EncodeJobId,
   type EncodeJobStatus,
   type EncodeQueueHistoryGroup,
+  type EncodeSourceDecision,
   type EncodeQueueLogicalJob as LogicalEncodeJob,
   type EncodeCatalogBinding,
   type EncodingProfileId,
@@ -38,6 +39,7 @@ export interface EncodeSelectionOption extends EncodeCatalogBinding {
   priorCompletedJob: PriorCompletedEncodeJob | null;
   logicalJob: LogicalEncodeJob | null;
   suggestedOutputPath: string | null;
+  expectedSourceDecision?: EncodeSourceDecision | null;
   bindingBlockingReasons?: readonly { code: string; message: string }[];
   queueAction?: {
     eligible: boolean;
@@ -85,6 +87,7 @@ export type EncodeJobsLoadState =
 export interface QueueEncodeJobInput extends EncodeCatalogBinding {
   encodingProfileId: EncodingProfileId;
   outputPath: string;
+  expectedSourceDecision?: EncodeSourceDecision;
 }
 
 export type EncodeWorklistRowStatus =
@@ -1245,7 +1248,8 @@ function useEncodeWorklist({
     const apply = (selection: EncodeSelectionOption) => {
       const result = results.get(selection.bindingId);
       if (!result || result.completedRevisionId !== selection.completedRevisionId) return selection;
-      return { ...selection, logicalJob: result.logicalJob, bindingBlockingReasons: result.blockingReasons };
+      return { ...selection, logicalJob: result.logicalJob, bindingBlockingReasons: result.blockingReasons,
+        expectedSourceDecision: result.current?.expectedSourceDecision ?? null };
     };
     setCheckedSelections((current) => current.map(apply));
     setRows((current) => current.map((row) => {
@@ -1309,6 +1313,7 @@ function useEncodeWorklist({
               completedRevisionId: row.selection.completedRevisionId,
               encodingProfileId: profile.id,
               outputPath: row.outputPath.trim(),
+              ...(row.selection.expectedSourceDecision ? { expectedSourceDecision: row.selection.expectedSourceDecision } : {}),
             });
             if (queuedJob.status !== "queued") {
               throw new Error(

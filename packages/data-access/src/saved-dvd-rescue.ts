@@ -1,5 +1,6 @@
 import type { OutOfRangeDvdReadFailureResult } from "./dvd-read-failure-protocol.js";
-import type { OriginalDiscArchiveId } from "./types.js";
+import type { DvdTitle } from "./dvd-scan.js";
+import type { EncodeSourceDecision, OriginalDiscArchiveId } from "./types.js";
 
 export interface SavedDvdRescueEvidence {
   schemaVersion: 1;
@@ -70,4 +71,36 @@ export interface SavedDvdRescueRecord {
   fileIdentity: string;
   evidence: SavedDvdRescueEvidence;
   inspection: SavedDvdRescueInspection;
+}
+
+export type SavedDvdRescueSelection = Pick<Extract<SavedDvdRescuePath, { state: "proved" }>,
+  "titleNumber" | "effectiveAngle" | "navigation"> & { chapterStart: number; chapterEnd: number };
+
+export interface SavedDvdRescueReviewedEvidence {
+  receiptId: string;
+  sourceRevision: string;
+  rescueMapSha256: string;
+  source: { sha256: string; sizeBytes: number };
+}
+
+export interface SavedDvdRescueAcceptance extends SavedDvdRescueReviewedEvidence {
+  id: string;
+  decision: "accepted";
+  recordedAt: string;
+  operator: string;
+  selection: SavedDvdRescueSelection;
+  damageImpact: "unknown";
+  observedPlaybackDamage: boolean;
+}
+
+export interface SavedDvdRescueBindingSource {
+  evidence: SavedDvdRescueReviewedEvidence;
+  fileIdentity: string;
+  selection: SavedDvdRescueSelection;
+  title: DvdTitle;
+  acceptance: SavedDvdRescueAcceptance | null;
+}
+
+export function isSavedDvdRescueSourceDecision(decision: EncodeSourceDecision | null | undefined) {
+  return decision?.checkpoint === null && decision.reviewSetIdentity?.startsWith("saved-dvd-rescue-") === true;
 }

@@ -248,6 +248,26 @@ is available for that path. A successful sample is a Playback Observation.
 Recording this evidence leaves Archive Integrity, Title Damage Acceptance and
 Encoding admission as separate decisions.
 
+For a proved selection in a completed Disc Catalog, preview
+`accept_saved_rescue_title_damage` with its `mappingId` from `rescue.mappings`
+and the operator's name in `operator`. Set `observedPlaybackDamage` to true
+when the operator observed damage during playback. The full impact of
+Unrecovered Source can still be unknown. Review the exact angle, chapter
+range, saved ISO, and evidence receipt. Commit the same input with
+`previewToken`, `acknowledge: true`, and `--key`. Archive Review retains
+the decision in `committed-outcomes` history. Acceptance leaves Archive
+Integrity and the Encode Job queue as they were.
+
+The exact accepted selection appears in the Encoding picker and
+`encode-queue`. Pass the binding and completed revision to `encode-resolve`.
+Use its `expectedSourceDecision` JSON with `--source-decision` when enqueueing
+or requeueing. Enqueue, requeue, and worker claim check the current Catalog
+binding, saved source, and acceptance. Claim verifies the ISO checksum.
+The worker passes the verified ISO descriptor to the subtitle scan and
+encode and checks the file throughout the read. Output inspection retains
+the accepted source and playback selection separately from validation.
+Complete validation failures follow the existing failed-output Keep rules.
+
 ## Archive Review and encoding admission
 
 `show` returns the Original Disc Archive, its association outcome and durable

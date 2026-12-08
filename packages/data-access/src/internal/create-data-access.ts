@@ -1,4 +1,5 @@
 import { createSavedDvdRescueStore } from "./saved-dvd-rescue-store.js";
+import { isSavedDvdRescueSourceDecision } from "../saved-dvd-rescue.js";
 import { acceptedRearchiveFrom, createArchiveReviewRearchiveAccess, type RearchiveReviewContext } from "./archive-review-rearchive-store.js";
 import type { ArchiveReviewRearchivePlan, RearchiveDecisionRequest, RearchiveWorkPreview } from "../archive-review-rearchive.js";
 import { DVD_RECOVERY_EVIDENCE_ENCODING } from "../dvd-recovery-evidence.js";
@@ -2706,7 +2707,8 @@ export function createDataAccessInternal(
       select
         json_extract(value, '$.discSelectionId') as selection_id,
         json_extract(value, '$.bindingId') as binding_id,
-        json_extract(value, '$.sourceDescription') as source_description
+        json_extract(value, '$.sourceDescription') as source_description,
+        json_extract(value, '$.savedRescue') as saved_rescue
       from json_each((select bindings from requested_selection))
     ),
     completed_selection_history as (
@@ -2745,8 +2747,8 @@ export function createDataAccessInternal(
         on completed_selection_history.disc_selection_id = disc_selection.id
       left join requested_binding on requested_binding.selection_id = disc_selection.id
       where disc_selection.is_catalog_active = 1
-        and reviewed_archive.catalog_review_outcome =
-          'reviewed_with_selections'
+        and (reviewed_archive.catalog_review_outcome = 'reviewed_with_selections'
+          or requested_binding.saved_rescue = 1)
         and reviewed_archive.legacy_cutover_pending = 0
         and (
           (select bindings from requested_selection) is null or
@@ -5981,6 +5983,9 @@ export function createDataAccessInternal(
     }).run();
   }
 
+  // Guarded work must never fall through to the historical claim path.
+  const savedRescueJob = sql`coalesce(json_extract(${encodeJobs.expectedSourceDecision}, '$.reviewSetIdentity') like 'saved-dvd-rescue-%', 0)`;
+
   const encodeJobAdapter = {
     recordType: "encode job",
     find: (id) =>
@@ -6025,10 +6030,9 @@ export function createDataAccessInternal(
               isNull(encodeJobs.partialCleanupOutputPath),
               isNull(encodeJobs.partialCleanupLeaseToken),
               eq(discSelections.isCatalogActive, true),
-              eq(
-                originalDiscArchives.catalogReviewOutcome,
-                "reviewed_with_selections",
-              ),
+              options === undefined
+                ? and(eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"), sql`not ${savedRescueJob}`)
+                : or(eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"), savedRescueJob),
               eq(originalDiscArchives.legacyCutoverPending, false),
               noArchiveRecoveryWorkCondition(
                 transaction,
@@ -6068,8 +6072,9 @@ export function createDataAccessInternal(
           access.archiveJobs.listForArchive(selection.originalDiscArchiveId),
         ) !== null;
         // Legacy callers cannot claim new-format work without checkpoint preparation.
-        if (newFormat && options === undefined) return undefined;
-        const source = newFormat ? options!.snapshotSource(queued) : null;
+        const savedRescue = isSavedDvdRescueSourceDecision(queued.expectedSourceDecision);
+        if ((newFormat || savedRescue) && options === undefined) return undefined;
+        const source = newFormat || savedRescue ? options!.snapshotSource(queued) : null;
         if (source !== null && (source.archive.id !== selection.originalDiscArchiveId ||
           source.selection.id !== queued.discSelectionId || source.profile.id !== queued.encodingProfileId ||
           canonicalPublicationJson(source.decision) !== canonicalPublicationJson(queued.expectedSourceDecision))) {
@@ -6128,10 +6133,7 @@ export function createDataAccessInternal(
                   .where(and(
                     eq(discSelections.id, encodeJobs.discSelectionId),
                     eq(discSelections.isCatalogActive, true),
-                    eq(
-                      originalDiscArchives.catalogReviewOutcome,
-                      "reviewed_with_selections",
-                    ),
+                    savedRescue ? undefined : eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"),
                     eq(originalDiscArchives.legacyCutoverPending, false),
                     noArchiveRecoveryWorkCondition(
                       transaction,
@@ -6257,6 +6259,11 @@ export function createDataAccessInternal(
         const current = transaction.select().from(encodeJobs).where(eq(encodeJobs.id, id)).get();
         if (current) requireCurrentEncodeRequeueRevision(current, options);
         if (current?.status !== expectedStatus) return undefined;
+        const savedRescue = isSavedDvdRescueSourceDecision(options?.expectedSourceDecision);
+        if ((savedRescue || isSavedDvdRescueSourceDecision(current.expectedSourceDecision)) &&
+          (!savedRescue || !options?.assertSourceDecision)) {
+          throw new DomainInvariantError("Requeue requires the current saved rescue source decision");
+        }
         const replacesOutput = current.status === "completed" || current.replaceExistingOutput;
         const effectiveOutputPath = replacesOutput ? current.outputPath : options?.outputPath;
         const keepsOutputPath = effectiveOutputPath === undefined || effectiveOutputPath === current.outputPath;
@@ -6336,10 +6343,7 @@ export function createDataAccessInternal(
                     and(
                       eq(discSelections.id, encodeJobs.discSelectionId),
                       eq(discSelections.isCatalogActive, true),
-                      eq(
-                        originalDiscArchives.catalogReviewOutcome,
-                        "reviewed_with_selections",
-                      ),
+                      savedRescue ? undefined : eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"),
                       eq(originalDiscArchives.legacyCutoverPending, false),
                       dvdRecoveryEvidenceEncodeExclusion.forArchive(
                         transaction,
@@ -12585,7 +12589,21 @@ export function createDataAccessInternal(
     readArchivePlayback: (id, reader) => archivePlayback.read(id, reader),
     retainArchivePlayback: (transaction, id, timestamp, previous) => archivePlayback.retain(transaction, id, timestamp, previous),
   });
+  const savedDvdRescue = createSavedDvdRescueStore(database, (transaction, id, bindingId, timestamp) => {
+    const source = archivePlayback.readEncoding(id, transaction);
+    const binding = source.playback.items.find((item) => item.id === bindingId);
+    if (!binding || !source.savedRescueByBinding?.has(bindingId) || source.ambiguousSelectionBindings.has(bindingId)) {
+      throw new DomainInvariantError("A current, unambiguous saved rescue binding is required");
+    }
+    const archive = requireRow(transaction.select().from(originalDiscArchives)
+      .where(eq(originalDiscArchives.id, id)).get(), "Original Disc Archive", id);
+    materializeBindings(transaction, archive, [{
+      bindingId, mapping: binding.mapping, replacementDiscSelectionId: source.selectionIdsByBinding.get(bindingId) ?? null,
+    }], source.selectionSourcesByBinding, timestamp);
+    archivePlayback.retain(transaction, id, timestamp, { ...source.playback, items: [binding] });
+  });
   const archivePlayback = createArchivePlaybackAccess(database, {
+    savedRescue: savedDvdRescue,
     readCatalog: discCatalog.readFrom,
     legacyEncodingSource: sql`not ${dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id)}`,
     isRearchiveSourceSuperseded: (reader, id) => acceptedRearchiveFrom(reader, id) !== null,
@@ -12872,7 +12890,6 @@ export function createDataAccessInternal(
     },
   });
 
-  const savedDvdRescue = createSavedDvdRescueStore(database);
   const access: LegacySidecarDataAccess = {
     savedDvdRescue,
     archivePlayback: archivePlayback.access,
@@ -25513,6 +25530,10 @@ export function createDataAccessInternal(
           { behavior: "immediate" },
         );
         if (previous) return previous;
+        const savedRescue = isSavedDvdRescueSourceDecision(input.expectedSourceDecision);
+        if (savedRescue && !assertSourceDecision) {
+          throw new DomainInvariantError("Enqueue requires the current saved rescue source decision");
+        }
         const selectReviewState = (
           querySource: Pick<typeof database, "select">,
         ) =>
@@ -25567,8 +25588,7 @@ export function createDataAccessInternal(
           selectionReview: ReturnType<typeof selectReviewState>,
         ) => {
           if (
-            selectionReview.catalogReviewOutcome !==
-              "reviewed_with_selections" ||
+            (!savedRescue && selectionReview.catalogReviewOutcome !== "reviewed_with_selections") ||
             selectionReview.legacyCutoverPending
           ) {
             throw new DomainInvariantError(
@@ -25618,18 +25638,20 @@ export function createDataAccessInternal(
               throw new DvdRecoveryEvidenceEncodingUnavailableError();
             }
             requireCompletedReview(selectionReview);
-            const validated = validatedArchive ?? requireReviewableDiscSelections(selectionReview.originalDiscArchiveId, transaction);
-            if (
-              selectionReview.originalDiscArchiveId !== validated.id
-            ) {
-              throw new DomainInvariantError(
-                "Catalog changed during validation; retry the operation",
+            if (!savedRescue) {
+              const validated = validatedArchive ?? requireReviewableDiscSelections(selectionReview.originalDiscArchiveId, transaction);
+              if (
+                selectionReview.originalDiscArchiveId !== validated.id
+              ) {
+                throw new DomainInvariantError(
+                  "Catalog changed during validation; retry the operation",
+                );
+              }
+              requireCurrentCatalogValidation(
+                validated,
+                transaction,
               );
             }
-            requireCurrentCatalogValidation(
-              validated,
-              transaction,
-            );
             const existing = transaction
               .select()
               .from(encodeJobs)
@@ -25756,14 +25778,14 @@ export function createDataAccessInternal(
       listSourceClaimCandidates(options) {
         if (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 100 ||
           !Number.isSafeInteger(options.offset) || options.offset < 0) throw new DomainInvariantError("Invalid source claim candidate page");
-        // No source scans or queue materialization while the core admission gate is closed.
-        if (dvdRecoveryEvidenceEncodingGateClosed) return [];
         return database.select({ job: encodeJobs }).from(encodeJobs)
           .innerJoin(discSelections, eq(discSelections.id, encodeJobs.discSelectionId))
           .innerJoin(originalDiscArchives, eq(originalDiscArchives.id, discSelections.originalDiscArchiveId))
           .where(and(eq(encodeJobs.status, "queued"), eq(discSelections.isCatalogActive, true),
-            eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"),
-            dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id)))
+            or(savedRescueJob, dvdRecoveryEvidenceEncodingGateClosed ? undefined : and(
+              eq(originalDiscArchives.catalogReviewOutcome, "reviewed_with_selections"),
+              dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id),
+            ))))
           .orderBy(desc(encodeJobs.priority), asc(encodeJobs.createdAt), asc(encodeJobs.id))
           .limit(options.limit).offset(options.offset).all().map(({ job }) => job);
       },

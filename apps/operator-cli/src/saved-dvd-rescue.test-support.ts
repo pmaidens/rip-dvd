@@ -20,6 +20,34 @@ export function rescueSidecarInput(map: unknown) {
 
 export const nativeRescueFixtures = process.env.RIP_DVD_TEST_SAVED_RESCUE_FIXTURES;
 
+export function writeSyntheticSavedRescueInspector(directory: string, { secondProved = false } = {}) {
+  const path = (titleNumber: number, durationSeconds: number) => ({
+    titleNumber, chapterEnd: 2, durationSeconds, audioStreamIds: [], subtitleStreamIds: [],
+    navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: titleNumber, programChainNumber: titleNumber },
+  });
+  const second = secondProved ? path(2, 45) : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
+  writeFileSync(join(directory, "rip-dvd-preview-title"), [
+    "#!/bin/sh", "cat <<'INSPECTION'", "SAVED_DVD_RESCUE_TITLES 2",
+    ...[path(1, 2500), second].map((result) => `SAVED_DVD_RESCUE_PATH ${JSON.stringify(result)}`),
+    "INSPECTION", "",
+  ].join("\n"), { mode: 0o700 });
+}
+
+export function completeSyntheticSavedRescueCatalog(access: DataAccess, movie: ReturnType<typeof seedMovie>) {
+  const draft = access.discCatalog.read(movie.id);
+  const [feature, extra] = draft.layout!.titles;
+  return access.discCatalog.save({
+    discRecordId: movie.id, expected: draft.expected, mutationKey: "synthetic-rescue-catalog-" + movie.id,
+    kind: "movie", intent: "complete", subject: { mediaItemId: movie.movie.id },
+    edits: [
+      { action: "map", role: "main_feature", source: { kind: "whole_title", layoutTitleId: feature!.layoutTitleId },
+        target: { identifiedMovie: true } },
+      { action: "map", role: "bonus_feature", source: { kind: "whole_title", layoutTitleId: extra!.layoutTitleId },
+        target: { createExtra: { title: "Synthetic Extra" } } },
+    ],
+  }).completed!;
+}
+
 export function seedSavedDvdRescue(access: DataAccess, originals: string, label = "Synthetic Retained Rescue", options?: {
   correctedExtent?: boolean;
   nativeFixture?: "proved" | "unresolved";

@@ -353,6 +353,16 @@ function EncodeOutputInspectionDetails({
           <dt>Source snapshot</dt>
           <dd>{displayTerm(artifact.provenance.sourceSnapshotAvailability)}</dd>
         </div>
+        {artifact.provenance.sourceSnapshot?.source.savedRescue && <div>
+          <dt>Title Damage Acceptance</dt>
+          <dd>
+            {artifact.provenance.sourceSnapshot.source.acceptance.operator} accepted title{" "}
+            {artifact.provenance.sourceSnapshot.source.acceptance.selection.titleNumber}, angle{" "}
+            {artifact.provenance.sourceSnapshot.source.acceptance.selection.effectiveAngle}, chapters{" "}
+            {artifact.provenance.sourceSnapshot.source.acceptance.selection.chapterStart}–{artifact.provenance.sourceSnapshot.source.acceptance.selection.chapterEnd}.
+            {artifact.provenance.sourceSnapshot.source.acceptance.observedPlaybackDamage && " The operator observed damage during playback."}
+          </dd>
+        </div>}
         <div>
           <dt>Source snapshot detail</dt>
           <dd>

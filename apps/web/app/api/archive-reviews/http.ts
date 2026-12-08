@@ -86,7 +86,7 @@ export async function archiveReviewDecisionRoute(
       const input = body.payload;
       const operations = createApplicationOperations(getAccess());
       return noStoreJsonResponse(operation === "preview"
-        ? operations.previewArchiveReview(id, input, getMediaLibraryPath)
+        ? operations.previewArchiveReview(id, input, getMediaLibraryPath, getOriginals)
         : await operations.commitArchiveReview(id, input, getMediaLibraryPath, getOriginals));
     } catch (error) {
       return archiveReviewFailure(error);

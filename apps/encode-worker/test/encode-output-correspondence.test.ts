@@ -50,7 +50,9 @@ linux("reaches measured correspondence with the real supported HandBrake preset 
       failures: seeded.access.encodeJobs.listFailureReports([job.id]) })).toBe("completed");
     const identity = encodeOutputArtifactIdentity(job.id);
     const inspection = await fixture.run(["encode-output", "inspect", identity]);
-    const query = { assessmentIdentity: seeded.assessment.id, titleIdentityObservationId: seeded.access.encodeJobs.listClaimSnapshots(job.id)[0]!.source.titleIdentity.id, intervalIndexes: [0] };
+    const claimSource = seeded.access.encodeJobs.listClaimSnapshots(job.id)[0]!.source;
+    if (!claimSource.checkpoint) throw new Error("Expected a checkpoint source");
+    const query = { assessmentIdentity: seeded.assessment.id, titleIdentityObservationId: claimSource.titleIdentity.id, intervalIndexes: [0] };
     const cli = await fixture.run(["encode-output", "intervals", identity, "--json", JSON.stringify(query)]);
     const web = await createEncodeOutputIntervalsRoute(new Request(`http://localhost/api/encode-outputs/${identity}/intervals?query=${encodeURIComponent(JSON.stringify(query))}`), identity, () => seeded.access);
     expect(inspection).toMatchObject({ exitCode: 0, result: { artifact: { validation: { result: "passed" }, provenance: { sourceSnapshot: { source: { output: { preset: "Fast 1080p30" } } } } } } });
@@ -94,6 +96,7 @@ linux.each(["shifted", "shifted_pts", "repeated", "omitted", "truncated"] as con
     expect(authored.frames.map((frame) => [frame.pts, frame.duration ?? frame.pkt_duration]))
       .toEqual(Array.from({ length: expectedFrames }, (_, index) => [(kind === "shifted_pts" ? 21 : 0) + index * 40, 40]));
     const snapshot = seeded.access.encodeJobs.findClaimSnapshot(seeded.claim.claimToken)!;
+    if (!snapshot.source.checkpoint) throw new Error("Expected a checkpoint source");
     const source = await createArchiveImageOwnership({ authorityRootPath: fixture.originalsLibraryPath }).withConsistentRead({
       archiveId: seeded.archive.id, imagePath: seeded.archive.archivePath, originalsLibraryPath: fixture.originalsLibraryPath,
       signal: new AbortController().signal, task: (ownership) => measureEncodeSourceCell(snapshot, seeded.archive.archivePath, ownership),

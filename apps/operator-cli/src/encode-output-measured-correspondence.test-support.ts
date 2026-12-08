@@ -29,6 +29,7 @@ export async function publishMeasuredCorrespondenceOutput(
   const seeded = await seedCorrespondenceClaim(fixture, { sharedSource: options.sharedSource ?? true, singleCell: { imageContents } });
   try {
     const snapshot = seeded.access.encodeJobs.findClaimSnapshot(seeded.claim.claimToken)!;
+    if (!snapshot.source.checkpoint) throw new Error("Expected a checkpoint source");
     writeFileSync(seeded.claim.outputPath, "synthetic canonical output");
     // Make an exact mtime-preserving rewrite reproducible across filesystems.
     utimesSync(seeded.claim.outputPath, 1_700_000_000, 1_700_000_000);

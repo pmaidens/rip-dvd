@@ -142,16 +142,25 @@ try {
       "worker must receive the complete subtitle expectation");
     if (label === "Café des étoiles") {
       const output = join(directory, "encoded.mkv");
-      run("/usr/local/bin/rip-dvd-handbrake", ["--no-dvdnav", "-i", path, "-t", "1",
-        "-o", output, "-f", "av_mkv", "-e", "x264", "--encoder-preset", "ultrafast",
-        "-q", "30", "-a", "1", "-E", "av_aac", "-s", "1", "--subtitle-burned=none"]);
+      const descriptor = openSync(path, "r");
+      const source = "/proc/self/fd/3";
+      try {
+        assert.deepEqual(await nodeDvdSubtitleScanner.scan(source, 1, new AbortController().signal, descriptor),
+          expectedVobSubStreams, "the worker scan must accept the verified ISO descriptor");
+        run("/usr/local/bin/rip-dvd-handbrake", ["--no-dvdnav", "-i", source, "-t", "1", "--angle", "1", "--chapters", "1-1",
+          "-o", output, "-f", "av_mkv", "-e", "x264", "--encoder-preset", "ultrafast",
+          "-q", "30", "-a", "1", "-E", "av_aac", "-s", "1", "--subtitle-burned=none"],
+        { stdio: ["ignore", "pipe", "pipe", descriptor] });
+      } finally {
+        closeSync(descriptor);
+      }
       const { nodeEncodeOutputValidator } = await import(
         "/app/apps/encode-worker/dist/encode-output-validator.js"
       );
       await nodeEncodeOutputValidator.prepareAndValidate(output, new AbortController().signal, {
         expectedDurationSeconds: 3, expectedVobSubStreams,
       });
-      console.log("Accented-label DVD encode passed the worker's output and subtitle validation");
+      console.log("Descriptor-backed DVD encode passed the worker's output and subtitle validation");
     }
     assert.equal(createHash("sha256").update(readFileSync(path)).digest("hex"),
       createHash("sha256").update(fixture).digest("hex"), "scan must not mutate the ISO");

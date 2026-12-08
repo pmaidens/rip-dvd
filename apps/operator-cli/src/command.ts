@@ -226,6 +226,11 @@ const commandDefinitions = [
         evidence: ["schemaVersion: 1", "archiveId", "archiveJobId", "sourceSha256", "rescueMapSha256", "rescueMapJson", "playbackObservation (optional)"],
         review: "Preview the evidence and repeat it on commit with previewToken, acknowledge: true and --key.",
       },
+      savedRescueAcceptance: {
+        action: "accept_saved_rescue_title_damage",
+        inputs: ["mappingId (from rescue.mappings in show)", "operator", "observedPlaybackDamage (optional boolean)"],
+        review: "Preview the exact selection and repeat the input on commit with previewToken, acknowledge: true and --key.",
+      },
       completion: {
         action: ["confirm_legacy_review", "queue_replacements"],
         expected: "Copy expected from show.",
@@ -1731,10 +1736,11 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
       }
       return await withAccessAsync(io.openAccess, async (access) => {
         const operations = createApplicationOperations(access);
+        const getOriginals = () => io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath;
         return verb === "preview"
-          ? operations.previewArchiveReview(id, payload, () => encodeMediaLibraryPath(io))
+          ? operations.previewArchiveReview(id, payload, () => encodeMediaLibraryPath(io), getOriginals)
           : operations.commitArchiveReview(id, { ...payload, mutationKey: mutationKeyFromOptions(options) },
-            () => encodeMediaLibraryPath(io), () => io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath);
+            () => encodeMediaLibraryPath(io), getOriginals);
       });
     }
 
@@ -2487,6 +2493,7 @@ async function runEncodeCommand(name: string, rest: readonly string[], io: Comma
       if (name === "encode-queue") {
         return operations.encodeQueueOptions({
           mediaLibraryPath: mediaLibraryPath!,
+          getOriginals: () => io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath,
           selectionOffset: encodeOffset(options, "--selection-offset"),
           profileOffset: encodeOffset(options, "--profile-offset"),
           historyGroup, query,
