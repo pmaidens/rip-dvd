@@ -186,3 +186,39 @@ it("accepts a complete legacy version 2 map retained after an out-of-range resum
     cli.dispose();
   }
 });
+
+it("binds a shortened version 3 rescue to the verified publication extent", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, rescueMap, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath, undefined, { correctedExtent: true });
+    const input = { action: "record_saved_rescue", evidence };
+    const preview = (payload: unknown) => cli.run(["archive-review", "preview", id, "--stdin"], undefined, JSON.stringify(payload));
+    const review = await preview(input);
+    expect(review).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String), blockingReasons: [] } });
+
+    const { imageByteCount, boundaryFailureProtocol, ...map } = rescueMap;
+    const wrongDeclaredByteCount = map.declaredByteCount + map.sectorSizeBytes;
+    const savedSectorCount = bytes.length / map.sectorSizeBytes;
+    const wrongBoundary = { ...rescueMap, declaredByteCount: wrongDeclaredByteCount, totalSectorCount: map.totalSectorCount + 1,
+      boundaryFailureProtocol: { ...boundaryFailureProtocol, declaredByteCount: wrongDeclaredByteCount } };
+    const fullExtentMap = { ...map, schemaVersion: 1, declaredByteCount: imageByteCount, totalSectorCount: savedSectorCount };
+    for (const mismatch of [wrongBoundary, fullExtentMap]) {
+      expect(await preview({ ...input, evidence: { ...evidence, ...rescueSidecarInput(mismatch) } }))
+        .toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_PROVENANCE_MISMATCH" } } });
+    }
+
+    const { previewToken } = review.result as { previewToken: string };
+    const extent = { provenance: { rescueMapVersion: 3 }, source: { sizeBytes: bytes.length },
+      unrecoveredSource: { totalSectorCount: savedSectorCount, badSectorCount: 1 } };
+    const recorded = await cli.run(["archive-review", "commit", id, "--key", "synthetic-corrected-rescue", "--stdin"], undefined,
+      JSON.stringify({ ...input, previewToken, acknowledge: true }));
+    expect(recorded).toMatchObject({ exitCode: 0, result: { rescue: extent } });
+    expect(await cli.run(["archive-review", "show", id])).toMatchObject({
+      exitCode: 0, result: { rescue: { state: "verified", ...extent } },
+    });
+  } finally {
+    access.close();
+    cli.dispose();
+  }
+});

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
+import { archiveBoundaryEvidenceFromRecord } from "../archive-boundary.js";
 import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { RecordNotFoundError } from "../errors.js";
 import type { SavedDvdRescueEvidence, SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
@@ -62,15 +63,12 @@ export function createSavedDvdRescueStore(database: Database) {
     const job = reader.select().from(archiveJobs).where(and(eq(archiveJobs.originalDiscArchiveId, id),
       eq(archiveJobs.id, evidence.archiveJobId as typeof archiveJobs.$inferSelect.id))).get();
     const map = evidence.rescueMap;
-    const correctedExtent = map.schemaVersion === 3;
-    const boundaryMatches = !correctedExtent || (
-      source.archive.boundaryPolicyVersion === "dvd-archive-boundary-v2" &&
-      source.archive.boundaryReportedSizeBytes === map.declaredByteCount &&
-      source.archive.boundaryPublishedSizeBytes === map.imageByteCount &&
-      source.archive.boundaryFirstExcludedLba === map.totalSectorCount &&
-      source.archive.boundaryMaximumReferencedLba !== null &&
-      source.archive.boundaryMaximumReferencedLba < map.totalSectorCount
-    );
+    const boundary = archiveBoundaryEvidenceFromRecord(source.archive);
+    const boundaryMatches = map.declaredByteCount === (boundary?.reportedSizeBytes ?? source.archive.sizeBytes) &&
+      (map.declaredByteCount === map.imageByteCount || (
+        map.schemaVersion === 3 && boundary !== null && "maximumReferencedLba" in boundary &&
+        boundary.publishedSizeBytes === map.imageByteCount && boundary.firstExcludedLba === map.totalSectorCount
+      ));
     if (evidence.archiveId !== id || !job || job.detectedDiscId !== source.archive.detectedDiscId ||
       job.archiveRequestId !== evidence.rescueMap.archiveRequestId ||
       source.archive.fingerprint !== evidence.rescueMap.fingerprint || source.archive.sizeBytes !== map.imageByteCount || !boundaryMatches) {

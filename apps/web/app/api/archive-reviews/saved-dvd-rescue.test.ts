@@ -5,12 +5,14 @@ import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/oper
 import { nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue } from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 
-const fixtures = nativeRescueFixtures ? (["proved", "unresolved"] as const) : [undefined];
-it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidation as the JSON CLI (%s)", async (nativeFixture) => {
+const fixtures = nativeRescueFixtures ? (["proved", "unresolved", "corrected"] as const) : (["synthetic", "corrected"] as const);
+it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidation as the JSON CLI (%s)", async (fixture) => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();
   try {
-    const { id, evidence, rescueMap, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath, undefined, { nativeFixture });
+    const nativeFixture = fixture === "proved" || fixture === "unresolved" ? fixture : undefined;
+    const { id, evidence, rescueMap, archivePath, bytes } = seedSavedDvdRescue(access, cli.originalsLibraryPath, undefined,
+      { nativeFixture, correctedExtent: fixture === "corrected" });
     const origin = "http://operator.example";
     const url = `${origin}/api/archive-reviews/${id}`;
     const options = [() => access, () => origin, () => cli.mediaLibraryPath, () => cli.originalsLibraryPath] as const;
@@ -54,6 +56,7 @@ it.each(fixtures)("uses the same saved-rescue evidence, validation and invalidat
     const projected = await show();
     expect(projected).toEqual((await cli.run(["archive-review", "show", id])).result);
     if (nativeFixture) expect(projected).toMatchObject({ rescue: { inspection: { paths: [{ state: nativeFixture }] } } });
+    if (fixture === "corrected") expect(projected).toMatchObject({ rescue: { provenance: { rescueMapVersion: 3 } } });
     const history = new URLSearchParams({ collection: "committed-outcomes", historyId: projected.rescue.id });
     const historyResponse = await readArchiveReviewRoute(new Request(`${url}/history?${history}`),
       { view: "history", id }, () => access);

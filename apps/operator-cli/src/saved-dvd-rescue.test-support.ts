@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { createUnknownArchiveIntegrityEvidence, type DataAccess, type DetectedDisc, type DiscInspection } from "@rip-dvd/data-access";
+import {
+  createCorrectedDvdArchiveBoundaryEvidence,
+  createUnknownArchiveIntegrityEvidence,
+  type DataAccess,
+  type DetectedDisc,
+  type DiscInspection,
+} from "@rip-dvd/data-access";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
 import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
@@ -15,12 +21,14 @@ export function rescueSidecarInput(map: unknown) {
 export const nativeRescueFixtures = process.env.RIP_DVD_TEST_SAVED_RESCUE_FIXTURES;
 
 export function seedSavedDvdRescue(access: DataAccess, originals: string, label = "Synthetic Retained Rescue", options?: {
+  correctedExtent?: boolean;
   nativeFixture?: "proved" | "unresolved";
   titleDurationsSeconds?: readonly number[];
 }) {
   const image = savedDvdRescueFixtureImage(options?.nativeFixture);
-  const movie = seedMovie(access, label, { mediaCapacityBytes: image.bytes.length, titleDurationsSeconds: options?.titleDurationsSeconds });
-  return { ...publishSavedDvdRescueFixture(access, originals, movie, image), movie };
+  const declaredByteCount = image.bytes.length + (options?.correctedExtent ? 2048 : 0);
+  const movie = seedMovie(access, label, { mediaCapacityBytes: declaredByteCount, titleDurationsSeconds: options?.titleDurationsSeconds });
+  return { ...publishSavedDvdRescueFixture(access, originals, movie, image, declaredByteCount), movie };
 }
 
 export function savedDvdRescueFixtureImage(nativeFixture?: "proved" | "unresolved") {
@@ -34,24 +42,43 @@ export function publishSavedDvdRescueFixture(
   access: DataAccess, originals: string,
   { disc, inspection }: { disc: DetectedDisc; inspection: DiscInspection },
   { bytes, badLba }: ReturnType<typeof savedDvdRescueFixtureImage>,
+  declaredByteCount = bytes.length,
 ) {
+  const savedSectorCount = bytes.length / 2048;
+  const normalBoundary = createNormalDvdArchiveBoundaryEvidenceForTest(bytes.length);
+  const correctedBoundary = declaredByteCount > bytes.length ? createCorrectedDvdArchiveBoundaryEvidence({
+    reportedSizeBytes: declaredByteCount,
+    publishedSizeBytes: bytes.length,
+    firstExcludedLba: savedSectorCount,
+    maximumReferencedLba: savedSectorCount - 1,
+    outOfRangeEvidence: normalBoundary.endpointProof.outOfRangeEvidence,
+  }) : null;
   access.archiveRequests.submit({ mutationKey: `synthetic-rescue-request-${inspection.id}`, detectedDiscId: disc.id });
   const claim = access.archiveJobs.startForInspection(inspection.id, "synthetic-worker")!;
   const archivePath = join(originals, `synthetic-rescue-${inspection.id}.iso`);
   writeFileSync(archivePath, bytes);
   const job = access.archiveJobs.publish(claim, {
     archivePath, sizeBytes: bytes.length, integrityEvidence: createUnknownArchiveIntegrityEvidence(),
-    boundaryEvidence: createNormalDvdArchiveBoundaryEvidenceForTest(bytes.length),
+    boundaryEvidence: correctedBoundary ?? normalBoundary,
   });
   const id = job.originalDiscArchiveId!;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const totalSectorCount = bytes.length / 2048;
-  const bitmap = Buffer.alloc(Math.ceil(totalSectorCount / 8));
+  const bitmap = Buffer.alloc(Math.ceil(savedSectorCount / 8));
   bitmap[0] = 1 << badLba;
   const rescueMap = {
-    schemaVersion: 1, archiveRequestId: job.archiveRequestId, fingerprint: disc.fingerprint,
-    declaredByteCount: bytes.length, sectorSizeBytes: 2048, totalSectorCount,
+    schemaVersion: correctedBoundary ? 3 : 1, archiveRequestId: job.archiveRequestId, fingerprint: disc.fingerprint,
+    declaredByteCount, sectorSizeBytes: 2048, totalSectorCount: declaredByteCount / 2048,
     imageFilesystemIdentity: "1:2", recoveryPolicyVersion: "dvd-recovery-v1",
+    ...(correctedBoundary ? {
+      imageByteCount: bytes.length,
+      boundaryFailureProtocol: {
+        ...correctedBoundary.outOfRangeEvidence,
+        protocolVersion: 1, category: "out_of_range", declaredByteCount,
+        retainedImageByteCount: bytes.length, firstFailingLba: savedSectorCount,
+        informationLba: savedSectorCount, requestedLba: savedSectorCount, requestedBlockCount: 1, retryOrdinal: 1,
+        boundaryProofVersion: "dvd-sector-boundary-proof-v1", candidateConfirmationCount: 2, precedingSectorLba: savedSectorCount - 1,
+      },
+    } : {}),
     recoveryProtocol: {
       protocolVersion: 1, declaredByteCount: bytes.length, recoveredByteCount: bytes.length - 2048,
       recoveryPolicyVersion: "dvd-recovery-v1", badSectorCount: 1, badAreaCount: 1, badSectorBitmapHex: bitmap.toString("hex"),
