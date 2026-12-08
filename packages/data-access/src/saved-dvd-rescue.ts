@@ -1,6 +1,6 @@
 import type { OutOfRangeDvdReadFailureResult } from "./dvd-read-failure-protocol.js";
 import type { DvdTitle } from "./dvd-scan.js";
-import type { EncodeSourceDecision, OriginalDiscArchiveId, UnreadableSectorRange } from "./types.js";
+import type { DiscSelectionId, EncodeJobId, EncodeSourceDecision, OriginalDiscArchiveId, UnreadableSectorRange } from "./types.js";
 
 export interface SavedDvdRescueEvidence {
   schemaVersion: 1;
@@ -115,12 +115,31 @@ export interface SavedDvdRescueAcceptance extends SavedDvdRescueReviewedEvidence
   observedPlaybackDamage: boolean;
 }
 
+export interface SavedDvdRescueWithdrawalWork {
+  id: EncodeJobId;
+  discSelectionId: DiscSelectionId;
+  status: "queued" | "running" | "cancellation_requested";
+}
+
+export interface SavedDvdRescueWithdrawal extends SavedDvdRescueReviewedEvidence {
+  id: string;
+  decision: "withdrawn";
+  acceptedDecisionId: string;
+  operator: string;
+  recordedAt: string;
+  selection: SavedDvdRescueSelection;
+  affectedWork: SavedDvdRescueWithdrawalWork[];
+}
+
+export type SavedDvdRescueDecision = SavedDvdRescueAcceptance | SavedDvdRescueWithdrawal;
+
 export interface SavedDvdRescueBindingSource {
   evidence: SavedDvdRescueReviewedEvidence;
   fileIdentity: string;
   selection: SavedDvdRescueSelection;
   title: DvdTitle;
   acceptance: SavedDvdRescueAcceptance | null;
+  decisionId: string | null;
   damage: SavedDvdRescueDamage;
 }
 

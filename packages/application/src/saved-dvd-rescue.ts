@@ -154,5 +154,7 @@ export function readSavedDvdRescue(
       acceptance: source?.acceptance ?? null, bindingId: binding?.id ?? null,
       blockingReasons: binding?.readinessReasons ?? [] };
   }) ?? [];
-  return { ...rescue, state: "verified" as const, completedRevisionId: completed?.id ?? null, mappings };
+  const currentAcceptances = [...access.savedDvdRescue.readCurrentDecisions(latest.id).values()]
+    .filter((decision) => decision.decision === "accepted");
+  return { ...rescue, state: "verified" as const, completedRevisionId: completed?.id ?? null, mappings, currentAcceptances };
 }

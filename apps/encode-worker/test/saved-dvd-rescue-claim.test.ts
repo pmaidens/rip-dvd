@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { encodeOutputArtifactIdentity, type EncodeOutputKeepPreflight, type EncodeQueueBindingResolution } from "@rip-dvd/application";
@@ -14,7 +14,7 @@ import {
 import { EncodeOutputValidationError } from "../src/encode-output-validator.js";
 import { pollEncodeWorker, type HandBrakeRunRequest } from "../src/encode-worker.js";
 
-it.each(["passes validation", "fails validation", "changes during the subtitle scan", "uses an unaffected chapter"] as const)(
+it.each(["passes validation after withdrawal", "fails validation", "changes after withdrawal during the subtitle scan", "uses an unaffected chapter"] as const)(
   "retains saved rescue claim provenance when the encode %s", async (scenario) => {
     const cli = createOperatorWorkflowFixture();
     const access = cli.openAccess();
@@ -76,17 +76,29 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         }
         return { ...syntheticOutputValidation, duration: { expectedSeconds: 2500, minimumRatio: 0.98, observedSeconds: 2500 } };
       });
+      const withdrawDuringScan = decision !== null && scenario !== "fails validation";
       await pollEncodeWorker({ ...cli, access, concurrency: 1, log: () => {}, runner, signal: new AbortController().signal,
         subtitleScanner: { scan: async (path, title, _signal, descriptor, previewMode) => {
           expect(title).toBe(1);
           assertDescriptor(path, descriptor);
           expect(previewMode).toBe(unaffected ? "encode_default" : undefined);
-          if (scenario === "changes during the subtitle scan") writeFileSync(archivePath, Buffer.alloc(bytes.length, 7));
+          if (withdrawDuringScan) {
+            await review({ action: "withdraw_saved_rescue_title_damage", acceptedDecisionId: decision.id,
+              operator: "Synthetic Withdrawing Operator" }, "synthetic-worker-withdraw");
+          }
+          if (scenario === "changes after withdrawal during the subtitle scan") writeFileSync(archivePath, Buffer.alloc(bytes.length, 7));
           return [];
         } },
         outputValidator: { prepareAndValidate },
       });
-      if (scenario === "changes during the subtitle scan") {
+      if (withdrawDuringScan) {
+        expect(await cli.run(["archive-review", "history", id, "--collection", "committed-outcomes", "--history-id", "synthetic-worker-withdraw"]))
+          .toMatchObject({ exitCode: 0, result: { items: [{ outcome: { decision: {
+            decision: "withdrawn", acceptedDecisionId: decision.id, affectedWork: [{ id: jobId, status: "running" }],
+          } } }] } });
+      }
+      if (scenario === "changes after withdrawal during the subtitle scan") {
+        expect(readFileSync(archivePath)).toEqual(Buffer.alloc(bytes.length, 7));
         expect(runner.run).not.toHaveBeenCalled();
         expect(prepareAndValidate).not.toHaveBeenCalled();
       } else {
@@ -94,9 +106,14 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
         expect(prepareAndValidate, JSON.stringify(access.encodeJobs.listFailureReports([jobId]))).toHaveBeenCalledOnce();
       }
       const listed = await cli.run(["inspect", "encode-jobs", jobId]);
-      const passed = unaffected || scenario === "passes validation";
+      const passed = unaffected || scenario === "passes validation after withdrawal";
       expect(listed).toMatchObject({ exitCode: 0, result: { item: { status: passed ? "completed" : "failed" } } });
-      if (scenario === "changes during the subtitle scan") return;
+      if (scenario === "changes after withdrawal during the subtitle scan") {
+        expect(listed.result).toMatchObject({ item: {
+          failureReports: [expect.objectContaining({ diagnostic: "The saved rescue ISO no longer matches the verified source." })],
+        } });
+        return;
+      }
       const identity = passed ? encodeOutputArtifactIdentity(jobId) :
         (listed.result as { item: { encodeOutputArtifacts: [{ identity: string }] } }).item.encodeOutputArtifacts[0].identity;
       expect(await cli.run(["encode-output", "inspect", identity], undefined, undefined, {
@@ -122,5 +139,5 @@ it.each(["passes validation", "fails validation", "changes during the subtitle s
       access.close();
       cli.dispose();
     }
-  },
+  }, 30_000,
 );

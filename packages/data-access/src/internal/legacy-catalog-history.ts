@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import type { DiscSelection, OriginalDiscArchiveId } from "../types.js";
-import { savedDvdRescueAcceptanceOperation, savedDvdRescueHandoffOperation, savedDvdRescueOperation } from "./saved-dvd-rescue-store.js";
+import { savedDvdRescueAcceptanceOperation, savedDvdRescueHandoffOperation, savedDvdRescueOperation, savedDvdRescueWithdrawalOperation } from "./saved-dvd-rescue-store.js";
 import { discSelections, encodeJobs, legacyCatalogSelectionLinks, mutationInvocations } from "./schema.js";
 
 type Reader = Pick<ReturnType<typeof drizzle>, "select">;
@@ -10,6 +10,7 @@ type Reader = Pick<ReturnType<typeof drizzle>, "select">;
 const archiveOperations = [
   "archive_review.archive_only", "archive_review.reopen", savedDvdRescueOperation, savedDvdRescueAcceptanceOperation,
   savedDvdRescueHandoffOperation,
+  savedDvdRescueWithdrawalOperation,
   "archive_review.confirm_legacy_review", "archive_review.queue_replacements",
   "catalog_review.archive_only", "catalog_review.reopen", "disc_selection.create",
   "disc_selection.update", "disc_selection.repair", "disc_selection.correct", "disc_selection.delete",

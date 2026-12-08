@@ -339,6 +339,7 @@ export type { MappingProposalCommand } from "./mapping-proposal-operations.js";
 export {
   createEncodeRequeueAvailabilityReader,
   describeDetectedDiscArchiveAction,
+  describeEncodeClaimBlocks,
   encodeRequeueAvailability,
   inspectOperations,
   inspectOperationsWithArtifacts,

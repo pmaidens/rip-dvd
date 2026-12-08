@@ -3394,7 +3394,8 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
-  readonly savedDvdRescue: Pick<DataAccess["savedDvdRescue"], "read" | "present" | "playbackLayout">;
+  readonly savedDvdRescue: Pick<DataAccess["savedDvdRescue"],
+    "read" | "present" | "playbackLayout" | "readCurrentDecisions" | "withdrawalWork" | "withdrawnAcceptanceIds">;
   readonly archiveReviewCompletion: Pick<DataAccess["archiveReviewCompletion"], "read">;
   readonly legacyCatalogHistory: ReturnType<typeof import("./internal/legacy-catalog-history.js").createLegacyCatalogHistory>;
   readonly archivePlayback: import("./archive-playback.js").ArchivePlaybackReadAccess;

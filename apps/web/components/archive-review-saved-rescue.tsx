@@ -2,7 +2,8 @@
 
 import type { ArchiveReview, ArchiveReviewPreview } from "@rip-dvd/application";
 import type { SavedDvdRescueDamage } from "@rip-dvd/data-access";
-import { useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 
 import { createMutationKey } from "../lib/mutation-key";
 import { DecisionRejection, postDecision } from "./archive-review-request";
@@ -11,6 +12,124 @@ import styles from "./disc-intake-details.module.css";
 type Rescue = NonNullable<ArchiveReview["rescue"]>;
 type Preview = Extract<ArchiveReviewPreview, { action: "record_saved_rescue" }>;
 type AcceptancePreview = Extract<ArchiveReviewPreview, { action: "accept_saved_rescue_title_damage" }>;
+type WithdrawalPreview = Extract<ArchiveReviewPreview, { action: "withdraw_saved_rescue_title_damage" }>;
+type CurrentAcceptances = Extract<Rescue, { state: "verified" }>["currentAcceptances"];
+
+function savedRescueSelectionLabel({ titleNumber, effectiveAngle, chapterStart, chapterEnd }: CurrentAcceptances[number]["selection"]) {
+  return `Title ${titleNumber}, angle ${effectiveAngle}, chapters ${chapterStart}–${chapterEnd}`;
+}
+
+function SavedRescueTitleWithdrawal({ api, acceptances, disabled, refresh, jobHistoryHref }: {
+  api: string;
+  acceptances: CurrentAcceptances;
+  disabled: boolean;
+  refresh: () => void;
+  jobHistoryHref: (id: string) => string;
+}) {
+  const [acceptedDecisionId, setAcceptedDecisionId] = useState("");
+  const [operator, setOperator] = useState("");
+  const [review, setReview] = useState<{ preview: WithdrawalPreview; mutationKey: string } | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const confirmationHeading = useRef<HTMLHeadingElement>(null);
+  const outcome = useRef<HTMLParagraphElement>(null);
+  const selection = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    if (review) confirmationHeading.current?.focus();
+    else if (feedback) outcome.current?.focus();
+  }, [review, feedback]);
+
+  async function preview() {
+    setPending(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const result = await postDecision<WithdrawalPreview>(`${api}/preview`, {
+        action: "withdraw_saved_rescue_title_damage", acceptedDecisionId, operator,
+      });
+      if (result.previewToken === null) {
+        setError(result.blockingReasons.map(({ message }) => message).join(" "));
+      } else {
+        setReview({ preview: result, mutationKey: createMutationKey() });
+      }
+    } catch (cause) {
+      setError(cause instanceof DecisionRejection ? cause.message : "Withdrawal could not be previewed.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function withdraw() {
+    if (!review) return;
+    const { action, acceptedDecisionId, operator, previewToken } = review.preview;
+    setPending(true);
+    setError(null);
+    try {
+      await postDecision(`${api}/decisions`, {
+        action, acceptedDecisionId, operator, previewToken, acknowledge: true, mutationKey: review.mutationKey,
+      });
+      setReview(null);
+      setAcceptedDecisionId("");
+      setFeedback("Title Damage Acceptance withdrawn.");
+      refresh();
+    } catch (cause) {
+      if (cause instanceof DecisionRejection) {
+        setReview(null);
+        setError(cause.message);
+        refresh();
+      } else {
+        setError("The withdrawal result is unavailable. Retry the same withdrawal to recover it.");
+      }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <>
+    {(acceptances.length > 0 || review) && <form className={styles.rescueAcceptance}
+      onSubmit={(event) => { event.preventDefault(); void preview(); }}>
+      <fieldset disabled={disabled || pending || review !== null}>
+        <legend>Withdraw Title Damage Acceptance</legend>
+        <label>Accepted selection
+          <select ref={selection} value={acceptedDecisionId} required onChange={(event) => setAcceptedDecisionId(event.target.value)}>
+            <option value="">Choose a decision</option>
+            {acceptances.map(({ id, selection }) => <option key={id} value={id}>{savedRescueSelectionLabel(selection)}</option>)}
+          </select>
+        </label>
+        <label>Withdrawing operator
+          <input value={operator} required maxLength={256} onChange={(event) => setOperator(event.target.value)} />
+        </label>
+        <button type="submit" disabled={!acceptances.some(({ id }) => id === acceptedDecisionId) || !operator.trim()}>
+          Preview withdrawal
+        </button>
+      </fieldset>
+      {review?.preview.acceptedDecision && <>
+        <h3 ref={confirmationHeading} tabIndex={-1}>Reviewed withdrawal</h3>
+        <p>{savedRescueSelectionLabel(review.preview.acceptedDecision.selection)}.
+          {" "}Accepted by {review.preview.acceptedDecision.operator}.</p>
+        {review.preview.affectedWork.length === 0 ? <p>No queued or active Encode Jobs use this decision.</p> : <>
+          <p>Queued jobs using this decision will stay blocked. Claimed jobs can finish while the saved source still verifies.</p>
+          <ul aria-label="Affected Encode Jobs">
+            {review.preview.affectedWork.map(({ id, status }) => <li key={id}>
+              <Link href={jobHistoryHref(id)}>Encode Job {id}</Link>
+              {" · "}{status.replaceAll("_", " ")}
+            </li>)}
+          </ul>
+        </>}
+        <div className={styles.controls}>
+          <button type="button" disabled={disabled || pending} onClick={() => void withdraw()}>Withdraw damage acceptance</button>
+          <button type="button" disabled={pending} onClick={() => {
+            setReview(null);
+            requestAnimationFrame(() => selection.current?.focus());
+          }}>Cancel withdrawal</button>
+        </div>
+      </>}
+    </form>}
+    {feedback && <p ref={outcome} tabIndex={-1} role="status">{feedback}</p>}
+    {error && <p role="alert">{error}</p>}
+  </>;
+}
 
 function RescueDamage({ damage }: { damage: SavedDvdRescueDamage }) {
   const { knownUnrecoveredSourceSectorCount: missing, uniqueSourceSectorCount, mappingComplete } = damage;
@@ -125,8 +244,8 @@ function SavedRescueTitleAcceptance({ api, mappings, disabled, refresh }: {
 }
 
 export function ArchiveReviewSavedRescue({
-  api, rescue, stale, refresh,
-}: { api: string; rescue: Rescue; stale: boolean; refresh: () => void }) {
+  api, rescue, stale, refresh, jobHistoryHref,
+}: { api: string; rescue: Rescue; stale: boolean; refresh: () => void; jobHistoryHref: (id: string) => string }) {
   const [review, setReview] = useState<{ preview: Preview; evidence: unknown; mutationKey: string } | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -210,8 +329,11 @@ export function ArchiveReviewSavedRescue({
         </li>)}</ul>
       </>}
     </>}
-    {rescue.state === "verified" &&
-      <SavedRescueTitleAcceptance api={api} mappings={rescue.mappings} disabled={stale || pending} refresh={refresh} />}
+    {rescue.state === "verified" && <>
+      <SavedRescueTitleAcceptance api={api} mappings={rescue.mappings} disabled={stale || pending} refresh={refresh} />
+      <SavedRescueTitleWithdrawal api={api} acceptances={rescue.currentAcceptances} disabled={stale || pending} refresh={refresh}
+        jobHistoryHref={jobHistoryHref} />
+    </>}
     <label>
       Rescue evidence JSON
       <input type="file" accept=".json,application/json" disabled={stale || pending} onChange={(event) => {

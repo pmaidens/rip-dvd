@@ -305,6 +305,21 @@ The claim and output inspection retain the actual chapter range, source
 evidence, and any covering acceptance alongside independent validation.
 Complete validation failures follow the existing failed-output Keep rules.
 
+To withdraw Title Damage Acceptance, use the decision ID from
+`rescue.currentAcceptances` in Archive Review. Preview
+`withdraw_saved_rescue_title_damage` with `acceptedDecisionId` and the
+withdrawing operator's name in `operator`. Review the accepted selection and
+affected Encode Jobs. Commit the same input with `previewToken`,
+`acknowledge: true`, and `--key`. Commit rechecks the decision, saved source,
+and affected work. If a job claims or the affected work changes before commit,
+preview again. The keyed receipt appears in `committed-outcomes` history.
+
+A queued job bound to the withdrawn decision stays queued and reports
+`TITLE_DAMAGE_ACCEPTANCE_WITHDRAWN`. New requests for damaged or uncertain content require
+current acceptance. Jobs with their own authority can claim normally.
+A job already claimed can finish while its recorded source verifies.
+Encode Output inspection retains the original decision.
+
 ## Archive Review and encoding admission
 
 `show` returns the Original Disc Archive, its association outcome and durable

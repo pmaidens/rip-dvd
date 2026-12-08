@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, desc, eq, exists, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, ne, sql } from "drizzle-orm";
 import type { drizzle } from "drizzle-orm/node-sqlite";
 
 import { archiveBoundaryEvidenceFromRecord } from "../archive-boundary.js";
@@ -8,14 +8,17 @@ import { archiveReviewSourceRevision } from "../archive-review-source.js";
 import { canonicalJson } from "../canonical-json.js";
 import { RecordNotFoundError } from "../errors.js";
 import { createSavedRescueDamageReader } from "../saved-dvd-rescue-playback.js";
-import { savedRescueDamageImpact, type SavedDvdRescueAcceptance, type SavedDvdRescueBindingSource,
-  type SavedDvdRescueDamage, type SavedDvdRescueEvidence, type SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
+import {
+  savedRescueDamageImpact,
+  type SavedDvdRescueAcceptance, type SavedDvdRescueBindingSource, type SavedDvdRescueDamage, type SavedDvdRescueDecision, type SavedDvdRescueEvidence,
+  type SavedDvdRescueRecord, type SavedDvdRescueWithdrawal, type SavedDvdRescueWithdrawalWork,
+} from "../saved-dvd-rescue.js";
 import type { DiscRecordId, OriginalDiscArchiveId } from "../types.js";
 import { catalogLayout } from "./disc-catalog-layout.js";
 import { legacyArchiveLayout } from "./disc-catalog-legacy-evidence.js";
 import { readKeyedOutcome, runKeyedWrite } from "./keyed-write.js";
 import {
-  archiveJobs, archiveRecoveries, archiveRequests, dvdArchiveEvidenceHeaders, originalDiscArchives,
+  archiveJobs, archiveRecoveries, archiveRequests, discSelections, dvdArchiveEvidenceHeaders, encodeJobs, originalDiscArchives,
   savedDvdRescueAcceptances, savedDvdRescueReviews,
 } from "./schema.js";
 
@@ -26,6 +29,8 @@ export const savedDvdRescueOperation = "archive_review.record_saved_rescue";
 export const savedDvdRescueAcceptanceOperation = "archive_review.accept_saved_rescue_title_damage";
 export const savedDvdRescueHandoffAction = "handoff_saved_rescue_approval";
 export const savedDvdRescueHandoffOperation = `archive_review.${savedDvdRescueHandoffAction}`;
+const withdrawAction = "withdraw_saved_rescue_title_damage";
+export const savedDvdRescueWithdrawalOperation = `archive_review.${withdrawAction}`;
 
 type Receipt = typeof savedDvdRescueReviews.$inferSelect;
 type Approval = Pick<SavedDvdRescueAcceptance, "selection" | "operator" | "observedPlaybackDamage"> & { damage: SavedDvdRescueDamage };
@@ -183,10 +188,35 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
           )`,
         )).all().map(({ archiveId }) => archiveId);
     },
-    readAcceptances(reviewId: number, reader: Reader = database) {
-      return reader.select({ decision: savedDvdRescueAcceptances.decision }).from(savedDvdRescueAcceptances)
-        .where(eq(savedDvdRescueAcceptances.reviewId, reviewId)).orderBy(desc(savedDvdRescueAcceptances.sequence))
-        .all().map(({ decision }) => decision);
+    readCurrentDecisions(reviewId: number, reader: Reader = database) {
+      const history = reader.select({ record: savedDvdRescueAcceptances.decision }).from(savedDvdRescueAcceptances)
+        .where(eq(savedDvdRescueAcceptances.reviewId, reviewId)).orderBy(asc(savedDvdRescueAcceptances.sequence)).all();
+      const current = new Map<string, SavedDvdRescueDecision>();
+      for (const { record } of history) {
+        const selection = canonicalJson(record.selection);
+        const decision = "withdrawal" in record ? { ...record.withdrawal, selection: record.selection } : record;
+        // Keep first-approval order within each period of active acceptance,
+        // so another approval for the same scope does not reorder overlapping scopes.
+        if (current.get(selection)?.decision === "withdrawn") current.delete(selection);
+        current.set(selection, decision);
+      }
+      return current;
+    },
+    withdrawalWork(id: OriginalDiscArchiveId, accepted: SavedDvdRescueAcceptance): SavedDvdRescueWithdrawalWork[] {
+      const status = sql<SavedDvdRescueWithdrawalWork["status"]>`${encodeJobs.status}`;
+      return database.select({ id: encodeJobs.id, discSelectionId: encodeJobs.discSelectionId, status }).from(encodeJobs)
+        .innerJoin(discSelections, eq(discSelections.id, encodeJobs.discSelectionId))
+        .where(and(eq(discSelections.originalDiscArchiveId, id),
+          inArray(encodeJobs.status, ["queued", "running", "cancellation_requested"]),
+          sql`json_extract(${encodeJobs.expectedSourceDecision}, '$.reviewSetIdentity') = ${accepted.receiptId}`,
+          sql`json_extract(${encodeJobs.expectedSourceDecision}, '$.acceptanceIdentity') = ${accepted.id}`))
+        .orderBy(asc(encodeJobs.id)).all();
+    },
+    withdrawnAcceptanceIds(ids: readonly string[]) {
+      if (ids.length === 0) return [];
+      const acceptedDecisionId = sql<string>`json_extract(${savedDvdRescueAcceptances.decision}, '$.withdrawal.acceptedDecisionId')`;
+      return database.select({ acceptedDecisionId }).from(savedDvdRescueAcceptances)
+        .where(inArray(acceptedDecisionId, [...ids])).all().map((row) => row.acceptedDecisionId);
     },
     readEarlierAcceptedSelections(archiveId: OriginalDiscArchiveId, reviewId: number, reader: Reader) {
       return reader.select({ decision: savedDvdRescueAcceptances.decision }).from(savedDvdRescueAcceptances)
@@ -243,6 +273,25 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
           assertCurrentFile();
           return { ...result(id, receipt), action: savedDvdRescueHandoffAction, decisions };
         });
+    },
+    withdraw(key: string, id: OriginalDiscArchiveId,
+      input: { acceptedDecisionId: string; operator: string; previewToken: string },
+      verify: () => { reviewId: number; accepted: SavedDvdRescueAcceptance; affectedWork: SavedDvdRescueWithdrawalWork[] },
+    ) {
+      return runKeyedWrite(database, key, savedDvdRescueWithdrawalOperation, { originalDiscArchiveId: id, ...input }, (transaction, timestamp) => {
+        const { reviewId, accepted, affectedWork } = verify();
+        const { receiptId, sourceRevision, rescueMapSha256, source, selection } = accepted;
+        const withdrawal: Omit<SavedDvdRescueWithdrawal, "selection"> = {
+          receiptId, sourceRevision, rescueMapSha256, source, affectedWork,
+          operator: input.operator, decision: "withdrawn", acceptedDecisionId: accepted.id,
+          id: randomUUID(), recordedAt: timestamp.toISOString(),
+        };
+        // Older readers use the latest matching selection. An empty id is
+        // rejected as source authority and cannot match a queued decision.
+        // A missing id would be read as automatic unaffected authority.
+        transaction.insert(savedDvdRescueAcceptances).values({ reviewId, decision: { id: "", selection, withdrawal } }).run();
+        return { schemaVersion: 1 as const, originalDiscArchiveId: id, action: withdrawAction, decision: { ...withdrawal, selection } };
+      });
     },
     playbackLayout(id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence, discRecordId: DiscRecordId) {
       const { archive } = requireSource(database, id, evidence);

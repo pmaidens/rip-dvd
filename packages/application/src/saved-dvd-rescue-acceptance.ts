@@ -45,7 +45,7 @@ function reviewAcceptance(snapshot: ConsistentReadAccess, id: OriginalDiscArchiv
     blockingReasons.push({ code: "PLAYBACK_BINDING_UNRESOLVED", message: "Choose a proved playback path in the completed Disc Catalog." });
   }
   const previewToken = source && blockingReasons.length === 0 ? evidenceBinding([
-    action, id, current?.playback.expected, binding!.id, request, source.evidence, source.selection, source.acceptance?.id,
+    action, id, current?.playback.expected, binding!.id, request, source.evidence, source.selection, source.acceptance?.id, source.decisionId,
   ]) : null;
   return { binding, source, previewToken, blockingReasons, expected: current?.playback.expected ?? null };
 }
