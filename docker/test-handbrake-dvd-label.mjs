@@ -55,6 +55,14 @@ function scan(command, path) {
   return JSON.parse(stdout.slice(markers[0].index + markers[0][0].length));
 }
 
+function chapterTwoStart(image, startLba, sectorCount) {
+  for (let block = 1; block < sectorCount; block++) {
+    const offset = (startLba + block) * 2048;
+    if (image.readUInt32BE(offset + 1024) === 0x1bf && image[offset + 1058] === 2) return block;
+  }
+  throw new Error("Authored DVD is missing its second chapter");
+}
+
 try {
   run("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=black:s=720x480:r=30000/1001",
     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "3",
@@ -100,15 +108,7 @@ try {
     return { startLba: offset / 2048, sectorCount: file.length / 2048 };
   }
   const vobRange = imageRange("VTS_01_1.VOB");
-  let firstChapterBlocks = 0;
-  for (let block = 1; block < vobRange.sectorCount; block++) {
-    const offset = (vobRange.startLba + block) * 2048;
-    if (original.readUInt32BE(offset + 1024) === 0x1bf && original[offset + 1058] === 2) {
-      firstChapterBlocks = block;
-      break;
-    }
-  }
-  assert.ok(firstChapterBlocks > 0);
+  const firstChapterBlocks = chapterTwoStart(original, vobRange.startLba, vobRange.sectorCount);
   const firstChapter = { startLba: vobRange.startLba, sectorCount: firstChapterBlocks };
   const secondChapter = { startLba: vobRange.startLba + firstChapterBlocks, sectorCount: vobRange.sectorCount - firstChapterBlocks };
   assert.deepEqual(savedPath.sourceMap, {
@@ -147,8 +147,8 @@ try {
     { complete: true, ranges: [secondChapter] },
   ]);
 
-  // Check the same title scan as the worker uses when only the first chapter
-  // can be read. Subtitle expectations still come from HandBrake's inventory.
+  // Zeroed playback bytes preserve the address of the first unreadable NAV
+  // sector without proving the rest of that chapter.
   const damagedLaterChapter = Buffer.from(original);
   damagedLaterChapter.fill(0, secondChapter.startLba * 2048,
     (secondChapter.startLba + secondChapter.sectorCount) * 2048);
@@ -159,12 +159,30 @@ try {
     { complete: true, ranges: [firstChapter] },
     { complete: false, ranges: [{ startLba: secondChapter.startLba, sectorCount: 1 }] },
   ]);
+
+  // This title reproduces a failed midpoint preview while the normal Encode
+  // Job preview count still produces a valid scan of the title.
+  run("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=720x480:r=30000/1001",
+    "-f", "lavfi", "-i", "sine=frequency=440", "-t", "6", "-target", "ntsc-dvd", "scan.mpg"]);
+  writeFileSync(join(directory, "scan.xml"),
+    '<dvdauthor dest="scan-dvd"><vmgm /><titleset><titles><video format="ntsc" aspect="4:3" />'
+    + '<audio lang="en" /><pgc><vob file="scan.mpg" chapters="0,2,4" /></pgc></titles></titleset></dvdauthor>');
+  run("dvdauthor", ["-x", "scan.xml"], { env: { ...process.env, VIDEO_FORMAT: "NTSC" } });
+  run("genisoimage", ["-quiet", "-udf", "-dvd-video", "-V", "SYNTHETIC_SCAN", "-o", "scan.iso", "scan-dvd"]);
+  const scanPath = join(directory, "scan.iso");
+  const scanImage = readFileSync(scanPath);
+  const scanVob = readFileSync(join(directory, "scan-dvd", "VIDEO_TS", "VTS_01_1.VOB"));
+  const scanVobOffset = scanImage.indexOf(scanVob);
+  assert.ok(scanVobOffset >= 0 && scanVobOffset % 2048 === 0);
+  const scanChapterTwo = chapterTwoStart(scanImage, scanVobOffset / 2048, scanVob.length / 2048);
+  scanImage.fill(0, scanVobOffset + scanChapterTwo * 2048, scanVobOffset + scanVob.length);
+  writeFileSync(scanPath, scanImage);
   const { nodeDvdSubtitleScanner } = await import("/app/apps/encode-worker/dist/dvd-subtitle-scanner.js");
   const signal = new AbortController().signal;
-  const descriptor = openSync(damagedLaterPath, "r");
+  const descriptor = openSync(scanPath, "r");
   try {
-    assert.deepEqual(await nodeDvdSubtitleScanner.scan("/proc/self/fd/3", 1, signal, descriptor, "encode_default"),
-      [{ languageCode: "fra", sourceTrackNumber: 1, title: null }]);
+    await assert.rejects(nodeDvdSubtitleScanner.scan("/proc/self/fd/3", 1, signal, descriptor));
+    assert.deepEqual(await nodeDvdSubtitleScanner.scan("/proc/self/fd/3", 1, signal, descriptor, "encode_default"), []);
   } finally {
     closeSync(descriptor);
   }
