@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { DvdArchiveEvidenceHeader, OriginalDiscArchive } from "./types.js";
 
 export function archiveReviewSourceRevision(
-  archive: OriginalDiscArchive,
+  archive: Pick<OriginalDiscArchive, "id" | "detectedDiscId" | "archiveFormat" | "archivePath" |
+    "fingerprint" | "sizeBytes" | "integrity" | "integrityEvidenceRevision">,
   header: Pick<DvdArchiveEvidenceHeader, "currentManifestId" | "currentManifestRevision" | "currentManifestDigest"> | null,
 ): string {
   return createHash("sha256").update(JSON.stringify([

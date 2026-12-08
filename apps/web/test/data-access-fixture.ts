@@ -79,6 +79,7 @@ export function withSnapshotOverrides(
           archivePlayback: snapshotAccess.archivePlayback,
           archiveReviewRearchive: snapshotAccess.archiveReviewRearchive,
           archiveReviewCompletion: snapshotAccess.archiveReviewCompletion,
+          savedDvdRescue: snapshotAccess.savedDvdRescue,
           seasonWorkspace: snapshotAccess.seasonWorkspace,
           discIdentification: snapshotAccess.discIdentification,
           opticalDriveOrder: snapshotAccess.opticalDriveOrder,

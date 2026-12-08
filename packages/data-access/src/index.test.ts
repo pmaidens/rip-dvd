@@ -1408,11 +1408,12 @@ describe("data-access facade", () => {
         "release_label_reviews",
         "release_memberships",
         "releases",
+        "saved_dvd_rescue_reviews",
         "tmdb_roster_snapshots",
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(86);
+    expect(identifierTables).toHaveLength(87);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
       ["archive_playback_history", "`id` text NOT NULL UNIQUE"],
@@ -1443,6 +1444,7 @@ describe("data-access facade", () => {
       ["rearchive_mapping_proposals", "`target_archive_id` text PRIMARY KEY"],
       ["release_label_reviews", "release_label_reviews_label_not_null"],
       ["release_memberships", "PRIMARY KEY(`release_id`, `disc_record_id`)"],
+      ["saved_dvd_rescue_reviews", "`id` integer PRIMARY KEY AUTOINCREMENT"],
     ]);
     const singletonTables = new Set([
       "artwork_language_settings",
@@ -10115,10 +10117,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 40",
+          "select name from __drizzle_migrations order by id desc limit 41",
         )
         .all(),
       ).toEqual([
+        { name: "20261208050820_saved-dvd-rescue-review" },
         { name: "20261206141951_identification-release-context" },
         { name: "20261206134526_catalog-releases" },
         { name: "20261206121549_archive-review-rearchive" },

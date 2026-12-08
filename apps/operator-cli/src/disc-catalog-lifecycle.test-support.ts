@@ -2,9 +2,11 @@ import type { DataAccess } from "@rip-dvd/data-access";
 
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 
-export function seedMovie(access: DataAccess, title: string) {
+export function seedMovie(access: DataAccess, title: string,
+  { mediaCapacityBytes, titleDurationsSeconds = [2500, 45] }: { mediaCapacityBytes?: number; titleDurationsSeconds?: readonly number[] } = {},
+) {
   const { drive, disc, inspection } = inspectSyntheticDvd(access, {
-    driveName: title.toLowerCase().replaceAll(" ", "-"), volumeLabel: title, titleDurationsSeconds: [2500, 45],
+    driveName: title.toLowerCase().replaceAll(" ", "-"), volumeLabel: title, titleDurationsSeconds, mediaCapacityBytes,
   });
   const id = inspection.discRecordId!;
   access.discIdentification.save({ discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,

@@ -3394,6 +3394,7 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
+  readonly savedDvdRescue: Pick<DataAccess["savedDvdRescue"], "read" | "present" | "playbackLayout">;
   readonly archiveReviewCompletion: Pick<DataAccess["archiveReviewCompletion"], "read">;
   readonly legacyCatalogHistory: ReturnType<typeof import("./internal/legacy-catalog-history.js").createLegacyCatalogHistory>;
   readonly archivePlayback: import("./archive-playback.js").ArchivePlaybackReadAccess;
@@ -3501,6 +3502,7 @@ export interface DvdCheckpointReadOptions {
 }
 
 export interface DataAccess {
+  readonly savedDvdRescue: ReturnType<typeof import("./internal/saved-dvd-rescue-store.js").createSavedDvdRescueStore>;
   readonly archiveReviewCompletion: ReturnType<typeof import("./internal/archive-review-completion-store.js").createArchiveReviewCompletionStore>;
   readonly encodeOutputKeeps: import("./encode-output-keep.js").EncodeOutputKeepAccess;
   readonly browserRenditions: import("./browser-rendition.js").BrowserRenditionAccess;

@@ -1,5 +1,5 @@
 import { describeReleaseError, RELEASE_UNAVAILABLE } from "@rip-dvd/application";
-import { ARCHIVE_REVIEW_UNAVAILABLE, describeArchiveReviewError } from "@rip-dvd/application";
+import { ARCHIVE_REVIEW_UNAVAILABLE, describeArchiveReviewError, SAVED_DVD_RESCUE_INPUT_LIMIT } from "@rip-dvd/application";
 import { InvalidArchivingReviewError } from "@rip-dvd/application";
 import { StaleArchivingReviewError } from "@rip-dvd/data-access";
 import { runBrowserRendition } from "./encode-output-rendition.js";
@@ -221,6 +221,11 @@ const commandDefinitions = [
       damage: ["title-assessments", "source-ranges"],
       preview: ["action (examples: archive_only, reopen, bind_playback, accept_title_damage, withdraw_title_damage, confirm_legacy_review, queue_replacements)", "expected (from show)",
         "operator (damage decisions)", "excludedTitleIdentityIds and mainFeatureResolutions (optional acceptance inputs)", "acceptedDecisionId (withdrawal)"],
+      savedRescue: {
+        action: "record_saved_rescue",
+        evidence: ["schemaVersion: 1", "archiveId", "archiveJobId", "sourceSha256", "rescueMapSha256", "rescueMapJson", "playbackObservation (optional)"],
+        review: "Preview the evidence and repeat it on commit with previewToken, acknowledge: true and --key.",
+      },
       completion: {
         action: ["confirm_legacy_review", "queue_replacements"],
         expected: "Copy expected from show.",
@@ -1720,7 +1725,7 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
     if (verb === "preview" || verb === "commit") {
       const allowed = ["--json", "--stdin", "--file", ...(verb === "commit" ? ["--key"] : [])];
       const options = parseNamedOptions(flags, allowed, "Invalid Archive Review decision options.");
-      const payload = readStructuredObject(options, io) as Record<string, unknown> | undefined;
+      const payload = readStructuredObject(options, io, SAVED_DVD_RESCUE_INPUT_LIMIT) as Record<string, unknown> | undefined;
       if (!payload || Object.hasOwn(payload, "mutationKey")) {
         throw new CommandFailure("INVALID_ARGUMENTS", "Pass one decision object and supply the mutation key as --key on commit.", 2);
       }
@@ -1728,7 +1733,8 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
         const operations = createApplicationOperations(access);
         return verb === "preview"
           ? operations.previewArchiveReview(id, payload, () => encodeMediaLibraryPath(io))
-          : operations.commitArchiveReview(id, { ...payload, mutationKey: mutationKeyFromOptions(options) }, () => encodeMediaLibraryPath(io));
+          : operations.commitArchiveReview(id, { ...payload, mutationKey: mutationKeyFromOptions(options) },
+            () => encodeMediaLibraryPath(io), () => io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath);
       });
     }
 
@@ -1754,7 +1760,7 @@ async function runArchiveReview(args: readonly string[], io: CommandIO) {
       const operations = createApplicationOperations(access);
       switch (verb) {
         case "list": return operations.listArchiveReviews(params);
-        case "show": return operations.readArchiveReview(id, params);
+        case "show": return operations.readArchiveReview(id, params, () => io.originalsLibraryPath?.() ?? loadConfig().originalsLibraryPath);
         case "history": return operations.readArchiveReviewHistory(id, params);
         case "damage": return operations.readArchiveReviewDamage(id, params);
       }

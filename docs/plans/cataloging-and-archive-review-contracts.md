@@ -222,6 +222,32 @@ file.
 [Option B review](https://github.com/pmaidens/rip-dvd/issues/296#issuecomment-7332865489) ·
 [ADR 0014](../adr/0014-keep-episode-identity-separate-from-disc-placement.md)
 
+## Saved DVD rescue evidence
+
+Use Archive Review on the published Original Disc Archive, including before
+Cataloging, to preview and record `record_saved_rescue`. It requires the
+legacy publication job and request, the original retained sidecar text, and
+the ISO and sidecar SHA-256 values from the same publication receipt. The saved file must match the receipt's
+extent and SHA-256. The sidecar must account for every sector in that extent
+and agree with its unreadable sector and area counts. Marked sectors must
+contain the zero fill written by the rescue reader. For a corrected extent,
+the saved archive must record the same verified end boundary. The keyed receipt
+retains the map and playback inspection. Exact retries return the receipt. Prior receipts appear in committed outcomes history.
+Archive Review checks the named file's identity and change timestamps on read.
+A changed or unavailable file makes the receipt historical and removes current
+mapping compatibility. A verified publication keeps its original ISO checksum
+when new rescue evidence is submitted.
+
+The saved ISO inspection proves a title with single-angle, single-program-chain
+navigation and bounded chapter and cell references to the saved video objects.
+It reports individual paths whose navigation cannot establish those facts.
+A completed Catalog mapping also needs a link to the publication's original
+inspection layout, matching chapter count, duration and stream IDs, and bounds
+that fit the saved path. Damage impact remains unknown until source attribution
+is available for that path. A successful sample is a Playback Observation.
+Recording this evidence leaves Archive Integrity, Title Damage Acceptance and
+Encoding admission as separate decisions.
+
 ## Archive Review and encoding admission
 
 `show` returns the Original Disc Archive, its association outcome and durable

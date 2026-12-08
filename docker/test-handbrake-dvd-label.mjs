@@ -1,8 +1,8 @@
 // Generated media only. Run in the handbrake-dvd-scan-test Docker target.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -74,6 +74,47 @@ try {
   run("dvdauthor", ["-x", "dvd.xml"], { env: { ...process.env, VIDEO_FORMAT: "NTSC" } });
   run("genisoimage", ["-quiet", "-udf", "-dvd-video", "-V", "TEST_DVD", "-o", "base.iso", "dvd"]);
   const original = readFileSync(join(directory, "base.iso"));
+  // The rescue reader receives the exact opened ISO used for SHA-256 verification.
+  function inspectRescue(path) {
+    const descriptor = openSync(path, "r");
+    try {
+      const result = spawnSync("/usr/local/bin/rip-dvd-preview-title", ["--inspect-rescue"], {
+        stdio: ["ignore", "pipe", "pipe", descriptor], encoding: "utf8", timeout: 30_000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.split("\n").filter((line) => line.startsWith("SAVED_DVD_RESCUE"));
+    } finally {
+      closeSync(descriptor);
+    }
+  }
+  const [inventory, path] = inspectRescue(join(directory, "base.iso"));
+  assert.equal(inventory, "SAVED_DVD_RESCUE_TITLES 1");
+  const savedPath = JSON.parse(path.slice("SAVED_DVD_RESCUE_PATH ".length));
+  assert.equal(savedPath.titleNumber, 1);
+  assert.equal(savedPath.chapterEnd, 1);
+  assert.deepEqual(savedPath.navigation, { videoTitleSetNumber: 1, titleSetTitleNumber: 1, programChainNumber: 1 });
+
+  // Damage both generated copies of the title-set IFO while retaining the VMG
+  // title table so the inspector can report a reason for the specific title.
+  const damaged = Buffer.from(original);
+  const ifo = readFileSync(join(directory, "dvd", "VIDEO_TS", "VTS_01_0.IFO"));
+  let matches = 0;
+  for (let offset = damaged.indexOf(ifo); offset !== -1; offset = damaged.indexOf(ifo, offset + ifo.length)) {
+    damaged.fill(0, offset, offset + ifo.length);
+    matches++;
+  }
+  assert.equal(matches, 2);
+  const damagedPath = join(directory, "damaged-navigation.iso");
+  writeFileSync(damagedPath, damaged);
+  assert.deepEqual(inspectRescue(damagedPath), [
+    "SAVED_DVD_RESCUE_TITLES 1",
+    'SAVED_DVD_RESCUE_PATH {"titleNumber":1,"reason":"RESCUE_NAVIGATION_UNREADABLE"}',
+  ]);
+
+  const rescueFixtures = "/tmp/saved-dvd-rescue-fixtures";
+  mkdirSync(rescueFixtures, { recursive: true });
+  writeFileSync(join(rescueFixtures, "proved.iso"), original);
+  writeFileSync(join(rescueFixtures, "unresolved.iso"), damaged);
   for (const label of ["TEST_DVD", "Café des étoiles", "Ã©", "ÿ".repeat(30)]) {
     const path = join(directory, "label.iso");
     const fixture = withLabel(original, label);

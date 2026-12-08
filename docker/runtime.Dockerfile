@@ -177,10 +177,12 @@ RUN mkdir --parents /data && chown node:node /data
 
 FROM runtime-base AS encode-output-inspection-runtime
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends ffmpeg \
+  && apt-get install --yes --no-install-recommends ffmpeg libdvdread8 \
   && rm -rf /var/lib/apt/lists/* \
   && ffprobe -version >/dev/null \
   && flock --version >/dev/null
+
+COPY --from=handbrake-dvd-label-builder /usr/local/bin/rip-dvd-preview-title /usr/local/bin/rip-dvd-preview-title
 
 FROM runtime-base AS deployment-tools
 RUN apt-get update \
@@ -312,6 +314,12 @@ RUN node /tmp/test-handbrake-dvd-label.mjs \
   && touch /tmp/handbrake-dvd-scan-passed
 
 FROM dependencies AS validation
+RUN apt-get update \
+  && apt-get install --yes --no-install-recommends libdvdread8 \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=handbrake-dvd-label-builder /usr/local/bin/rip-dvd-preview-title /usr/local/bin/rip-dvd-preview-title
+COPY --from=handbrake-dvd-scan-test /tmp/saved-dvd-rescue-fixtures /tmp/saved-dvd-rescue-fixtures
+ENV RIP_DVD_TEST_SAVED_RESCUE_FIXTURES="/tmp/saved-dvd-rescue-fixtures"
 COPY --from=recovery-atomic-probe-builder /usr/local/bin/rip-dvd-recovery-atomic-probe /usr/local/bin/rip-dvd-recovery-atomic-probe
 COPY --from=recovery-atomic-probe-builder /usr/local/bin/rip-dvd-recovery-atomic-write /usr/local/bin/rip-dvd-recovery-atomic-write
 COPY --from=handbrake-dvd-scan-test /tmp/handbrake-dvd-scan-passed /tmp/handbrake-dvd-scan-passed

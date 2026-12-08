@@ -1,8 +1,8 @@
 import { setTimeout } from "node:timers/promises";
 import type { DataAccess, OpticalDriveId } from "@rip-dvd/data-access";
 
-export async function inspectDvd(access: DataAccess, opticalDriveId: OpticalDriveId, volumeLabel: string, durationSeconds: number) {
-  const observation = { opticalDriveId, mediaGeneration: `synthetic-${durationSeconds}`, mediaCapacityBytes: 4096 };
+export async function inspectDvd(access: DataAccess, opticalDriveId: OpticalDriveId, volumeLabel: string, durationSeconds: number, mediaCapacityBytes = 4096) {
+  const observation = { opticalDriveId, mediaGeneration: `synthetic-${durationSeconds}`, mediaCapacityBytes };
   let { claim } = access.discInspections.beginOrResume(observation);
   if (!claim) throw new Error("Missing Disc Inspection claim");
   for (let count = 0; count < 2; count += 1) {

@@ -1,3 +1,4 @@
+import type { SavedDvdRescueRecord } from "../saved-dvd-rescue.js";
 import type { ArchiveReviewRearchiveDecision, ArchiveReviewRearchivePlan } from "../archive-review-rearchive.js";
 import type { ArchivePlaybackHistoryItem } from "../archive-playback.js";
 import type { DiscCatalogProposal, DiscCatalogKind, DiscCatalogLayout, LegacyCatalogMigrationUnit, LegacyCatalogSelectionOutcome, TitleDisposition, TmdbRosterSnapshot } from "../disc-catalog.js";
@@ -642,6 +643,14 @@ export const mutationInvocations = sqliteTable(
     check("mutation_invocations_key_not_null", sql`${table.key} is not null`),
   ],
 );
+
+export const savedDvdRescueReviews = sqliteTable("saved_dvd_rescue_reviews", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  archiveId: text("archive_id").$type<OriginalDiscArchiveId>().notNull()
+    .references(() => originalDiscArchives.id, { onDelete: "restrict" }),
+  record: text("record", { mode: "json" }).$type<SavedDvdRescueRecord>().notNull(),
+  createdAt: createdAt(),
+}, (table) => [index("saved_dvd_rescue_reviews_archive_id").on(table.archiveId, table.id)]);
 
 export const filesystemVerificationRuns = sqliteTable(
   "filesystem_verification_runs",

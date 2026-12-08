@@ -1,3 +1,4 @@
+import { createSavedDvdRescueStore } from "./saved-dvd-rescue-store.js";
 import { acceptedRearchiveFrom, createArchiveReviewRearchiveAccess, type RearchiveReviewContext } from "./archive-review-rearchive-store.js";
 import type { ArchiveReviewRearchivePlan, RearchiveDecisionRequest, RearchiveWorkPreview } from "../archive-review-rearchive.js";
 import { DVD_RECOVERY_EVIDENCE_ENCODING } from "../dvd-recovery-evidence.js";
@@ -12871,7 +12872,9 @@ export function createDataAccessInternal(
     },
   });
 
+  const savedDvdRescue = createSavedDvdRescueStore(database);
   const access: LegacySidecarDataAccess = {
+    savedDvdRescue,
     archivePlayback: archivePlayback.access,
     archiveReviewRearchive: archiveReviewRearchive.access,
     archiveReviewCompletion,
@@ -16552,6 +16555,7 @@ export function createDataAccessInternal(
     },
     readConsistentSnapshot(read) {
       const snapshotAccess: ConsistentReadAccess = {
+        savedDvdRescue,
         legacyCatalogHistory: createLegacyCatalogHistory(database),
         seasonWorkspace,
         opticalDriveOrder: { read: () => readOpticalDriveOrder(database) },

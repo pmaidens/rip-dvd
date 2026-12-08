@@ -2,6 +2,7 @@ import {
   ARCHIVE_REVIEW_UNAVAILABLE,
   createApplicationOperations,
   describeArchiveReviewError,
+  SAVED_DVD_RESCUE_INPUT_LIMIT,
 } from "@rip-dvd/application";
 import { loadConfig } from "@rip-dvd/config";
 
@@ -20,18 +21,45 @@ export async function readArchiveReviewRoute(
   request: Request,
   target: { view: "list" } | { view: "show" | "history" | "damage"; id: string },
   getAccess = getDataAccess,
+  getOriginals = () => loadConfig().originalsLibraryPath,
 ) {
   try {
     const params = new URL(request.url).searchParams;
     const operations = createApplicationOperations(getAccess());
     switch (target.view) {
       case "list": return noStoreJsonResponse(operations.listArchiveReviews(params));
-      case "show": return noStoreJsonResponse(operations.readArchiveReview(target.id, params));
+      case "show": return noStoreJsonResponse(operations.readArchiveReview(target.id, params, getOriginals));
       case "history": return noStoreJsonResponse(operations.readArchiveReviewHistory(target.id, params));
       case "damage": return noStoreJsonResponse(await operations.readArchiveReviewDamage(target.id, params));
     }
   } catch (error) {
     return archiveReviewFailure(error);
+  }
+}
+
+async function readDecisionBody(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return { payload: null };
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > SAVED_DVD_RESCUE_INPUT_LIMIT) {
+        void reader.cancel().catch(() => undefined);
+        return { tooLarge: true } as const;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    const payload: unknown = JSON.parse(text + decoder.decode());
+    return { payload };
+  } catch {
+    return { payload: null };
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -42,6 +70,7 @@ export async function archiveReviewDecisionRoute(
   getAccess = getDataAccess,
   getTrustedOrigin = () => loadConfig().webTrustedOrigin,
   getMediaLibraryPath = () => loadConfig().mediaLibraryPath,
+  getOriginals = () => loadConfig().originalsLibraryPath,
 ) {
   return runTrustedMutationRoute(request, {
     method: "POST", getTrustedOrigin, notFoundError: "Archive Review not found.", unavailableError: ARCHIVE_REVIEW_UNAVAILABLE,
@@ -50,11 +79,15 @@ export async function archiveReviewDecisionRoute(
       if (new URL(request.url).searchParams.size !== 0) {
         return noStoreJsonResponse({ error: { code: "INVALID_ARGUMENTS", message: "Unexpected decision query parameters." } }, 400);
       }
-      const input: unknown = await request.json().catch(() => null);
+      const body = await readDecisionBody(request);
+      if (body.tooLarge) {
+        return noStoreJsonResponse({ error: { code: "INVALID_ARGUMENTS", message: "Structured input is too large." } }, 400);
+      }
+      const input = body.payload;
       const operations = createApplicationOperations(getAccess());
       return noStoreJsonResponse(operation === "preview"
         ? operations.previewArchiveReview(id, input, getMediaLibraryPath)
-        : await operations.commitArchiveReview(id, input, getMediaLibraryPath));
+        : await operations.commitArchiveReview(id, input, getMediaLibraryPath, getOriginals));
     } catch (error) {
       return archiveReviewFailure(error);
     }

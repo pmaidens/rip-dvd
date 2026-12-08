@@ -245,3 +245,8 @@ export type * from "./browser-rendition.js";
 export { discInspectionAttemptId } from "./disc-inspection-attempt.js";
 
 export { suggestedMediaOutputRelativePath } from "./media-output-name.js";
+
+export type { SavedDvdRescueEvidence, SavedDvdRescueInspection, SavedDvdRescuePath } from "./saved-dvd-rescue.js";
+export { SavedDvdRescueConflictError } from "./internal/saved-dvd-rescue-store.js";
+export { badSectorRanges, isBadSector, parseBadSectorBitmap, readBadSectorBitmap } from "./dvd-bad-sector-bitmap.js";
+export * from "./dvd-read-failure-protocol.js";
