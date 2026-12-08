@@ -67,15 +67,20 @@ function snapshotSavedRescueClaim(access: DataAccess, job: EncodeJob, originalsL
   ownership: ArchiveImageOwnership): SavedRescueEncodeClaimSource {
   return access.readConsistentSnapshot((snapshot) => {
     const [selection] = snapshot.catalog.listDiscSelections({ ids: [job.discSelectionId] });
-    const binding = job.catalogBinding;
-    if (!selection || !binding) throw new DomainInvariantError("Saved rescue claim requires a current Catalog binding");
+    const decision = job.expectedSourceDecision;
+    if (!selection || !decision?.catalogMappingProjectionId) {
+      throw new DomainInvariantError("Saved rescue claim requires a current Catalog binding");
+    }
+    // The decision records the pair authorized for this attempt. The job
+    // retains the original binding it was created with through requeue.
+    const binding = { bindingId: decision.selectionIdentity, completedRevisionId: decision.catalogMappingProjectionId };
     const id = selection.originalDiscArchiveId;
     const resolve = createEncodingBindingReader(snapshot, { originalsLibraryPath, ownership });
-    requireEligibleEncodingBinding(resolve(binding, id), job.expectedSourceDecision ?? undefined, selection.id);
+    requireEligibleEncodingBinding(resolve(binding, id), decision, selection.id);
     const source = snapshot.archivePlayback.readEncodingSource(id)?.savedRescueByBinding?.get(binding.bindingId);
     const [profile] = snapshot.encodingProfiles.list({ ids: [job.encodingProfileId] });
     const [archive] = snapshot.catalog.listOriginalDiscArchives({ ids: [id] });
-    if (!source?.acceptance || !job.expectedSourceDecision || !archive || !profile ||
+    if (!source?.acceptance || !archive || !profile ||
       profile.mediaDomain !== "dvd_video" || encodingProfileSettingsBlockingReasons(profile.settings).length > 0) {
       throw new DomainInvariantError("Saved rescue claim source or Encoding Profile is unavailable");
     }
@@ -83,7 +88,7 @@ function snapshotSavedRescueClaim(access: DataAccess, job: EncodeJob, originalsL
     const { titleNumber, effectiveAngle, chapterStart, chapterEnd } = resolvedSource;
     return {
       schemaVersion: 1, archive: { id, archivePath: archive.archivePath, fingerprint: archive.fingerprint },
-      checkpoint: null, savedRescue: { fileIdentity: source.fileIdentity }, decision: job.expectedSourceDecision,
+      checkpoint: null, savedRescue: { fileIdentity: source.fileIdentity }, decision,
       selection: { id: selection.id, mediaItemId: selection.mediaItemId, sourceIdentity: selection.sourceIdentity },
       title, resolvedSource, acceptance,
       profile: { id: profile.id, key: profile.key, version: profile.version, settings: profile.settings },

@@ -6309,7 +6309,6 @@ export function createDataAccessInternal(
             requeueGeneration: current.requeueGeneration + 1,
             completedAt: current.completedAt,
             expectedSourceDecision: options?.expectedSourceDecision ?? null,
-            ...(savedRescue ? { catalogBinding: options?.catalogBinding } : {}),
             outputPath: effectiveOutputPath,
             reservesOutputPath: true,
             priority: options?.priority,

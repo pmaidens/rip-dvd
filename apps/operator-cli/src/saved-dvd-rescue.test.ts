@@ -203,8 +203,12 @@ it("records a retained rescue before Cataloging and invalidates its evidence whe
     expect(await cli.run(["encode-requeue", "--encode-job-id", job.id, "--binding-id", retry.bindingId,
       "--completed-revision-id", completed.id, "--key", "synthetic-rescue-current-requeue",
       "--source-decision", JSON.stringify(retry.expectedSourceDecision), "--revision", retry.revision, "--acknowledge"]))
-      .toMatchObject({ exitCode: 0, result: { job: { id: job.id, status: "queued", catalogBinding: { bindingId: retry.bindingId } } } });
-    expect(await claimNextEncodeJob(access, "synthetic-rescue-worker", cli.originalsLibraryPath)).toMatchObject({ id: job.id });
+      .toMatchObject({ exitCode: 0, result: { job: { id: job.id, status: "queued", catalogBinding: { bindingId } } } });
+    const retried = await claimNextEncodeJob(access, "synthetic-rescue-worker", cli.originalsLibraryPath);
+    expect(retried).toMatchObject({ id: job.id });
+    expect(access.encodeJobs.findClaimSnapshot(retried!.claimToken)).toMatchObject({
+      source: { decision: { selectionIdentity: retry.bindingId, catalogMappingProjectionId: completed.id } },
+    });
     const { rescue: { id: receiptId } } = saved.result as { rescue: { id: string } };
     expect(await cli.run(["archive-review", "history", id, "--collection", "committed-outcomes", "--history-id", receiptId]))
       .toMatchObject({ exitCode: 0, result: { items: [{ operation: "archive_review.record_saved_rescue", outcome: saved.result }] } });
