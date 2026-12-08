@@ -144,7 +144,8 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
 
   function requireHandoffSource(reader: Reader, id: OriginalDiscArchiveId, evidence: SavedDvdRescueEvidence) {
     const source = requireSource(reader, id, evidence);
-    if (source.latest && canonicalJson(source.latest.record.evidence) !== canonicalJson(evidence)) {
+    const recorded = source.latest?.record.evidence;
+    if (recorded && (recorded.archiveJobId !== evidence.archiveJobId || recorded.rescueMapSha256 !== evidence.rescueMapSha256)) {
       throw new SavedDvdRescueConflictError("RESCUE_PROVENANCE_MISMATCH",
         "The handoff evidence differs from the recorded rescue evidence. Review the current evidence before proceeding.");
     }
@@ -210,8 +211,11 @@ export function createSavedDvdRescueStore(database: Database, materialize: (
           assertExpected(source.expected, expected);
           assertCurrentFile();
           const latest = source.latest;
-          const receipt = latest && canonicalJson(latest.record) === canonicalJson(verified)
-            ? latest : insertReceipt(transaction, id, timestamp, verified);
+          // A separately reported Playback Observation is part of the prior
+          // immutable receipt. The approval is for the published ISO and map.
+          const verifiedRecord = latest ? { ...verified, evidence: latest.record.evidence } : verified;
+          const receipt = latest && canonicalJson(latest.record) === canonicalJson(verifiedRecord)
+            ? latest : insertReceipt(transaction, id, timestamp, verifiedRecord);
           const decisions = selections.map((approval): HandoffDecision => {
             const damageImpact = savedRescueDamageImpact(approval.damage);
             return damageImpact === "unaffected"

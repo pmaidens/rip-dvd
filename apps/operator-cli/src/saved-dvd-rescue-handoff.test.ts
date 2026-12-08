@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
-import { seedSavedDvdRescue, writeSyntheticSavedRescueInspector } from "./saved-dvd-rescue.test-support.js";
+import { completeSyntheticSavedRescueCatalog, seedSavedDvdRescue, writeSyntheticSavedRescueInspector } from "./saved-dvd-rescue.test-support.js";
 
 it("carries a publication approval into Encoding after Cataloging without requesting a job", async () => {
   const cli = createOperatorWorkflowFixture();
@@ -127,9 +127,10 @@ it("rejects absent or mismatched approval and records a historical publication o
     const original = await send({ ...originalInput, previewToken, acknowledge: true }, "synthetic-existing-evidence");
     expect(original).toMatchObject({ exitCode: 0, result: { rescue: { id: expect.any(String) } } });
     const { rescue } = original.result as { rescue: { id: string } };
-    const input = { action, evidence, approval };
+    const { playbackObservation: _observation, ...publicationEvidence } = evidence;
+    const input = { action, evidence: publicationEvidence, approval };
     const recorded = await send(input);
-    expect(recorded).toMatchObject({ exitCode: 0, result: { rescue: { id: rescue.id },
+    expect(recorded).toMatchObject({ exitCode: 0, result: { rescue: { id: rescue.id, playbackObservation: evidence.playbackObservation },
       decisions: [{ receiptId: rescue.id, selection }],
     } });
 
@@ -140,6 +141,51 @@ it("rejects absent or mismatched approval and records a historical publication o
       .toMatchObject({ exitCode: 2, result: { error: { code: "RESCUE_SOURCE_MISMATCH" } } });
     expect(await send(input)).toEqual(recorded);
     expect(await show()).toMatchObject({ exitCode: 0, result: { rescue: { state: "stale", id: rescue.id } } });
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
+it("makes covered bindings available when Archive-only Review reopens after Catalog completion", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath);
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath);
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const review = (verb: "preview" | "commit", body: unknown, options: string[] = []) =>
+      cli.run(["archive-review", verb, id, "--stdin", ...options], undefined, JSON.stringify(body));
+    const handoff = await review("commit", {
+      action: "handoff_saved_rescue_approval", evidence, approval: {
+        accepted: true, operator: "Synthetic Operator", sourceSha256: evidence.sourceSha256,
+        rescueMapSha256: evidence.rescueMapSha256,
+        selections: [{ titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2 }],
+      },
+    }, ["--key", "synthetic-archive-only-handoff"]);
+    expect(handoff).toMatchObject({ exitCode: 0 });
+    const applyChoice = async (action: string) => {
+      const shown = await cli.run(["archive-review", "show", id]);
+      const { expected } = shown.result as { expected: unknown };
+      const preview = await review("preview", { action, expected });
+      expect(preview).toMatchObject({ exitCode: 0, result: { previewToken: expect.any(String) } });
+      const { previewToken } = preview.result as { previewToken: string };
+      expect(await review("commit", { action, expected, previewToken, acknowledge: true }, ["--key", `synthetic-${action}`]))
+        .toMatchObject({ exitCode: 0 });
+    };
+    await applyChoice("archive_only");
+    const completed = completeSyntheticSavedRescueCatalog(access, movie);
+    const profile = access.encodingProfiles.create({ key: "synthetic-reopened", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const queue = () => cli.run(["encode-queue", "--encoding-profile-id", profile.id]);
+    expect(await queue()).toMatchObject({ exitCode: 0, result: { selections: [] } });
+
+    await applyChoice("reopen");
+    expect(await queue()).toMatchObject({ exitCode: 0, result: {
+      selections: [{ bindingId: expect.any(String), completedRevisionId: completed.id, logicalJob: null }],
+    } });
+    expect(await cli.run(["inspect", "encode-jobs"])).toMatchObject({ exitCode: 0, result: { items: [] } });
   } finally {
     vi.unstubAllEnvs();
     access.close();
