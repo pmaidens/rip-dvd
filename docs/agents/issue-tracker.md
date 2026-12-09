@@ -45,3 +45,16 @@ Used by `/wayfinder`. The map is a single issue with child issues as tickets.
 - Frontier query: list the map's open children, drop any with an open blocker or assignee, and pick the first in map order.
 - Claim: `gh issue edit <n> --add-assignee @me`.
 - Resolve: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer to the map's Decisions-so-far.
+
+### Live dependency graph
+
+Run `pnpm wayfinder:graph` with an authenticated `gh` and open the localhost
+URL it prints. By default, it finds maps labeled `wayfinder:map` with open
+work, including open work under a closed map's **Implementation specs** links.
+Pass issue numbers to choose the starting issues, including completed maps.
+`--repo OWNER/REPO` selects a GitHub repository explicitly.
+
+Each reload reads GitHub again, follows nested subissues and transitive
+blockers, and includes closed issues by default. A refresh failure shows the
+last successful result while the server is running. Stop the command with
+Ctrl+C.
