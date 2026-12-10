@@ -12,9 +12,10 @@
     "check:toolchain": "node scripts/check-toolchain.mjs",
     "db:check": "pnpm --filter @rip-dvd/data-access db:check",
     "dev": "pnpm --filter @rip-dvd/web dev",
+    "wayfinder:graph": "node scripts/wayfinder-graph/serve.mjs",
     "import:legacy-sidecars": "pnpm --filter @rip-dvd/data-access build && node scripts/import-legacy-sidecars.mjs",
     "postinstall": "if [ -e .git ] && [ -d node_modules/lefthook ]; then\n  hook_path=$(git rev-parse --git-path hooks/pre-push) || exit 1\n  if [ ! -e \"$hook_path\" ] && [ ! -L \"$hook_path\" ]; then\n    lefthook install pre-push\n  elif [ -L \"$hook_path\" ] || [ ! -f \"$hook_path\" ] || [ ! -x \"$hook_path\" ] || ! grep -Fqx 'call_lefthook run \"pre-push\" \"$@\"' \"$hook_path\"; then\n    printf 'Repair or migrate the existing pre-push hook at %s before retrying pnpm install.\\n' \"$hook_path\" >&2\n    exit 1\n  fi\nfi",
-    "test": "node --test scripts/optical-drive-mapping.test.mjs scripts/deploy.test.mjs scripts/operator-capability-inventory.test.mjs scripts/damage-preview-export.test.mjs && pnpm test:prepare && pnpm --recursive --no-sort --workspace-concurrency=2 --filter @rip-dvd/config --filter @rip-dvd/data-access --filter @rip-dvd/worker-runtime --filter @rip-dvd/archive-worker --filter @rip-dvd/encode-worker --filter @rip-dvd/application --filter @rip-dvd/operator-cli --filter @rip-dvd/web exec vitest run --maxWorkers=25%",
+    "test": "node --test scripts/optical-drive-mapping.test.mjs scripts/deploy.test.mjs scripts/operator-capability-inventory.test.mjs scripts/damage-preview-export.test.mjs scripts/wayfinder-graph/graph.test.mjs && pnpm test:prepare && pnpm --recursive --no-sort --workspace-concurrency=2 --filter @rip-dvd/config --filter @rip-dvd/data-access --filter @rip-dvd/worker-runtime --filter @rip-dvd/archive-worker --filter @rip-dvd/encode-worker --filter @rip-dvd/application --filter @rip-dvd/operator-cli --filter @rip-dvd/web exec vitest run --maxWorkers=25%",
     "test:prepare": "pnpm --filter @rip-dvd/config --filter @rip-dvd/data-access --filter @rip-dvd/worker-runtime --filter @rip-dvd/application --filter @rip-dvd/operator-cli build && node apps/encode-worker/scripts/build-atomic-exchange.mjs",
     "test:subtitle-media": "RIP_DVD_TEST_HANDBRAKE_SUBTITLE_MEDIA=true pnpm --filter @rip-dvd/encode-worker exec vitest run test/handbrake-subtitle-media.test.ts --maxWorkers=1",
     "test:rendition-media": "RIP_DVD_TEST_RENDITION_MEDIA=true pnpm --filter @rip-dvd/encode-worker exec vitest run test/browser-rendition-media.test.ts --maxWorkers=1",
@@ -28,6 +29,7 @@
     "test:browser:preview-renditions": "NODE_ENV=test RIP_DVD_PREVIEW_RENDITION_BROWSER_GATE=true pnpm --filter @rip-dvd/web exec playwright test --config playwright.preview-rendition.config.ts"
   },
   "devDependencies": {
+    "@dagrejs/dagre": "3.1.3",
     "@types/node": "22.20.0",
     "@typescript-eslint/parser": "8.70.1",
     "eslint": "10.11.0",

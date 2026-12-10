@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Wayfinder dependencies</title>
+    <link rel="stylesheet" href="/graph.css">
+    <script src="/dagre.min.js" defer></script>
+    <script src="/graph.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1>Wayfinder dependencies</h1>
+      <p id="snapshot" role="status">Reading GitHub issues…</p>
+    </header>
+    <p id="warning" role="alert" hidden></p>
+    <main id="workspace" hidden>
+      <aside>
+        <label for="scope">Workstream</label>
+        <select id="scope"></select>
+        <label for="find">Find an issue</label>
+        <input id="find" type="search" placeholder="Number or title">
+        <label class="checkbox"><input id="open-only" type="checkbox"> Open issues only</label>
+        <section id="detail" aria-live="polite"></section>
+      </aside>
+      <section class="views">
+        <nav aria-label="Graph views">
+          <button data-view="dependencies" type="button" aria-pressed="true">Dependencies</button>
+          <button data-view="hierarchy" type="button" aria-pressed="false">Parent hierarchy</button>
+          <button data-view="source" type="button" aria-pressed="false">Mermaid source</button>
+        </nav>
+        <section id="dependencies">
+          <div class="toolbar">
+            <p>Arrows point from blocker to blocked issue.</p>
+            <div>
+              <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+              <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+              <button id="fit" type="button">Fit graph</button>
+            </div>
+          </div>
+          <svg id="graph" role="group" aria-label="GitHub issue dependencies"></svg>
+          <ul class="legend">
+            <li class="clear">Blockers clear</li>
+            <li class="blocked">Blocked</li>
+            <li class="closed">Closed</li>
+            <li class="parent">Map or parent issue</li>
+            <li class="review">Open pull request</li>
+          </ul>
+        </section>
+        <section id="hierarchy" aria-label="GitHub issue hierarchy" hidden></section>
+        <section id="source" hidden>
+          <button id="copy" type="button">Copy Mermaid source</button>
+          <p id="copy-status" role="status"></p>
+          <textarea id="mermaid" aria-label="Mermaid source" readonly></textarea>
+        </section>
+      </section>
+    </main>
+  </body>
+</html>
