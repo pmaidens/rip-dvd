@@ -218,7 +218,7 @@ function PlaybackBindings({ api, review, stale, refresh }: {
         <p>{item.playback ? playbackLabel(item.playback) : "Playback unresolved"}</p>
         {item.reviewed && <p className={styles.current}>Binding reviewed</p>}
         <Reasons reasons={item.readinessReasons} />
-        {item.candidates.map(({ playback, proof }) => <button key={proof.id} type="button"
+        {item.candidates.map(({ playback, proof }) => <button key={JSON.stringify([proof, playback])} type="button"
           disabled={stale || working || pendingKey !== null}
           onClick={(event) => void start(item, playback, event.currentTarget)}>
           Review binding for {playbackLabel(playback)}

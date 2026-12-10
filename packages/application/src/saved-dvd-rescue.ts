@@ -5,7 +5,7 @@ import { open } from "node:fs/promises";
 import {
   createSavedRescueDamageReader, proveSavedRescueMapping, currentSavedRescueFileIdentity, savedRescueFileIdentity,
   savedRescueDamageImpact, isBadSector, type ConsistentReadAccess, type DataAccess, type OriginalDiscArchiveId,
-  type SavedDvdRescueEvidence, type SavedDvdRescueInspection, type SavedDvdRescueRecord,
+  type SavedDvdRescueDamage, type SavedDvdRescueEvidence, type SavedDvdRescueInspection, type SavedDvdRescueRecord, type SavedDvdRescueSelection,
 } from "@rip-dvd/data-access";
 
 
@@ -139,20 +139,41 @@ export function readSavedDvdRescue(
       reason: { code: "RESCUE_SOURCE_CHANGED", message: "The saved ISO changed or could not be verified. The recorded playback findings are historical." } };
   }
   const completed = discRecordId ? access.discCatalog.read(discRecordId)?.completed : null;
-  const origin = completed && discRecordId ? access.savedDvdRescue.playbackLayout(id, evidence, discRecordId) : null;
-  const originalTitles = origin?.revision === completed?.layoutRevision ? origin?.titles : undefined;
   const encoding = access.archivePlayback.readEncodingSource(id);
-  const readDamage = createSavedRescueDamageReader(latest.record);
+  const bindings = new Map(encoding?.playback.items.map((item) => [item.mapping.mappingId, item]));
+  const readFallback = () => {
+    const origin = completed && discRecordId ? access.savedDvdRescue.playbackLayout(id, evidence, discRecordId) : null;
+    return {
+      originalTitles: origin?.revision === completed?.layoutRevision ? origin?.titles : undefined,
+      readDamage: createSavedRescueDamageReader(latest.record),
+    };
+  };
+  let fallback: ReturnType<typeof readFallback> | undefined;
   const mappings = completed?.dispositions.filter((mapping) => mapping.action === "map").map((mapping) => {
-    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record.inspection);
-    if (proof.state === "unresolved") return proof;
-    const { path, title: _title, ...view } = proof;
-    const binding = encoding?.playback.items.find((item) => item.mapping.mappingId === mapping.mappingId);
+    const binding = bindings.get(mapping.mappingId);
     const source = binding && encoding?.savedRescueByBinding?.get(binding.id);
-    const damage = source?.damage ?? readDamage(path.sourceMap, proof.chapterStart, proof.chapterEnd);
-    return { ...view, damage, damageImpact: savedRescueDamageImpact(damage),
-      acceptance: source?.acceptance ?? null, bindingId: binding?.id ?? null,
-      blockingReasons: binding?.readinessReasons ?? [] };
+    const present = (
+      label: string,
+      { titleNumber, effectiveAngle, chapterStart, chapterEnd }: Omit<SavedDvdRescueSelection, "navigation">,
+      damage: SavedDvdRescueDamage,
+    ) => ({
+      mappingId: mapping.mappingId, mediaItemId: mapping.mediaItemId, label,
+      state: "compatible" as const, titleNumber, effectiveAngle, chapterStart, chapterEnd,
+      damage, damageImpact: savedRescueDamageImpact(damage), acceptance: source?.acceptance ?? null,
+      bindingId: binding?.id ?? null, blockingReasons: binding?.readinessReasons ?? [],
+    });
+    if (binding && source) {
+      const label = binding.mapping.label ?? (binding.inspectedTitleNumber === null
+        ? binding.mapping.role.replaceAll("_", " ") : `Catalog title ${binding.inspectedTitleNumber}`);
+      return present(label, source.selection, source.damage);
+    }
+    const { originalTitles, readDamage } = fallback ??= readFallback();
+    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record.inspection);
+    if (proof.state === "unresolved") {
+      const { choices, ...unresolved } = proof;
+      return unresolved;
+    }
+    return present(proof.label, proof, readDamage(proof.path.sourceMap, proof.chapterStart, proof.chapterEnd));
   }) ?? [];
   const currentAcceptances = [...access.savedDvdRescue.readCurrentDecisions(latest.id).values()]
     .filter((decision) => decision.decision === "accepted");

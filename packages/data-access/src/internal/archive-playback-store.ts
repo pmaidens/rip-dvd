@@ -298,6 +298,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
   legacyEncodingSource: SQL;
   savedRescue: Pick<ReturnType<typeof createSavedDvdRescueStore>,
     "read" | "readCurrentDecisions" | "readEarlierAcceptedSelections" | "playbackLayout">;
+  materializeSavedRescue: (transaction: Transaction, id: OriginalDiscArchiveId, timestamp: Date) => void;
   isRearchiveSourceSuperseded: (reader: Reader, id: OriginalDiscArchiveId) => boolean;
 } & InitialPlaybackEvidence) {
   function latestReview(reader: Reader, archiveId: OriginalDiscArchiveId, sourceRevision: string, mappingId: string) {
@@ -392,15 +393,16 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const rescueProof = !blocked && receipt && readRescueDamage
         ? proveSavedRescueMapping(mapping, rescueTitles, receipt.record.inspection) : null;
       const rescueReceiptId = receipt ? `saved-dvd-rescue-${receipt.id}` : null;
-      const rescueCandidate: ArchivePlaybackCandidate | null = rescueProof?.state === "compatible" && rescueReceiptId
-        ? { playback: { titleNumber: rescueProof.titleNumber, effectiveAngle: rescueProof.effectiveAngle,
-          titleIdentityId: null, chapterStart: rescueProof.chapterStart, chapterEnd: rescueProof.chapterEnd },
-        proof: { kind: "saved_dvd_rescue", id: rescueReceiptId } } : null;
+      const rescueChoices = rescueProof?.state === "compatible" ? [rescueProof] : rescueProof?.choices ?? [];
+      const rescueCandidates: ArchivePlaybackCandidate[] = rescueReceiptId ? rescueChoices.map((choice) => ({
+        playback: { titleNumber: choice.titleNumber, effectiveAngle: choice.effectiveAngle,
+          titleIdentityId: null, chapterStart: choice.chapterStart, chapterEnd: choice.chapterEnd },
+        proof: { kind: "saved_dvd_rescue", id: rescueReceiptId },
+      })) : [];
       const result = blocked ? { candidates: [], automatic: null, reasons: [blocked] }
         : proofs ? proofs.find(mapping)
-        : { candidates: rescueCandidate ? [rescueCandidate] : [], automatic: rescueCandidate,
-          reasons: rescueProof?.state === "unresolved" ? [rescueProof.reason] : rescueCandidate ? [] :
-            [rescueSourceChanged] };
+        : { candidates: rescueCandidates, automatic: rescueProof?.state === "compatible" ? rescueCandidates[0] ?? null : null,
+          reasons: rescueProof?.state === "unresolved" ? [rescueProof.reason] : rescueCandidates.length ? [] : [rescueSourceChanged] };
       const bindingReview = latestReview(reader, id, expected.sourceRevision, mapping.mappingId);
       const previous = bindingReview?.binding;
       const retained = previous && canonicalJson(previous.mapping.source) === canonicalJson(mapping.source) &&
@@ -411,8 +413,10 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
       const bindingId = archivePlaybackBindingId(id, expected.sourceRevision, completed.id, mapping.mappingId,
         path?.playback && path.proof ? { playback: path.playback, proof: path.proof } : undefined);
       let rescueReviewReason: ArchivePlaybackReason | null = null;
-      if (rescueProof?.state === "compatible" && receipt && rescueReceiptId && readRescueDamage) {
-        const { titleNumber, effectiveAngle, chapterStart, chapterEnd, path: { navigation, sourceMap }, title } = rescueProof;
+      const rescuePlayback = path?.proof?.kind === "saved_dvd_rescue" ? path.playback : null;
+      const rescueChoice = rescuePlayback && rescueChoices.find(({ titleNumber }) => titleNumber === rescuePlayback.titleNumber);
+      if (rescueChoice && receipt && readRescueDamage) {
+        const { titleNumber, effectiveAngle, chapterStart, chapterEnd, path: { navigation, sourceMap }, title } = rescueChoice;
         const selection = { titleNumber, effectiveAngle, chapterStart, chapterEnd, navigation };
         const damage = readRescueDamage(sourceMap, chapterStart, chapterEnd);
         // Unaffected selections bind only to source evidence, even when an overlapping approved range is damaged.
@@ -624,6 +628,7 @@ export function createArchivePlaybackAccess(database: Database, dependencies: {
         }
         const reviewed = read(id, transaction, new Map([[request.mappingId, candidate]]));
         const decision = record(transaction, id, reviewed, reviewed.items.find((item) => item.mapping.mappingId === request.mappingId)!, timestamp, mutationKey);
+        if (candidate.proof.kind === "saved_dvd_rescue") dependencies.materializeSavedRescue(transaction, id, timestamp);
         return { schemaVersion: 1 as const, originalDiscArchiveId: id, decision };
       });
     },

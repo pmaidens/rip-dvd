@@ -11,6 +11,7 @@ import {
   type DiscInspection,
   type MovieCatalogEdit,
 } from "@rip-dvd/data-access";
+import type { DvdAudioStream } from "@rip-dvd/data-access/dvd-scan";
 import { createNormalDvdArchiveBoundaryEvidenceForTest } from "@rip-dvd/data-access/test-support";
 
 import { seedMovie } from "./disc-catalog-lifecycle.test-support.js";
@@ -23,15 +24,26 @@ export function rescueSidecarInput(map: unknown) {
 
 export const nativeRescueFixtures = process.env.RIP_DVD_TEST_SAVED_RESCUE_FIXTURES;
 
+export function createRescueReviewCli(cli: ReturnType<typeof createOperatorWorkflowFixture>, archiveId: string) {
+  return (action: string, input?: unknown, key?: string) => cli.run([
+    "archive-review", action, archiveId,
+    ...(key ? ["--key", key] : []),
+    ...(input === undefined ? [] : ["--json", JSON.stringify(input)]),
+  ]);
+}
+
 export function writeSyntheticSavedRescueInspector(directory: string, {
-  secondProved = false, includeSecond = true, firstChapters = 2, secondChapters = 2, sourceMaps = [],
-}: { secondProved?: boolean; includeSecond?: boolean; firstChapters?: number; secondChapters?: number; sourceMaps?: unknown[] } = {}) {
+  secondProved = false, includeSecond = true, firstChapters = 2, secondChapters = 2,
+  secondDurationSeconds = 45, sourceMaps = [], audioStreamIds = [],
+}: { secondProved?: boolean; includeSecond?: boolean; firstChapters?: number; secondChapters?: number;
+  secondDurationSeconds?: number; sourceMaps?: unknown[]; audioStreamIds?: number[] } = {}) {
   const path = (titleNumber: number, durationSeconds: number, chapterEnd = 2) => ({
-    titleNumber, chapterEnd, durationSeconds, audioStreamIds: [], subtitleStreamIds: [],
+    titleNumber, chapterEnd, durationSeconds, audioStreamIds, subtitleStreamIds: [],
     navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: titleNumber, programChainNumber: titleNumber },
     sourceMap: sourceMaps[titleNumber - 1],
   });
-  const second = secondProved ? path(2, 45, secondChapters) : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
+  const second = secondProved ? path(2, secondDurationSeconds, secondChapters)
+    : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
   const paths = [path(1, 2500, firstChapters), ...(includeSecond ? [second] : [])];
   writeFileSync(join(directory, "rip-dvd-preview-title"), [
     "#!/bin/sh", "cat <<'INSPECTION'", `SAVED_DVD_RESCUE_TITLES ${paths.length}`,
@@ -40,7 +52,7 @@ export function writeSyntheticSavedRescueInspector(directory: string, {
   ].join("\n"), { mode: 0o700 });
 }
 
-export function completeSyntheticSavedRescueCatalog(access: DataAccess, movie: ReturnType<typeof seedMovie>,
+export function completeSyntheticSavedRescueCatalog(access: DataAccess, movie: Pick<ReturnType<typeof seedMovie>, "id" | "movie">,
   firstChapterOnly = false, { reviewOverlappingWholeTitle = false } = {},
 ) {
   const draft = access.discCatalog.read(movie.id);
@@ -89,11 +101,13 @@ export function seedSavedDvdRescue(access: DataAccess, originals: string, label 
   nativeFixture?: "proved" | "unresolved";
   titleDurationsSeconds?: readonly number[];
   titleChapters?: readonly number[];
+  titleAudioStreams?: readonly (readonly DvdAudioStream[])[];
 }) {
   const image = savedDvdRescueFixtureImage(options?.nativeFixture);
   const declaredByteCount = image.bytes.length + (options?.correctedExtent ? 2048 : 0);
   const movie = seedMovie(access, label, { mediaCapacityBytes: declaredByteCount,
-    titleDurationsSeconds: options?.titleDurationsSeconds, titleChapters: options?.titleChapters });
+    titleDurationsSeconds: options?.titleDurationsSeconds, titleChapters: options?.titleChapters,
+    titleAudioStreams: options?.titleAudioStreams });
   return { ...publishSavedDvdRescueFixture(access, originals, movie, image, declaredByteCount), movie };
 }
 
