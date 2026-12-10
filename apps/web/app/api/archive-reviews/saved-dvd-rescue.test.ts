@@ -4,7 +4,8 @@ import { expect, it, vi } from "vitest";
 
 import { createOperatorWorkflowFixture } from "../../../../operator-cli/src/operator-workflow.test-support";
 import {
-  completeSyntheticSavedRescueCatalog, correctSyntheticSavedRescueCatalog, nativeRescueFixtures, rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector,
+  completeSyntheticSavedRescueCatalog, correctSyntheticSavedRescueCatalog, createRescueReviewCli, nativeRescueFixtures,
+  rescueSidecarInput, seedSavedDvdRescue, writeSyntheticSavedRescueInspector,
 } from "../../../../operator-cli/src/saved-dvd-rescue.test-support";
 import { createEncodeJobsRoute } from "../encode-jobs/route";
 import { createOperationsResponse } from "../operations/route";
@@ -20,9 +21,7 @@ it("shares explicit playback binding for equal saved rescue title metadata with 
       { titleDurationsSeconds: [2500, 2500] });
     writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true, secondDurationSeconds: 2500 });
     vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
-    const run = (action: string, input?: unknown, key?: string) => cli.run([
-      "archive-review", action, id, ...(input ? ["--stdin"] : []), ...(key ? ["--key", key] : []),
-    ], undefined, input === undefined ? undefined : JSON.stringify(input));
+    const run = createRescueReviewCli(cli, id);
     const selection = { titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2 };
     expect(await run("commit", {
       action: "handoff_saved_rescue_approval", evidence,

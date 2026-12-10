@@ -125,6 +125,8 @@ function sameTitleMetadata(left: DvdTitle, right: DvdTitle) {
     right.audioStreams.map(({ id }) => id), right.subtitles.map(({ id }) => id));
 }
 
+type ProvedRescuePath = Extract<SavedDvdRescuePath, { state: "proved" }>;
+
 export function proveSavedRescueMapping(mapping: CatalogMapping, originalTitles: DiscCatalogLayout["titles"] | undefined,
   inspection: SavedDvdRescueInspection) {
   const { mappingId, source, mediaItemId } = mapping;
@@ -133,17 +135,17 @@ export function proveSavedRescueMapping(mapping: CatalogMapping, originalTitles:
     const path = inspection.paths.find((entry) => entry.titleNumber === title?.number);
   const unresolved = (code: string, message: string, choices: NonNullable<ReturnType<typeof candidateFor>>[] = []) =>
     ({ mappingId, mediaItemId, label, state: "unresolved" as const, reason: { code, message }, choices });
-    if (!title || !originalTitles) {
-      return unresolved("RESCUE_CATALOG_ORIGIN_UNPROVED", "The original publication inspection cannot establish the completed Catalog layout for this mapping.");
-    }
-    if (!path || path.state === "unresolved") {
-      const reason = path?.reason ?? inspection.reason;
-      return unresolved(reason?.code ?? "RESCUE_TITLE_UNAVAILABLE", reason?.message ?? "This title was not found in the saved ISO.");
-    }
-    if (!matchesTitle(title, path.chapterEnd, path.durationSeconds, path.audioStreamIds, path.subtitleStreamIds)) {
-      return unresolved("RESCUE_TITLE_LAYOUT_MISMATCH", "The saved title's chapters, duration or streams differ from the original inspection.");
-    }
-  function candidateFor(path: Extract<SavedDvdRescuePath, { state: "proved" }>, title: DvdTitle) {
+  if (!title || !originalTitles) {
+    return unresolved("RESCUE_CATALOG_ORIGIN_UNPROVED", "The original publication inspection cannot establish the completed Catalog layout for this mapping.");
+  }
+  if (!path || path.state === "unresolved") {
+    const reason = path?.reason ?? inspection.reason;
+    return unresolved(reason?.code ?? "RESCUE_TITLE_UNAVAILABLE", reason?.message ?? "This title was not found in the saved ISO.");
+  }
+  if (!matchesTitle(title, path.chapterEnd, path.durationSeconds, path.audioStreamIds, path.subtitleStreamIds)) {
+    return unresolved("RESCUE_TITLE_LAYOUT_MISMATCH", "The saved title's chapters, duration or streams differ from the original inspection.");
+  }
+  function candidateFor(path: ProvedRescuePath, title: DvdTitle) {
     const chapterStart = source.kind === "chapter_range" ? source.chapterStart : path.chapterStart;
     const chapterEnd = source.kind === "chapter_range" ? source.chapterEnd : path.chapterEnd;
     return chapterStart < path.chapterStart || chapterEnd > path.chapterEnd || chapterEnd < chapterStart
@@ -154,15 +156,17 @@ export function proveSavedRescueMapping(mapping: CatalogMapping, originalTitles:
   if (!original) {
     return unresolved("RESCUE_CHAPTER_RANGE_UNPROVED", "The saved playback path does not cover the Catalog chapter range.");
   }
-  const matchingPaths = inspection.paths.flatMap((entry) => {
-    if (entry.state !== "proved" ||
-      !matchesTitle(title, entry.chapterEnd, entry.durationSeconds, entry.audioStreamIds, entry.subtitleStreamIds)) return [];
-    const candidate = candidateFor(entry, title);
+  const matchingPaths = inspection.paths.filter((entry): entry is ProvedRescuePath => entry.state === "proved" &&
+    matchesTitle(title, entry.chapterEnd, entry.durationSeconds, entry.audioStreamIds, entry.subtitleStreamIds));
+  const matchingTitles = originalTitles.filter((entry) => sameTitleMetadata(title, entry));
+  if (matchingTitles.length === 1 && matchingPaths.length === 1) return original;
+
+  const titlesByNumber = new Map(matchingTitles.map((entry) => [entry.number, entry]));
+  const choices = matchingPaths.flatMap((entry) => {
+    const inspectedTitle = titlesByNumber.get(entry.titleNumber);
+    const candidate = inspectedTitle ? candidateFor(entry, inspectedTitle) : null;
     return candidate ? [candidate] : [];
   });
-  if (originalTitles.filter((entry) => sameTitleMetadata(title, entry)).length !== 1 || matchingPaths.length !== 1) {
-    return unresolved("RESCUE_TITLE_LAYOUT_AMBIGUOUS",
-      "More than one title shares this chapter, duration and stream evidence. Review the exact saved playback path.", matchingPaths);
-  }
-  return original;
+  return unresolved("RESCUE_TITLE_LAYOUT_AMBIGUOUS",
+    "More than one title shares this chapter, duration and stream evidence. Review the exact saved playback path.", choices);
 }

@@ -1,12 +1,15 @@
 import type { DataAccess } from "@rip-dvd/data-access";
+import type { DvdAudioStream } from "@rip-dvd/data-access/dvd-scan";
 
 import { inspectSyntheticDvd } from "./disc-record.test-support.js";
 
 export function seedMovie(access: DataAccess, title: string, {
-  mediaCapacityBytes, titleDurationsSeconds = [2500, 45], titleChapters,
-}: { mediaCapacityBytes?: number; titleDurationsSeconds?: readonly number[]; titleChapters?: readonly number[] } = {}) {
+  mediaCapacityBytes, titleDurationsSeconds = [2500, 45], titleChapters, titleAudioStreams,
+}: { mediaCapacityBytes?: number; titleDurationsSeconds?: readonly number[]; titleChapters?: readonly number[];
+  titleAudioStreams?: readonly (readonly DvdAudioStream[])[] } = {}) {
   const { drive, disc, inspection } = inspectSyntheticDvd(access, {
-    driveName: title.toLowerCase().replaceAll(" ", "-"), volumeLabel: title, titleDurationsSeconds, titleChapters, mediaCapacityBytes,
+    driveName: title.toLowerCase().replaceAll(" ", "-"), volumeLabel: title, titleDurationsSeconds, titleChapters,
+    titleAudioStreams, mediaCapacityBytes,
   });
   const id = inspection.discRecordId!;
   access.discIdentification.save({ discRecordId: id, mutationKey: `identify-${id}`, expectedDecisionRevision: 0,

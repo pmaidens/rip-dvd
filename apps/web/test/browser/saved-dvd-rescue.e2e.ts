@@ -6,6 +6,68 @@ import { expect, test } from "@playwright/test";
 
 import { inspectDvd } from "./disc-inspection-fixture";
 
+test("reviews a specific saved playback path when DVD titles share metadata", async ({ page }, info) => {
+  const { createDataAccess } = await import("@rip-dvd/data-access");
+  const { createApplicationOperations } = await import("@rip-dvd/application");
+  const { completeSyntheticSavedRescueCatalog, publishSavedDvdRescueFixture, savedDvdRescueFixtureImage,
+    writeSyntheticSavedRescueInspector } =
+    await import("../../../operator-cli/src/saved-dvd-rescue.test-support.js");
+  const root = resolve("test-results/catalog-review-browser-data");
+  const originals = resolve(root, "originals");
+  const access = createDataAccess({ databasePath: resolve(root, "rip-dvd.sqlite"), originalsLibraryPath: originals });
+  const scripts = mkdtempSync(join(tmpdir(), "synthetic-rescue-binding-"));
+  const path = process.env.PATH;
+  try {
+    const title = `Synthetic Shared Layout ${info.project.name}`;
+    const image = savedDvdRescueFixtureImage();
+    const drive = access.catalog.upsertOpticalDrive({
+      devicePath: `/dev/synthetic-shared-layout-${info.project.name}`, isPresent: true, isEnabled: true,
+    });
+    const inspected = await inspectDvd(access, drive.id, title, 2500, image.bytes.length, 2, 2);
+    const { id, evidence } = publishSavedDvdRescueFixture(access, originals, inspected, image);
+    const discRecordId = inspected.inspection.discRecordId!;
+    access.discIdentification.save({ discRecordId, mutationKey: `synthetic-rescue-identify-${info.project.name}`,
+      expectedDecisionRevision: 0, identity: { kind: "movie", title, seasonNumber: null } });
+    const movie = access.catalog.createMediaItem({ kind: "movie", title });
+    writeSyntheticSavedRescueInspector(scripts, { secondProved: true, secondDurationSeconds: 2500 });
+    process.env.PATH = [scripts, path].join(delimiter);
+    completeSyntheticSavedRescueCatalog(access, { id: discRecordId, movie });
+    const app = createApplicationOperations(access);
+    const selection = { titleNumber: 2, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2 };
+    await app.commitArchiveReview(id, {
+      action: "handoff_saved_rescue_approval", evidence, mutationKey: `synthetic-rescue-binding-${info.project.name}`,
+      approval: { accepted: true, operator: "Synthetic Operator", sourceSha256: evidence.sourceSha256,
+        rescueMapSha256: evidence.rescueMapSha256, selections: [selection] },
+    }, undefined, () => originals);
+
+    await page.goto(`/discs/archives/${id}/review`);
+    const mapping = page.getByRole("listitem").filter({ has: page.getByText(title, { exact: true }) });
+    const first = mapping.getByRole("button", { name: /Review binding for title 1/i });
+    const second = mapping.getByRole("button", { name: /Review binding for title 2/i });
+    await expect(first).toBeVisible();
+    await expect(second).toBeVisible();
+    await expect(mapping.getByText("Playback unresolved")).toBeVisible();
+    const captures = process.env.RIP_DVD_ARCHIVE_REVIEW_SCREENSHOTS;
+    if (captures) {
+      mkdirSync(captures, { recursive: true });
+      await mapping.screenshot({ path: resolve(captures, `saved-rescue-path-choices-${info.project.name}.png`) });
+    }
+    await second.click();
+    const dialog = page.getByRole("dialog", { name: "Confirm playback binding" });
+    const playback = "Title 2, chapters 1 to 2, angle 1";
+    await expect(dialog.getByText(playback, { exact: true })).toBeVisible();
+    if (captures) await dialog.screenshot({ path: resolve(captures, `saved-rescue-path-confirm-${info.project.name}.png`) });
+    await dialog.getByRole("button", { name: "Confirm binding" }).click();
+    await expect(mapping.getByText("Binding reviewed")).toBeVisible();
+    await expect(mapping.getByText(playback, { exact: true })).toBeVisible();
+  } finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+    access.close();
+    rmSync(scripts, { recursive: true, force: true });
+  }
+});
+
 test("records and revisits rescue evidence before Cataloging", async ({ page }, info) => {
   const { createDataAccess } = await import("@rip-dvd/data-access");
   const { nativeRescueFixtures, publishSavedDvdRescueFixture, savedDvdRescueFixtureImage } =
