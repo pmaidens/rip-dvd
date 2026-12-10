@@ -243,7 +243,11 @@ navigation and bounded chapter and cell references to the saved video objects.
 It reports individual paths whose navigation cannot establish those facts.
 A completed Catalog mapping also needs a link to the publication's original
 inspection layout, matching chapter count, duration and stream IDs, and bounds
-that fit the saved path. Each proved title and Catalog selection reports how
+that fit the saved path. When more than one saved title matches that metadata,
+Archive Review exposes the verified paths and requires an explicit
+`bind_playback` decision. Preview the chosen title, angle and chapter range,
+then commit with the preview token and acknowledgement. Damage evidence and
+prior approval apply to the chosen path. Each proved title and Catalog selection reports how
 many unique mapped sectors overlap Unrecovered Source and whether the mapping
 is complete for that angle and chapter range. The report includes up to
 64 physical overlap ranges and an exact count of all overlapping sectors.

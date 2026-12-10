@@ -144,10 +144,17 @@ export function readSavedDvdRescue(
   const encoding = access.archivePlayback.readEncodingSource(id);
   const readDamage = createSavedRescueDamageReader(latest.record);
   const mappings = completed?.dispositions.filter((mapping) => mapping.action === "map").map((mapping) => {
-    const proof = proveSavedRescueMapping(mapping, originalTitles, latest.record.inspection);
-    if (proof.state === "unresolved") return proof;
-    const { path, title: _title, ...view } = proof;
     const binding = encoding?.playback.items.find((item) => item.mapping.mappingId === mapping.mappingId);
+    const inspection = proveSavedRescueMapping(mapping, originalTitles, latest.record.inspection);
+    const reviewedChoice = inspection.state === "unresolved" && binding?.reviewed
+      ? inspection.choices?.find(({ titleNumber }) => titleNumber === binding.playback?.titleNumber)
+      : undefined;
+    const proof = reviewedChoice ?? inspection;
+    if (proof.state === "unresolved") {
+      const { choices, ...unresolved } = proof;
+      return unresolved;
+    }
+    const { path, title: _title, ...view } = proof;
     const source = binding && encoding?.savedRescueByBinding?.get(binding.id);
     const damage = source?.damage ?? readDamage(path.sourceMap, proof.chapterStart, proof.chapterEnd);
     return { ...view, damage, damageImpact: savedRescueDamageImpact(damage),

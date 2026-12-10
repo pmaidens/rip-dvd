@@ -12619,6 +12619,7 @@ export function createDataAccessInternal(
   const savedDvdRescue = createSavedDvdRescueStore(database, materializeSavedRescue);
   const archivePlayback = createArchivePlaybackAccess(database, {
     savedRescue: savedDvdRescue,
+    materializeSavedRescue,
     readCatalog: discCatalog.readFrom,
     legacyEncodingSource: sql`not ${dvdRecoveryEvidenceMarkerCondition(database, originalDiscArchives.id)}`,
     isRearchiveSourceSuperseded: (reader, id) => acceptedRearchiveFrom(reader, id) !== null,

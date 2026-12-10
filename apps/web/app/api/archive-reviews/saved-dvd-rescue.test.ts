@@ -11,6 +11,55 @@ import { createOperationsResponse } from "../operations/route";
 import { archiveReviewDecisionRoute, readArchiveReviewRoute } from "./http";
 
 const fixtures = nativeRescueFixtures ? (["proved", "unresolved", "corrected"] as const) : (["synthetic", "corrected"] as const);
+
+it("shares explicit playback binding for equal saved rescue title metadata with the JSON CLI", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath, undefined,
+      { titleDurationsSeconds: [2500, 2500] });
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, { secondProved: true, secondDurationSeconds: 2500 });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const run = (action: string, input?: unknown, key?: string) => cli.run([
+      "archive-review", action, id, ...(input ? ["--stdin"] : []), ...(key ? ["--key", key] : []),
+    ], undefined, input === undefined ? undefined : JSON.stringify(input));
+    const selection = { titleNumber: 1, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2 };
+    expect(await run("commit", {
+      action: "handoff_saved_rescue_approval", evidence,
+      approval: { accepted: true, operator: "Synthetic reviewer", sourceSha256: evidence.sourceSha256,
+        rescueMapSha256: evidence.rescueMapSha256, selections: [selection] },
+    }, "synthetic-rescue-http-ambiguous")).toMatchObject({ exitCode: 0 });
+    completeSyntheticSavedRescueCatalog(access, movie);
+    const { result } = await run("show");
+    const { expected, binding: { items: [feature] } } = result as {
+      expected: unknown; binding: { items: [{ mapping: { mappingId: string } }] };
+    };
+    const origin = "http://operator.example";
+    const post = (operation: "preview" | "commit", input: unknown) => archiveReviewDecisionRoute(new Request(
+      `${origin}/api/archive-reviews/${id}/${operation === "preview" ? "preview" : "decisions"}`, { method: "POST",
+        headers: { Origin: origin, Host: "operator.example", "Content-Type": "application/json" }, body: JSON.stringify(input) },
+    ), id, operation, () => access, () => origin, () => cli.mediaLibraryPath, () => cli.originalsLibraryPath);
+    const input = { action: "bind_playback", expected, mappingId: feature.mapping.mappingId, playback: selection };
+    const preview = await post("preview", input);
+    expect(preview.status).toBe(200);
+    const previewBody = await preview.json();
+    expect(previewBody).toMatchObject({ previewToken: expect.any(String), blockingReasons: [] });
+    expect(previewBody).toEqual((await run("preview", input)).result);
+    const confirmed = { ...input, acknowledge: true, previewToken: previewBody.previewToken };
+    const key = "synthetic-rescue-reviewed-path";
+    const commit = await post("commit", { ...confirmed, mutationKey: key });
+    expect(commit.status).toBe(200);
+    expect(await commit.json()).toEqual((await run("commit", confirmed, key)).result);
+    expect(await run("show")).toMatchObject({ exitCode: 0, result: {
+      binding: { items: [{ playback: selection, reviewed: true, readinessReasons: [] }, { playback: null }] },
+    } });
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
 it("shares the publication approval and its validation between the CLI and Archive Review before Cataloging", async () => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();

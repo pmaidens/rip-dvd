@@ -7,6 +7,81 @@ import { expect, it, vi } from "vitest";
 import { createOperatorWorkflowFixture } from "./operator-workflow.test-support.js";
 import { completeSyntheticSavedRescueCatalog, seedSavedDvdRescue, writeSyntheticSavedRescueInspector } from "./saved-dvd-rescue.test-support.js";
 
+it("requires explicit playback binding for equal rescue title metadata and honors approval only on the chosen path", async () => {
+  const cli = createOperatorWorkflowFixture();
+  const access = cli.openAccess();
+  try {
+    const { id, evidence, movie } = seedSavedDvdRescue(access, cli.originalsLibraryPath, undefined,
+      { titleDurationsSeconds: [2500, 2500] });
+    const recovered = { complete: true, ranges: [{ startLba: 0, sectorCount: 1 }] };
+    const damaged = { complete: true, ranges: [{ startLba: 1, sectorCount: 1 }] };
+    const sourceMap = { navigation: recovered, chapters: [recovered, damaged] };
+    writeSyntheticSavedRescueInspector(cli.operatorHostPath, {
+      secondProved: true, secondDurationSeconds: 2500, sourceMaps: [sourceMap, sourceMap],
+    });
+    vi.stubEnv("PATH", [cli.operatorHostPath, process.env.PATH].join(delimiter));
+    const run = (action: string, input?: unknown, key?: string) => cli.run([
+      "archive-review", action, id, ...(input ? ["--stdin"] : []), ...(key ? ["--key", key] : []),
+    ], undefined, input === undefined ? undefined : JSON.stringify(input));
+    const path = (titleNumber: number) => ({ titleNumber, effectiveAngle: 1, chapterStart: 1, chapterEnd: 2 });
+    const handedOff = await run("commit", {
+      action: "handoff_saved_rescue_approval", evidence,
+      approval: { accepted: true, operator: "Synthetic reviewer", sourceSha256: evidence.sourceSha256,
+        rescueMapSha256: evidence.rescueMapSha256, selections: [path(1)] },
+    }, "synthetic-ambiguous-rescue-approval");
+    expect(handedOff).toMatchObject({ exitCode: 0 });
+    const { decisions: [{ id: acceptanceId }] } = handedOff.result as { decisions: [{ id: string }] };
+    const revision = completeSyntheticSavedRescueCatalog(access, movie);
+    const original = await run("show");
+    expect(original).toMatchObject({ exitCode: 0, result: {
+      binding: { items: [
+        { state: "unresolved", playback: null, reasons: [{ code: "RESCUE_TITLE_LAYOUT_AMBIGUOUS" }],
+          candidates: [{ playback: path(1) }, { playback: path(2) }] },
+        { state: "unresolved", playback: null },
+      ] },
+    } });
+    const { expected, binding: { items: [feature] } } = original.result as {
+      expected: unknown; binding: { items: [{ mapping: { mappingId: string } }] };
+    };
+    async function bind(titleNumber: number) {
+      const input = { action: "bind_playback", expected, mappingId: feature.mapping.mappingId, playback: path(titleNumber) };
+      const result = await run("preview", input);
+      expect(result).toMatchObject({ exitCode: 0,
+        result: { previewToken: expect.any(String), blockingReasons: [], playback: path(titleNumber) } });
+      const { previewToken } = result.result as { previewToken: string };
+      return run("commit", { ...input, previewToken, acknowledge: true }, `synthetic-ambiguous-binding-${titleNumber}`);
+    }
+    const other = await bind(2);
+    expect(other).toMatchObject({ exitCode: 0, result: { decision: {
+      binding: { reviewed: true, playback: path(2), readinessReasons: [{ code: "TITLE_DAMAGE_REVIEW_REQUIRED" }] },
+    } } });
+    const reviewed = await bind(1);
+    expect(reviewed).toMatchObject({ exitCode: 0, result: { decision: {
+      binding: { reviewed: true, playback: path(1), readinessReasons: [] },
+    } } });
+    const { decision: { binding: { id: bindingId } } } = reviewed.result as { decision: { binding: { id: string } } };
+    const profile = access.encodingProfiles.create({ key: "synthetic-reviewed-path", displayName: "Synthetic DVD",
+      mediaDomain: "dvd_video", settings: { preset: "Fast 480p30" } });
+    const pair = ["--binding-id", bindingId, "--completed-revision-id", revision.id, "--encoding-profile-id", profile.id];
+    const resolved = await cli.run(["encode-resolve", ...pair]);
+    expect(resolved).toMatchObject({ exitCode: 0, result: { resolvedBindings: [{
+      current: { playback: path(1), expectedSourceDecision: { acceptanceIdentity: acceptanceId } }, blockingReasons: [],
+    }] } });
+    const { resolvedBindings: [{ current: { expectedSourceDecision } }] } = resolved.result as {
+      resolvedBindings: [{ current: { expectedSourceDecision: unknown } }];
+    };
+    expect(await cli.run(["encode-enqueue", ...pair, "--key", "synthetic-ambiguous-rescue-job",
+      "--source-decision", JSON.stringify(expectedSourceDecision), "--output-path", join(cli.mediaLibraryPath, "synthetic-reviewed.mkv")]))
+      .toMatchObject({ exitCode: 0, result: { job: { status: "queued" } } });
+    expect(await claimNextEncodeJob(access, "synthetic-rescue-path-worker", cli.originalsLibraryPath))
+      .toMatchObject({ status: "running" });
+  } finally {
+    vi.unstubAllEnvs();
+    access.close();
+    cli.dispose();
+  }
+});
+
 it("carries a publication approval into Encoding after Cataloging without requesting a job", async () => {
   const cli = createOperatorWorkflowFixture();
   const access = cli.openAccess();

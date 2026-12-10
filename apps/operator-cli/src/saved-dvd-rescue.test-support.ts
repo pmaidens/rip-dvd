@@ -24,14 +24,17 @@ export function rescueSidecarInput(map: unknown) {
 export const nativeRescueFixtures = process.env.RIP_DVD_TEST_SAVED_RESCUE_FIXTURES;
 
 export function writeSyntheticSavedRescueInspector(directory: string, {
-  secondProved = false, includeSecond = true, firstChapters = 2, secondChapters = 2, sourceMaps = [],
-}: { secondProved?: boolean; includeSecond?: boolean; firstChapters?: number; secondChapters?: number; sourceMaps?: unknown[] } = {}) {
+  secondProved = false, includeSecond = true, firstChapters = 2, secondChapters = 2,
+  secondDurationSeconds = 45, sourceMaps = [],
+}: { secondProved?: boolean; includeSecond?: boolean; firstChapters?: number; secondChapters?: number;
+  secondDurationSeconds?: number; sourceMaps?: unknown[] } = {}) {
   const path = (titleNumber: number, durationSeconds: number, chapterEnd = 2) => ({
     titleNumber, chapterEnd, durationSeconds, audioStreamIds: [], subtitleStreamIds: [],
     navigation: { videoTitleSetNumber: 1, titleSetTitleNumber: titleNumber, programChainNumber: titleNumber },
     sourceMap: sourceMaps[titleNumber - 1],
   });
-  const second = secondProved ? path(2, 45, secondChapters) : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
+  const second = secondProved ? path(2, secondDurationSeconds, secondChapters)
+    : { titleNumber: 2, reason: "RESCUE_ANGLE_UNSUPPORTED" };
   const paths = [path(1, 2500, firstChapters), ...(includeSecond ? [second] : [])];
   writeFileSync(join(directory, "rip-dvd-preview-title"), [
     "#!/bin/sh", "cat <<'INSPECTION'", `SAVED_DVD_RESCUE_TITLES ${paths.length}`,
