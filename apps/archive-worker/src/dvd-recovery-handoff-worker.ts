@@ -8,9 +8,8 @@ import { defaultDvdRescueWorkspaceLock } from "./dvd-rescue-workspace-lock.js";
 import { publishDvdRecoveryHandoff, type DvdRecoveryHandoffFaultPoint } from "./dvd-recovery-handoff.js";
 import {
   cleanupDvdRecoveryScratch, DvdScratchFault,
-  dvdScratchInitialImagePath, dvdScratchInitialImageExists, dvdScratchInitialIntentExists,
-  pinDvdRecoveryScratch, readDvdScratchJob, releaseEmptyDvdScratchReservation,
-  requireDvdRecoveryScratch,
+  dvdScratchInitialImagePath, dvdScratchInitialIntentExists,
+  pinDvdRecoveryStaging, readDvdScratchJob, releaseEmptyDvdScratchReservation,
 } from "./dvd-recovery-scratch.js";
 
 type HandoffWorkerInput = {
@@ -92,9 +91,9 @@ export async function handoffSettledDvdRecovery(input: HandoffWorkerInput, hando
 export async function pollDvdRecoveryHandoffs(input: HandoffWorkerInput & {
   runner: DvdCopyRunner;
   workerId: string;
-  requireScratch?: typeof requireDvdRecoveryScratch;
 }) {
-  const { root, assertMounted } = await pinDvdRecoveryScratch(input.scratchPath, input.requireScratch);
+  const { root, assertMounted } = await pinDvdRecoveryStaging(input.originalsLibraryPath);
+  if (root !== input.scratchPath) throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED");
   const pending = input.access.dvdRecoveryHandoffs.listRetained();
   if (pending.length === 0) {
     const active = await readDvdScratchJob(root);
@@ -132,13 +131,7 @@ export async function pollDvdRecoveryHandoffs(input: HandoffWorkerInput & {
       });
       return true;
     }
-    if (!await dvdScratchInitialIntentExists(root, active.jobId)) {
-      if (Date.now() - claim.updatedAt.getTime() >= ARCHIVE_JOB_LEASE_DURATION_MS &&
-          await dvdScratchInitialImageExists(root, active.jobId)) {
-        throw new DvdScratchFault("DVD_SCRATCH_INTERRUPTED_INITIAL_COPY");
-      }
-      return false;
-    }
+    if (!await dvdScratchInitialIntentExists(root, active.jobId)) return false;
     await reconcileDvdInitialArchiveForArchiveJob({
       access: input.access, claim: runningClaim,
       originalsLibraryPath: root, recoveryScratchPath: root, signal: input.signal,
@@ -180,7 +173,7 @@ export function runDvdRecoveryHandoffWorker(input: Parameters<typeof pollDvdReco
         return false;
       }
     },
-    pollFailureMessage: "DVD recovery handoff is waiting for its scratch mount, a stable checkpoint, or a transfer retry.",
+    pollFailureMessage: "DVD recovery handoff is waiting for its NFS mount, a stable checkpoint, or a publication retry.",
     waitFailureMessage: "DVD recovery handoff worker wait failed",
   });
 }

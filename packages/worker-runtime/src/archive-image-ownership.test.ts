@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   ARCHIVE_IMAGE_OWNERSHIP_DIRECTORY_NAME,
   ArchiveImageOwnershipError,
+  type ArchiveImageOwnershipHandle,
   createArchiveImageOwnership as createArchiveImageOwnershipBase,
 } from "./archive-image-ownership.js";
 
@@ -251,6 +252,36 @@ describe("archive image ownership", () => {
       })).rejects.toMatchObject({ code: "CONSISTENCY_FAULT" });
     },
   );
+
+  it("owns an NFS staging image with a separate local writer lock", async () => {
+    const library = root();
+    const originalsLibraryPath = join(library, ".dvd-staging");
+    const authorityRootPath = root();
+    mkdirSync(originalsLibraryPath);
+    const imagePath = join(originalsLibraryPath, "synthetic-archive.iso");
+    writeFileSync(imagePath, "synthetic DVD");
+    const ownership = createArchiveImageOwnershipBase({
+      authorityRootPath,
+      inspectStorage: (path) => path === library || path.startsWith(library + "/")
+        ? { filesystemType: "nfs", storageClass: "network" }
+        : { filesystemType: "test-in-process", storageClass: "local" },
+    });
+    const request = {
+      archiveId: "synthetic-archive",
+      imagePath,
+      originalsLibraryPath,
+      signal: new AbortController().signal,
+      async task(handle: ArchiveImageOwnershipHandle) {
+        handle.assertOwned();
+        return "owned";
+      },
+    };
+    await expect(ownership.withInitialPublicationWriter(request)).resolves.toBe("owned");
+    await expect(ownership.withConsistentRead(request)).resolves.toBe("owned");
+    await expect(ownership.withWriter({
+      ...request, originalsLibraryPath: library,
+    })).rejects.toMatchObject({ code: "CONSISTENCY_FAULT" });
+  });
 
   it.each(["xfs", "btrfs"] as const)(
     "keeps unverified local %s ownership storage closed",

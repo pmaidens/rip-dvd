@@ -11,8 +11,8 @@ import type { OpticalDriveHardware } from "./archive-worker-contracts.js";
 import { runDvdInitialArchiveJob } from "./dvd-initial-save.js";
 import type { DvdInitialCopyRunner } from "./dvd-initial-copy.js";
 import {
-  DvdScratchFault, dvdScratchInitialImageExists, dvdScratchInitialImagePath,
-  dvdScratchInitialIntentExists, pinDvdRecoveryScratch, readDvdScratchJob, reserveDvdRecoveryScratch,
+  DvdScratchFault, dvdScratchInitialImagePath,
+  dvdScratchInitialIntentExists, pinDvdRecoveryStaging, readDvdScratchJob, reserveDvdRecoveryScratch,
 } from "./dvd-recovery-scratch.js";
 import { confirmAuthorizedDrive } from "./authorized-optical-drive.js";
 import type { CompletedDiscInspection } from "./disc-inspection-runner.js";
@@ -91,7 +91,7 @@ export async function runArchiveJob({
     // The rollout gate controls new admissions. A durably admitted job can
     // still finish its reserved work even when fresh admissions are paused.
     let reservation;
-    let scratch: Awaited<ReturnType<typeof pinDvdRecoveryScratch>>;
+    let scratch: Awaited<ReturnType<typeof pinDvdRecoveryStaging>>;
     if (requestForDisc.status === "pending") {
       try {
         assertDvdRecoveryEvidenceAdmissionAvailable(requestForDisc.evidenceFormat);
@@ -102,8 +102,11 @@ export async function runArchiveJob({
       if (copyInitial === undefined || endpointProver === undefined) {
         throw new Error("Owned DVD initial copying is unavailable.");
       }
+      if (access.dvdRecoveryStorage.readCurrent()?.status !== "supported") {
+        throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED");
+      }
       const jobId = randomUUID() as ArchiveJobId;
-      scratch = await pinDvdRecoveryScratch(dvdRecoveryScratchPath);
+      scratch = await pinDvdRecoveryStaging(originalsLibraryPath);
       reservation = await reserveDvdRecoveryScratch({
         root: scratch.root, assertScratch: () => scratch.assertMounted(`dvd-${jobId}`),
         jobId, sizeBytes: archiveSizeBytes, devicePath: binding.drive.devicePath,
@@ -115,7 +118,7 @@ export async function runArchiveJob({
         });
       });
     } else if (requestForDisc.status === "running" && dvdRecoveryScratchPath !== undefined) {
-      scratch = await pinDvdRecoveryScratch(dvdRecoveryScratchPath);
+      scratch = await pinDvdRecoveryStaging(originalsLibraryPath);
       const { root } = scratch;
       const active = await readDvdScratchJob(root);
       if (active === null) return;
@@ -123,13 +126,10 @@ export async function runArchiveJob({
       const claim = access.archiveJobs.find(active.jobId as ArchiveJobId);
       if (claim?.status !== "running" || claim.claimToken === null ||
           claim.evidenceFormat !== requestForDisc.evidenceFormat ||
-          claim.archiveRequestId !== requestForDisc.id || claim.discInspectionId !== inspection.id ||
+          claim.archiveRequestId !== requestForDisc.id ||
           claim.updatedAt.getTime() > Date.now() - ARCHIVE_JOB_LEASE_DURATION_MS) return;
       if (active.devicePath !== binding.drive.devicePath || active.sizeBytes !== archiveSizeBytes) return;
       if (await dvdScratchInitialIntentExists(root, active.jobId)) return;
-      if (await dvdScratchInitialImageExists(root, active.jobId)) {
-        throw new DvdScratchFault("DVD_SCRATCH_INTERRUPTED_INITIAL_COPY");
-      }
       reservation = {
         claim: { ...claim, status: claim.status, claimToken: claim.claimToken },
         root, outputPath: dvdScratchInitialImagePath(root, active.jobId),

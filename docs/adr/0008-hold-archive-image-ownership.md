@@ -127,10 +127,10 @@ holds a conflicting lock, and lock loss stops later writes. The prior helper
 operation is rejected. This keeps legacy or unowned helper entry points from
 writing a new-format archive image.
 
-The DVD recovery handoff holds the same exclusive writer interval on local
-scratch while it copies a settled image to the final NFS library. The
-publisher checks the currently mounted NFS root and the filesystem identity
-of the evidence directory, staging file and final image before each commit
-step. A sealed archive read keeps its ownership interval on scratch and
-validates the final inode against the checkpoint binding recorded in SQLite.
-The final NFS inode has no Recovery writer.
+The DVD recovery handoff holds the same exclusive writer interval while
+writing and publishing the staged ISO on the Originals NFS export. The archive
+writer lock and registry remain alongside the local database. The publisher
+checks the NFS export and the identity of the evidence directory, staging file
+and final link before committing. A sealed archive read uses the same archive
+ownership interval and validates the final inode against the checkpoint binding
+recorded in SQLite.

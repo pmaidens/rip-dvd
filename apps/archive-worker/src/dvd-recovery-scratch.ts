@@ -1,9 +1,9 @@
-import { lstatSync, readFileSync, type BigIntStats } from "node:fs";
-import { readFile, realpath, statfs, lstat, unlink, readdir, rmdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { DVD_RECOVERY_JOURNAL_RESERVATION_BYTES, DVD_RECOVERY_MAX_CHECKPOINT_REVISION } from "@rip-dvd/data-access";
-import { acquireKernelProcessLock, ARCHIVE_IMAGE_OWNERSHIP_DIRECTORY_NAME, inspectLinuxStorage } from "@rip-dvd/worker-runtime";
-import { installRecord, readRecord, syncDirectory } from "./dvd-initial-publication.js";
+import { lstatSync, type BigIntStats } from "node:fs";
+import { realpath, statfs, lstat, unlink, readdir, rmdir } from "node:fs/promises";
+import { join } from "node:path";
+import { dvdCheckpointImageIdentity, DVD_RECOVERY_JOURNAL_RESERVATION_BYTES, DVD_RECOVERY_MAX_CHECKPOINT_REVISION, readDvdRecoveryNfsExport } from "@rip-dvd/data-access";
+import { acquireKernelProcessLock } from "@rip-dvd/worker-runtime";
+import { ensureDirectory, installRecord, readRecord, syncDirectory } from "./dvd-initial-publication.js";
 import { isDvdRecoveryTemporaryFile } from "./dvd-recovery-temporary-files.js";
 
 const RECORD_CONFLICT = "DVD_PUBLICATION_CHECKPOINT_CONFLICT";
@@ -16,29 +16,15 @@ export const DVD_RECOVERY_EVIDENCE_RESERVATION_BYTES = 2 * 1024 * 1024 * DVD_REC
 export const DVD_RECOVERY_SCRATCH_HEADROOM_BYTES = 1024 * 1024 * 1024;
 
 const reasons = {
-  DVD_SCRATCH_MOUNT_REQUIRED: "Mount a dedicated local DVD recovery filesystem at the configured scratch path.",
-  DVD_SCRATCH_RETAINED_WORK: "DVD recovery scratch contains a retained job. Finish or retry that job before starting another.",
-  DVD_SCRATCH_INTERRUPTED_INITIAL_COPY: "The initial DVD copy stopped before a checkpoint was saved. Cancel the request and move the retained partial files off scratch to release the slot.",
-  DVD_SCRATCH_INSUFFICIENT_SPACE: "DVD recovery scratch has insufficient free space for the image, recovery evidence and headroom.",
+  DVD_SCRATCH_MOUNT_REQUIRED: "Mount the configured NFS Originals Library for DVD recovery staging.",
+  DVD_SCRATCH_RETAINED_WORK: "DVD recovery staging contains a retained job. Finish or retry that job before starting another.",
+  DVD_SCRATCH_INSUFFICIENT_SPACE: "DVD recovery staging has insufficient free space for the image, recovery evidence and headroom.",
 };
 
 export class DvdScratchFault extends Error {
   constructor(readonly code: keyof typeof reasons, options?: ErrorOptions) {
     super(reasons[code], options);
   }
-}
-
-function scratchMountRows(mountInfo: string) {
-  return mountInfo.split("\n").filter(Boolean).map(line => {
-    const [id, , , root, mountpoint] = line.split(" ");
-    return { id, root, path: mountpoint?.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8))) };
-  });
-}
-
-export function isDedicatedMount(mountInfo: string, path: string) {
-  // The mount must expose the root of a filesystem. Binding an ordinary
-  // subdirectory of the host root also appears as a container mountpoint.
-  return scratchMountRows(mountInfo).some(row => row.root === "/" && row.path === path);
 }
 
 function optionalStat(path: string) {
@@ -49,75 +35,59 @@ function optionalStat(path: string) {
   }
 }
 
-/** Pin the checked local mount for the lifetime of an admission or owned write. */
-export async function pinDvdRecoveryScratch(path: string | undefined, check = requireDvdRecoveryScratch) {
-  const before = path && optionalStat(path);
-  const root = await check(path);
-  const identity = lstatSync(root, { bigint: true });
-  if (!before || root !== path || !identity.isDirectory() ||
-      before.dev !== identity.dev || before.ino !== identity.ino) {
-    throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED");
-  }
-  const mountRows = () => scratchMountRows(readFileSync("/proc/self/mountinfo", "utf8"));
-  const productionCheck = check === requireDvdRecoveryScratch;
-  const mount = productionCheck ? mountRows().reverse().find(row => row.path === root) : undefined;
-  if (productionCheck && mount?.root !== "/") throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED");
-  const assertMounted = (archiveId?: string) => {
-    try {
-      const named = lstatSync(root, { bigint: true });
-      if (!named.isDirectory() || named.dev !== identity.dev || named.ino !== identity.ino) throw new Error("Scratch mount changed");
-      const evidence = join(root, ".dvd-evidence");
-      const directories = [evidence, join(root, ".dvd-scratch"), join(root, ARCHIVE_IMAGE_OWNERSHIP_DIRECTORY_NAME)];
-      const files = [join(root, ACTIVE_JOB_FILE)];
-      if (archiveId !== undefined) {
-        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(archiveId)) throw new Error("Invalid scratch archive");
-        directories.push(join(evidence, archiveId));
-        files.push(join(root, `${archiveId}.iso`), join(root, `.${archiveId}.initial.iso`));
-      }
-      if (productionCheck) {
-        const rows = mountRows().reverse();
-        if (rows.find(row => row.path === root)?.id !== mount?.id || rows.some(({ path }) => path !== undefined &&
-          (files.includes(path) || directories.some(directory => path === directory || path.startsWith(`${directory}/`))))) {
-          throw new Error("Scratch mount changed or contains a child mount");
-        }
-      }
-      for (const directory of directories) {
-        const stat = optionalStat(directory);
-        if (stat && (!stat.isDirectory() || stat.dev !== identity.dev)) throw new Error("Unsafe scratch directory");
-      }
-      for (const file of files) {
-        const stat = optionalStat(file);
-        if (stat && (!stat.isFile() || stat.dev !== identity.dev)) throw new Error("Unsafe scratch file");
-      }
-    } catch (cause) {
-      throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED", { cause });
-    }
-  };
-  assertMounted();
-  return { root, assertMounted };
+export function dvdRecoveryStagingPath(originalsLibraryPath: string) {
+  return join(originalsLibraryPath, ".dvd-staging");
 }
 
-export type PinnedDvdRecoveryScratch = Awaited<ReturnType<typeof pinDvdRecoveryScratch>>;
+/** Pin the NFS export and a private directory on it for the lifetime of a write. */
+export async function pinDvdRecoveryStaging(originalsLibraryPath: string) {
+  try {
+    const library = await realpath(originalsLibraryPath);
+    if (library !== originalsLibraryPath) throw new Error("Originals Library path changed");
+    const root = dvdRecoveryStagingPath(library);
+    const exportAtStart = readDvdRecoveryNfsExport(library, "staging");
+    if (exportAtStart === null) throw new Error("The Originals Library is not mounted over NFS");
+    await ensureDirectory(root);
+    const stage = lstatSync(root, { bigint: true });
+    if (!stage.isDirectory() || stage.dev !== exportAtStart.device ||
+        stage.uid !== BigInt(process.geteuid?.() ?? -1) || (stage.mode & 0o077n) !== 0n ||
+        await realpath(root) !== root) throw new Error("DVD staging directory is unsafe");
+    const assertMounted = (archiveId = "staging") => {
+      try {
+        const current = readDvdRecoveryNfsExport(library, archiveId);
+        const currentStage = readDvdRecoveryNfsExport(root, archiveId);
+        const named = lstatSync(root, { bigint: true });
+        if (current?.identity !== exportAtStart.identity ||
+            current.mountId !== exportAtStart.mountId || current.device !== exportAtStart.device ||
+            currentStage?.mountId !== exportAtStart.mountId ||
+            !named.isDirectory() || named.dev !== stage.dev || named.ino !== stage.ino) {
+          throw new Error("DVD staging mount changed");
+        }
+        const evidence = join(root, ".dvd-evidence");
+        for (const directory of [evidence, join(evidence, archiveId)]) {
+          const stat = optionalStat(directory);
+          if (stat !== null && (!stat.isDirectory() || stat.dev !== stage.dev)) {
+            throw new Error("DVD staging evidence directory is unsafe");
+          }
+        }
+      } catch (cause) {
+        throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED", { cause });
+      }
+    };
+    assertMounted();
+    return { root, assertMounted };
+  } catch (cause) {
+    throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED", { cause });
+  }
+}
+
+export type PinnedDvdRecoveryScratch = Awaited<ReturnType<typeof pinDvdRecoveryStaging>>;
 
 export function checkDvdRecoveryScratch(scratch: PinnedDvdRecoveryScratch | null, root: string, archiveId: string) {
   if (scratch === null || root !== scratch.root) throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED");
   const assertScratch = () => scratch.assertMounted(archiveId);
   assertScratch();
   return { originalsLibraryPath: scratch.root, assertScratch };
-}
-
-export async function requireDvdRecoveryScratch(path: string | undefined) {
-  try {
-    if (!path || path !== resolve(path) || path === "/" ||
-        process.platform !== "linux" || await realpath(path) !== path ||
-        !isDedicatedMount(await readFile("/proc/self/mountinfo", "utf8"), path) ||
-        inspectLinuxStorage(path).filesystemType !== "ext" || !(await lstat(path)).isDirectory()) {
-      throw new Error("Configured scratch does not name a dedicated local mount");
-    }
-    return path;
-  } catch (cause) {
-    throw new DvdScratchFault("DVD_SCRATCH_MOUNT_REQUIRED", { cause });
-  }
 }
 
 export interface DvdScratchJob {
@@ -215,10 +185,6 @@ async function pathExists(path: string) {
   }
 }
 
-export function dvdScratchInitialImageExists(root: string, jobId: string) {
-  return pathExists(dvdScratchInitialImagePath(root, jobId));
-}
-
 export function dvdScratchInitialIntentExists(root: string, jobId: string) {
   dvdScratchInitialImagePath(root, jobId);
   return pathExists(join(root, ".dvd-evidence", `dvd-${jobId}`, "publication-intent.json"));
@@ -234,6 +200,8 @@ export async function releaseEmptyDvdScratchReservation(
     const active = await readDvdScratchJob(root);
     if (active?.jobId !== jobId || !canRelease()) return false;
     if (await pathExists(dvdScratchInitialImagePath(root, jobId)) ||
+        await pathExists(dvdScratchInitialImagePath(root, jobId) + ".checkpoint") ||
+        await pathExists(dvdScratchInitialImagePath(root, jobId) + ".checkpoint.next") ||
         await pathExists(join(root, `dvd-${jobId}.iso`)) ||
         await pathExists(join(root, ".dvd-evidence", `dvd-${jobId}`))) {
       throw new DvdScratchFault("DVD_SCRATCH_RETAINED_WORK");
@@ -298,13 +266,19 @@ export async function cleanupDvdRecoveryScratch(input: {
     }
     const ownedRecord = /^(publication-intent\.json|initial-manifest\.json|checkpoint\.json|recovery-manifest-[0-9]+\.json|\.publication-[0-9a-f-]+\.tmp)$/;
     if (entries.some(name => !ownedRecord.test(name) && !isDvdRecoveryTemporaryFile(name))) throw new DvdScratchFault("DVD_SCRATCH_RETAINED_WORK");
-    const isLocalImage = (stat: BigIntStats) => stat.isFile() &&
-      `${stat.dev}:${stat.ino}` === input.sourceImage.filesystemIdentity &&
+    const isOwnedImage = (path: string) => (stat: BigIntStats) => stat.isFile() &&
+      dvdCheckpointImageIdentity(path, stat) === input.sourceImage.filesystemIdentity &&
       stat.mtimeNs.toString() === input.sourceImage.mtimeNs && stat.size === BigInt(input.sizeBytes);
     assertOwnedScratch();
-    await removeIfPresent(dvdScratchInitialImagePath(root, jobId), isLocalImage);
+    const initialPath = dvdScratchInitialImagePath(root, jobId);
+    await removeIfPresent(initialPath, isOwnedImage(initialPath));
+    for (const suffix of [".checkpoint", ".checkpoint.next"]) {
+      assertOwnedScratch();
+      await removeIfPresent(initialPath + suffix, stat => stat.isFile() && stat.nlink === 1n);
+    }
     assertOwnedScratch();
-    await removeIfPresent(join(root, `${archiveId}.iso`), isLocalImage);
+    const stagedPath = join(root, `${archiveId}.iso`);
+    await removeIfPresent(stagedPath, isOwnedImage(stagedPath));
     await syncDirectory(root);
     for (const name of entries) {
       assertOwnedScratch();

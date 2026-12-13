@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { constants, lstatSync, type BigIntStats } from "node:fs";
-import { link, lstat, open, readdir, realpath, unlink, type FileHandle } from "node:fs/promises";
+import { link, lstat, open, readdir, realpath, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 import {
   canonicalPublicationJson,
   DVD_RECOVERY_HANDOFF_BINDING_FILE,
+  dvdCheckpointImageIdentity,
   dvdRecoveryHandoffBindingDigest,
   readCommittedDvdCheckpoint,
   readDvdCheckpointForReconciliation,
@@ -48,26 +49,25 @@ async function exists(path: string) {
   }
 }
 
-function imageVersion(stat: BigIntStats) {
-  return { filesystemIdentity: `${stat.dev}:${stat.ino}`, mtimeNs: stat.mtimeNs.toString() };
+function imageVersion(path: string, stat: BigIntStats) {
+  return { filesystemIdentity: dvdCheckpointImageIdentity(path, stat), mtimeNs: stat.mtimeNs.toString() };
 }
 
 function sameVersion(left: unknown, right: unknown) {
   return canonicalPublicationJson(left) === canonicalPublicationJson(right);
 }
 
-async function transferBytes(input: {
+async function hashImage(input: {
   path: string;
   sizeBytes: number;
   expected?: DvdRecoveryHandoffBinding["sourceImage"];
-  output?: FileHandle;
   assertOwned(): void;
 }) {
-  const { path, sizeBytes, expected, output, assertOwned } = input;
+  const { path, sizeBytes, expected, assertOwned } = input;
   const image = await open(path, READ_ONLY);
   try {
     const before = await image.stat({ bigint: true });
-    const version = imageVersion(before);
+    const version = imageVersion(path, before);
     if (!before.isFile() || before.size !== BigInt(sizeBytes) ||
         (expected !== undefined && !sameVersion(version, expected))) {
       throw new DvdRecoveryHandoffFault("DVD_HANDOFF_VERIFICATION_FAILED");
@@ -81,12 +81,11 @@ async function transferBytes(input: {
       if (bytesRead === 0) throw new DvdRecoveryHandoffFault("DVD_HANDOFF_VERIFICATION_FAILED");
       const bytes = buffer.subarray(0, bytesRead);
       sha.update(bytes);
-      await output?.writeFile(bytes);
       offset += bytesRead;
     }
     const after = await image.stat({ bigint: true });
     const named = await lstat(path, { bigint: true });
-    if (named.isSymbolicLink() || !sameVersion(version, imageVersion(named)) ||
+    if (named.isSymbolicLink() || !sameVersion(version, imageVersion(path, named)) ||
         after.size !== before.size || named.size !== before.size ||
         after.ctimeNs !== before.ctimeNs || named.ctimeNs !== before.ctimeNs) {
       throw new DvdRecoveryHandoffFault("DVD_HANDOFF_VERIFICATION_FAILED");
@@ -97,10 +96,10 @@ async function transferBytes(input: {
   }
 }
 
-function assertVerifiedFile(path: string, verified: Awaited<ReturnType<typeof transferBytes>>, sizeBytes: number) {
+function assertVerifiedFile(path: string, verified: Awaited<ReturnType<typeof hashImage>>, sizeBytes: number) {
   const named = lstatSync(path, { bigint: true });
   if (!named.isFile() || named.size !== BigInt(sizeBytes) ||
-      !sameVersion(imageVersion(named), verified.version) || named.ctimeNs !== verified.ctimeNs) {
+      !sameVersion(imageVersion(path, named), verified.version) || named.ctimeNs !== verified.ctimeNs) {
     throw new DvdRecoveryHandoffFault("DVD_HANDOFF_VERIFICATION_FAILED");
   }
 }
@@ -141,7 +140,7 @@ async function validateHistory(
   if (!sameVersion(previous, evidence.current)) throw new DvdRecoveryHandoffFault("DVD_HANDOFF_VERIFICATION_FAILED");
 }
 
-type HandoffStep = "intent" | "copy" | "verify" | "link" | "checkpoint" | "database" | "cleanup";
+type HandoffStep = "intent" | "verify" | "link" | "checkpoint" | "database" | "cleanup";
 export type DvdRecoveryHandoffFaultPoint = `${"before" | "after"}:${HandoffStep}`;
 
 /** Caller holds the working archive's exclusive writer interval until cleanup.
@@ -163,7 +162,8 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
   }
   const root = await realpath(input.originalsLibraryPath);
   const scratch = await realpath(input.scratchPath);
-  if (root === scratch || root.startsWith(`${scratch}/`) || scratch.startsWith(`${root}/`)) {
+  if (root === scratch || root.startsWith(`${scratch}/`) ||
+      (scratch.startsWith(`${root}/`) && scratch !== join(root, ".dvd-staging"))) {
     throw new DvdRecoveryHandoffFault("DVD_HANDOFF_CONFLICT");
   }
   const archivePath = join(root, `${archive.id}.iso`);
@@ -180,10 +180,10 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
   if (mountedExport === null || mountedExport.device !== rootStat.dev) {
     throw new DvdRecoveryHandoffFault("DVD_HANDOFF_NFS_REQUIRED");
   }
-  const expectedFileVersion = (binding: DvdRecoveryHandoffBinding) => {
+  const expectedFileVersion = (binding: DvdRecoveryHandoffBinding, path = archivePath) => {
     if (binding.destinationImage.exportIdentity !== mountedExport.identity) throw conflict();
     return {
-      filesystemIdentity: `${rootStat.dev}:${binding.destinationImage.fileId}`,
+      filesystemIdentity: dvdCheckpointImageIdentity(path, { dev: rootStat.dev, ino: BigInt(binding.destinationImage.fileId) }),
       mtimeNs: binding.destinationImage.mtimeNs,
     };
   };
@@ -205,7 +205,7 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
     }
     return stat;
   };
-  const pendingPath = join(directory, ".handoff-image");
+  const pendingPath = source.archivePath;
   const intentPath = join(directory, "handoff-intent.json");
   const bindingPath = join(directory, DVD_RECOVERY_HANDOFF_BINDING_FILE);
   const pointerPath = join(directory, "checkpoint.json");
@@ -260,15 +260,16 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
     return result;
   };
 
-  const verifyCopy = async (path: string, expected: DvdRecoveryHandoffBinding) => {
+  const verifyImage = async (path: string, expected: DvdRecoveryHandoffBinding) => {
     await onDestination(path, "file");
-    const candidate = await transferBytes({
-      path, sizeBytes: expected.sizeBytes, expected: expectedFileVersion(expected), assertOwned: assertImageOwnership,
+    const candidate = await hashImage({
+      path, sizeBytes: expected.sizeBytes, expected: expectedFileVersion(expected, path), assertOwned: assertImageOwnership,
     });
     if (candidate.sha256 !== expected.sha256) throw new DvdRecoveryHandoffFault("DVD_HANDOFF_VERIFICATION_FAILED");
     return candidate;
   };
   await assertDestination();
+  let stagedImage: Awaited<ReturnType<typeof hashImage>> | undefined;
   let binding = await readRecord(bindingPath, RECORD_CONFLICT) as DvdRecoveryHandoffBinding | undefined;
   if (input.committedBindingDigest !== null && binding === undefined) throw conflict();
 
@@ -277,10 +278,10 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
     const working = await readEvidence({
       originalsLibraryPath: scratch, archive: source, jobs, header, assertImageOwnership,
     });
-    const intent = { version: "dvd-recovery-handoff-v1", checkpoint: working.checkpoint, sourceImage: working.current.image };
+    const intent = { version: "dvd-recovery-handoff-v1" as const, checkpoint: working.checkpoint, sourceImage: working.current.image };
     const existingIntent = await readRecord(intentPath, RECORD_CONFLICT);
     if (existingIntent === undefined && (binding !== undefined || await exists(archivePath) ||
-      await exists(pointerPath) || await exists(pendingPath) || await exists(join(directory, "initial-manifest.json")))) {
+      await exists(pointerPath) || await exists(join(directory, "initial-manifest.json")))) {
       throw conflict();
     }
     await step("intent", async () => {
@@ -291,57 +292,17 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
       if (!sameVersion(working.checkpoint, binding.checkpoint) ||
           !sameVersion(working.current.image, binding.sourceImage) ||
           binding.sizeBytes !== working.current.boundaryPublishedSizeBytes) throw conflict();
-      if (!await exists(archivePath) && !await exists(pointerPath)) {
-        try {
-          await verifyCopy(pendingPath, binding);
-        } catch (error) {
-          if (!(error instanceof DvdRecoveryHandoffFault && error.code === "DVD_HANDOFF_VERIFICATION_FAILED") &&
-              !hasCode(error, "ENOENT")) throw error;
-          // No final link or pointer can reference this candidate. The durable
-          // intent continues to own the transfer if rebuilding is interrupted.
-          await assertDestination();
-          assertImageOwnership();
-          if (await exists(archivePath) || await exists(pointerPath)) throw conflict();
-          await unlink(bindingPath);
-          await syncDirectory(directory);
-          binding = undefined;
-        }
-      }
     }
     if (binding === undefined) {
       if (await exists(archivePath) || await exists(pointerPath)) throw conflict();
       const sizeBytes = working.current.boundaryPublishedSizeBytes;
-      const sourceHash = await step("copy", async () => {
-        // An interrupted copy leaves one candidate owned by the durable intent.
-        // Retry it in place while the candidate has no publication link.
-        const flags = constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-        let output;
-        try {
-          output = await open(pendingPath, flags | constants.O_CREAT | constants.O_EXCL, 0o600);
-        } catch (error) {
-          if (!hasCode(error, "EEXIST")) throw error;
-          output = await open(pendingPath, flags);
-        }
-        try {
-          const candidate = await output.stat({ bigint: true });
-          const named = await lstat(pendingPath, { bigint: true });
-          if (!candidate.isFile() || !named.isFile() || candidate.nlink !== 1n ||
-              candidate.dev !== rootStat.dev || candidate.dev !== named.dev || candidate.ino !== named.ino) throw conflict();
-          await output.truncate(0);
-          const { sha256 } = await transferBytes({ path: source.archivePath,
-            expected: working.current.image, sizeBytes, output, assertOwned: assertImageOwnership });
-          await output.sync();
-          await syncDirectory(directory);
-          return sha256;
-        } finally {
-          await output.close();
-        }
-      });
-      const verified = await step("verify", async () => {
-        const candidate = await transferBytes({ path: pendingPath, sizeBytes, assertOwned: assertImageOwnership });
-        if (candidate.sha256 !== sourceHash) throw new DvdRecoveryHandoffFault("DVD_HANDOFF_VERIFICATION_FAILED");
+      binding = await step("verify", async () => {
+        await onDestination(pendingPath, "file");
+        const candidate = await hashImage({
+          path: pendingPath, sizeBytes, expected: working.current.image, assertOwned: assertImageOwnership,
+        });
         const verified: DvdRecoveryHandoffBinding = {
-          ...intent, version: "dvd-recovery-handoff-v1",
+          ...intent,
           destinationImage: {
             exportIdentity: mountedExport.identity,
             fileId: candidate.fileId,
@@ -350,15 +311,14 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
           sizeBytes, sha256: candidate.sha256,
         };
         await installHandoffRecord(bindingPath, verified);
+        stagedImage = candidate;
         return verified;
       });
-      binding = verified;
     }
     await validateHistory(working, assertImageOwnership, async (name, manifest) => {
       await assertDestination();
       await installHandoffRecord(join(directory, name), manifest);
     });
-
   }
 
   if (binding === undefined) throw conflict();
@@ -366,13 +326,13 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
   const bindingDigest = dvdRecoveryHandoffBindingDigest(verifiedBinding);
   if (input.committedBindingDigest !== null && bindingDigest !== input.committedBindingDigest) throw conflict();
   const installed = await exists(archivePath);
-  if (installed && !sameVersion(imageVersion(await onDestination(archivePath, "file")), expectedFileVersion(verifiedBinding))) throw conflict();
+  if (installed && !sameVersion(imageVersion(archivePath, await onDestination(archivePath, "file")), expectedFileVersion(verifiedBinding))) throw conflict();
   if (!installed && (input.committedBindingDigest !== null || await exists(pointerPath))) throw conflict();
 
   if (input.committedBindingDigest === null) {
     await step("link", async () => {
       if (!installed) {
-        const candidate = await verifyCopy(pendingPath, verifiedBinding);
+        const candidate = stagedImage ?? await verifyImage(pendingPath, verifiedBinding);
         assertImageOwnership();
         assertVerifiedFile(pendingPath, candidate, verifiedBinding.sizeBytes);
         try {
@@ -382,7 +342,7 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
         }
       }
       const stat = await lstat(archivePath, { bigint: true });
-      if (!stat.isFile() || !sameVersion(imageVersion(stat), expectedFileVersion(verifiedBinding)) ||
+      if (!stat.isFile() || !sameVersion(imageVersion(archivePath, stat), expectedFileVersion(verifiedBinding)) ||
           stat.size !== BigInt(verifiedBinding.sizeBytes)) throw conflict();
       await syncDirectory(root);
     });
@@ -391,7 +351,7 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
 
   const verifiedImage = await step("database", async () => {
     await verifyDestination(bindingDigest);
-    const verifiedImage = await verifyCopy(archivePath, verifiedBinding);
+    const verifiedImage = await verifyImage(archivePath, verifiedBinding);
     await assertDestination();
     assertImageOwnership();
     assertVerifiedFile(archivePath, verifiedImage, verifiedBinding.sizeBytes);
@@ -400,22 +360,11 @@ export async function publishDvdRecoveryHandoff(input: CheckpointInput & {
   });
   await step("cleanup", async () => {
     assertVerifiedFile(archivePath, verifiedImage, verifiedBinding.sizeBytes);
-    let stagingLinkRemoved = false;
-    if (await exists(pendingPath)) {
-      const stat = await lstat(pendingPath, { bigint: true });
-      if (!stat.isFile() || !sameVersion(imageVersion(stat), expectedFileVersion(verifiedBinding))) throw conflict();
-      await unlink(pendingPath);
-      stagingLinkRemoved = true;
-    }
     await discardInterruptedRecords();
-    await syncDirectory(directory);
     await verifyDestination(bindingDigest);
-    // Unlinking the staging hard link updates the ISO's ctime. Verify the
-    // new file version after that change before reclaiming the local copy.
-    const cleanupImage = stagingLinkRemoved ? await verifyCopy(archivePath, verifiedBinding) : verifiedImage;
     await assertDestination();
     assertImageOwnership();
-    assertVerifiedFile(archivePath, cleanupImage, verifiedBinding.sizeBytes);
+    assertVerifiedFile(archivePath, verifiedImage, verifiedBinding.sizeBytes);
     await input.cleanupSource(verifiedBinding);
   });
 }

@@ -2,7 +2,7 @@ import { recoveryManifestTemporaryPath, recoveryPointerTemporaryPath } from "./d
 import { requireDvdScratchFreeSpace } from "./dvd-recovery-scratch.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, lstatSync } from "node:fs";
 import {
   link,
   lstat,
@@ -20,9 +20,11 @@ import {
   createDvdArchiveRecoveryReadEvidenceDigest,
   createDvdRecoveryCheckpointPublicationDigest,
   dvdConfirmedRecoveryWriteAuthority,
+  dvdCheckpointImageIdentity,
   dvdDiscVerificationInsertionIsCurrent,
   dvdEvidenceRangesAfterRecoveryRead,
   DVD_RECOVERY_ATOMIC_WRITE_CONTRACT,
+  DVD_RECOVERY_NFS_WRITE_CONTRACT,
   DVD_RECOVERY_JOURNAL_METADATA_BYTES,
   DVD_RECOVERY_JOURNAL_PAYLOAD_BYTES,
   DVD_RECOVERY_JOURNAL_RESERVATION_BYTES,
@@ -35,6 +37,7 @@ import {
   type DataAccess,
   type DvdArchiveEvidenceHeader,
   type DvdRecoveryProtectedRange,
+  type DvdRecoveryWriteContract,
   type DvdRecoveryWriteAuthority,
   type OriginalDiscArchiveId,
 } from "@rip-dvd/data-access";
@@ -122,7 +125,7 @@ export interface DvdRecoveryAtomicWriter {
     filesystemIdentity: string;
     ownershipDescriptor: number;
   }): {
-    contract: typeof DVD_RECOVERY_ATOMIC_WRITE_CONTRACT;
+    contract: DvdRecoveryWriteContract;
     unitBytes: number;
     memoryAlignmentBytes: number;
   };
@@ -142,10 +145,12 @@ export interface DvdRecoveryAtomicWriter {
   }): { mtimeNs: string };
 }
 
-function nativeImageIdentityArgs(filesystemIdentity: string): [string, string] {
-  const match = /^(\d+):(\d+)$/.exec(filesystemIdentity);
-  if (match === null) throw new Error("Archive image identity is malformed");
-  return [match[1]!, match[2]!];
+function nativeImageIdentityArgs(imagePath: string, filesystemIdentity: string): [string, string] {
+  const stat = lstatSync(imagePath, { bigint: true });
+  if (!stat.isFile() || dvdCheckpointImageIdentity(imagePath, stat) !== filesystemIdentity) {
+    throw new Error("Archive image identity changed");
+  }
+  return [stat.dev.toString(), stat.ino.toString()];
 }
 
 function parseNativeResult(result: ReturnType<typeof spawnSync>): Record<string, unknown> {
@@ -159,62 +164,65 @@ function parseNativeResult(result: ReturnType<typeof spawnSync>): Record<string,
   return parsed as Record<string, unknown>;
 }
 
-export const nodeDvdRecoveryAtomicWriter: DvdRecoveryAtomicWriter = {
-  inspect({ imagePath, filesystemIdentity, ownershipDescriptor }) {
-    const identity = nativeImageIdentityArgs(filesystemIdentity);
-    const result = parseNativeResult(spawnSync(
-      NATIVE_WRITER,
-      ["inspect", imagePath, ...identity],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe", ownershipDescriptor] },
-    ));
-    if (result.status !== "supported" ||
-      !Number.isSafeInteger(result.unitBytes) || Number(result.unitBytes) < 1 ||
-      !Number.isSafeInteger(result.memoryAlignmentBytes) || Number(result.memoryAlignmentBytes) < 1) {
-      throw new Error("Archive inode does not support atomic recovery writes");
-    }
-    return {
-      contract: DVD_RECOVERY_ATOMIC_WRITE_CONTRACT,
-      unitBytes: Number(result.unitBytes),
-      memoryAlignmentBytes: Number(result.memoryAlignmentBytes),
-    };
-  },
-  write({ imagePath, filesystemIdentity, ownershipDescriptor, startByte, bytes, unitBytes }) {
-    const identity = nativeImageIdentityArgs(filesystemIdentity);
-    const result = parseNativeResult(spawnSync(
-      NATIVE_WRITER,
-      ["write", imagePath, String(startByte), String(unitBytes), ...identity],
-      {
-        input: bytes,
-        maxBuffer: DVD_RECOVERY_JOURNAL_RESERVATION_BYTES,
-        stdio: ["pipe", "pipe", "pipe", ownershipDescriptor],
-      },
-    ));
-    return {
-      bytesWritten: Number(result.bytesWritten),
-      unitBytes: Number(result.unitBytes),
-    };
-  },
-  restoreVersion({
-    imagePath,
-    filesystemIdentity,
-    ownershipDescriptor,
-    mtimeNs,
-  }) {
-    const identity = nativeImageIdentityArgs(filesystemIdentity);
-    const result = parseNativeResult(spawnSync(
-      NATIVE_WRITER,
-      ["restore-version", imagePath, mtimeNs, ...identity],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe", ownershipDescriptor],
-      },
-    ));
-    if (result.status !== "restored" || result.mtimeNs !== mtimeNs) {
-      throw new Error("Atomic recovery helper did not restore image version");
-    }
-    return { mtimeNs };
-  },
-};
+export function nodeDvdRecoveryImageWriter(contract: DvdRecoveryWriteContract): DvdRecoveryAtomicWriter {
+  const commandPrefix = contract === DVD_RECOVERY_NFS_WRITE_CONTRACT ? "buffered-" : "";
+  return {
+    inspect({ imagePath, filesystemIdentity, ownershipDescriptor }) {
+      const identity = nativeImageIdentityArgs(imagePath, filesystemIdentity);
+      const result = parseNativeResult(spawnSync(
+        NATIVE_WRITER,
+        [commandPrefix + "inspect", imagePath, ...identity],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe", ownershipDescriptor] },
+      ));
+      if (result.status !== "supported" ||
+        !Number.isSafeInteger(result.unitBytes) || Number(result.unitBytes) < 1 ||
+        !Number.isSafeInteger(result.memoryAlignmentBytes) || Number(result.memoryAlignmentBytes) < 1) {
+        throw new Error("Archive inode does not support the configured recovery writer");
+      }
+      return {
+        contract,
+        unitBytes: Number(result.unitBytes),
+        memoryAlignmentBytes: Number(result.memoryAlignmentBytes),
+      };
+    },
+    write({ imagePath, filesystemIdentity, ownershipDescriptor, startByte, bytes, unitBytes }) {
+      const identity = nativeImageIdentityArgs(imagePath, filesystemIdentity);
+      const result = parseNativeResult(spawnSync(
+        NATIVE_WRITER,
+        [commandPrefix + "write", imagePath, String(startByte), String(unitBytes), ...identity],
+        {
+          input: bytes,
+          maxBuffer: DVD_RECOVERY_JOURNAL_RESERVATION_BYTES,
+          stdio: ["pipe", "pipe", "pipe", ownershipDescriptor],
+        },
+      ));
+      return {
+        bytesWritten: Number(result.bytesWritten),
+        unitBytes: Number(result.unitBytes),
+      };
+    },
+    restoreVersion({
+      imagePath,
+      filesystemIdentity,
+      ownershipDescriptor,
+      mtimeNs,
+    }) {
+      const identity = nativeImageIdentityArgs(imagePath, filesystemIdentity);
+      const result = parseNativeResult(spawnSync(
+        NATIVE_WRITER,
+        ["restore-version", imagePath, mtimeNs, ...identity],
+        {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe", ownershipDescriptor],
+        },
+      ));
+      if (result.status !== "restored" || result.mtimeNs !== mtimeNs) {
+        throw new Error("Atomic recovery helper did not restore image version");
+      }
+      return { mtimeNs };
+    },
+  };
+}
 
 interface RecoveryPaths {
   root: string;
@@ -509,7 +517,7 @@ async function readImageVersion(
         storageFault: true,
       });
     }
-    const filesystemIdentity = `${stat.dev}:${stat.ino}`;
+    const filesystemIdentity = dvdCheckpointImageIdentity(path, stat);
     const mtimeNs = stat.mtimeNs.toString();
     if (!stat.isFile() || named.isSymbolicLink() || stat.dev !== named.dev || stat.ino !== named.ino ||
       stat.size !== BigInt(sizeBytes) || filesystemIdentity !== expected.filesystemIdentity || mtimeNs !== expected.mtimeNs) {
@@ -951,7 +959,7 @@ async function runOwnedBatch(
   let protectedRanges: readonly DvdRecoveryProtectedRange[] = [];
 
   if (options.observation.outcome === "recovered") {
-    const atomicWriter = options.atomicWriter ?? nodeDvdRecoveryAtomicWriter;
+    const atomicWriter = options.atomicWriter ?? nodeDvdRecoveryImageWriter(protection.contract);
     let actualProtection;
     try {
       actualProtection = atomicWriter.inspect({
@@ -1140,8 +1148,8 @@ async function runOwnedBatch(
           });
         }
         if (stat.dev !== named.dev || stat.ino !== named.ino || stat.size !== BigInt(current.boundaryPublishedSizeBytes) ||
-          `${stat.dev}:${stat.ino}` !== current.image.filesystemIdentity) throw new Error("Image identity changed");
-        image = { filesystemIdentity: `${stat.dev}:${stat.ino}`, mtimeNs: stat.mtimeNs.toString() };
+          dvdCheckpointImageIdentity(paths.image, stat) !== current.image.filesystemIdentity) throw new Error("Image identity changed");
+        image = { filesystemIdentity: current.image.filesystemIdentity, mtimeNs: stat.mtimeNs.toString() };
       } catch (cause) {
         if (cause instanceof DvdRecoveryBatchFault) throw cause;
         throw new DvdRecoveryBatchFault("CONSISTENCY_FAULT", { cause });

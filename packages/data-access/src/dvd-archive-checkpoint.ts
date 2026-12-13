@@ -1,4 +1,4 @@
-import { readDvdRecoveryNfsExport } from "./dvd-recovery-nfs.js";
+import { dvdCheckpointImageIdentity, readDvdRecoveryNfsExport } from "./dvd-recovery-nfs.js";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
@@ -344,7 +344,7 @@ export async function verifyDvdCheckpointImage(
     if (
       !stat.isFile() || named.isSymbolicLink() || stat.ino !== named.ino ||
       stat.dev !== named.dev ||
-      `${stat.dev}:${stat.ino}` !== expectedImage.filesystemIdentity ||
+      dvdCheckpointImageIdentity(archive.archivePath, stat) !== expectedImage.filesystemIdentity ||
       stat.size !== BigInt(manifest.boundaryPublishedSizeBytes) ||
       stat.mtimeNs.toString() !== expectedImage.mtimeNs ||
       named.size !== stat.size || named.mtimeNs !== stat.mtimeNs

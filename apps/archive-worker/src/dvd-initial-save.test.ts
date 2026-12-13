@@ -1,5 +1,5 @@
 import { lstat, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -28,10 +28,8 @@ import type { DvdRecoveryHandoffFaultPoint } from "./dvd-recovery-handoff.js";
 import {
   DVD_RECOVERY_EVIDENCE_RESERVATION_BYTES,
   DVD_RECOVERY_SCRATCH_HEADROOM_BYTES,
-  isDedicatedMount,
-  pinDvdRecoveryScratch,
+  pinDvdRecoveryStaging,
   readDvdScratchJob, releaseEmptyDvdScratchReservation,
-  requireDvdRecoveryScratch,
   reserveDvdRecoveryScratch,
 } from "./dvd-recovery-scratch.js";
 import { defaultArchiveImageOwnership } from "@rip-dvd/worker-runtime";
@@ -1228,9 +1226,9 @@ it("preserves downstream publication faults after safely replacing an expired cl
 
 async function handoffFixture(damaged = false) {
   const f = await jobFixture(damaged);
-  const scratchPath = await realpath(f.identity.originalsLibraryPath);
-  const originalsLibraryPath = join(dirname(scratchPath), "sealed-originals");
+  const originalsLibraryPath = join(dirname(await realpath(f.identity.originalsLibraryPath)), "sealed-originals");
   await mkdir(originalsLibraryPath);
+  const { root: scratchPath } = await pinDvdRecoveryStaging(originalsLibraryPath);
   f.access.close();
   const openAccess = () => createDataAccess({ databasePath: f.databasePath, originalsLibraryPath });
   let access = openAccess();
@@ -1259,7 +1257,6 @@ async function handoffFixture(damaged = false) {
     poll(fault?: (point: DvdRecoveryHandoffFaultPoint) => void | Promise<void>) {
       return pollDvdRecoveryHandoffs({
         access, scratchPath, originalsLibraryPath, signal: new AbortController().signal, fault,
-        requireScratch: async () => scratchPath,
         inspectDestination: () => ({ filesystemType: "nfs", storageClass: "network" }),
         runner: createNodeDvdCopyRunner(), workerId: "synthetic-handoff-worker",
       });
@@ -1275,7 +1272,7 @@ async function handoffFixture(damaged = false) {
   };
 }
 
-it("publishes the first-pass clean DVD, binds the new inode, and removes its local work", async () => {
+it("publishes the first-pass clean DVD from its staged inode and removes disposable work", async () => {
   const f = await handoffFixture();
   try {
     const bytes = await readFile(f.source);
@@ -1285,9 +1282,10 @@ it("publishes the first-pass clean DVD, binds the new inode, and removes its loc
     const scratchEvidence = join(f.scratchPath, ".dvd-evidence", f.id);
     await writeFile(join(scratchEvidence, "recovery-manifest-2.json.123.tmp"), "uncommitted manifest");
     await writeFile(join(scratchEvidence, "checkpoint.json.123.next"), "uncommitted pointer");
+    await writeFile(f.staged + ".checkpoint", "synthetic initial reader checkpoint");
     await f.handoff();
     expect(await readFile(f.destination)).toEqual(bytes);
-    expect((await lstat(f.destination)).ino).not.toBe(local.ino);
+    expect((await lstat(f.destination)).ino).toBe(local.ino);
     const handoff = f.access.dvdRecoveryHandoffs.find(f.id);
     expect(handoff).toMatchObject({ cleanupComplete: true, bindingDigest: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(f.access.catalog.listOriginalDiscArchives({ ids: [f.id] })[0]?.archivePath).toBe(f.destination);
@@ -1295,10 +1293,10 @@ it("publishes the first-pass clean DVD, binds the new inode, and removes its loc
     await expect(lstat(f.source)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(lstat(scratchEvidence)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(lstat(f.staged)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(lstat(join(f.evidence, ".handoff-image"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(f.staged + ".checkpoint")).rejects.toMatchObject({ code: "ENOENT" });
     const bindingPath = join(f.evidence, "handoff-binding.json");
     const binding = JSON.parse(await readFile(bindingPath, "utf8"));
-    expect(binding.sourceImage.filesystemIdentity).toBe(`${local.dev}:${local.ino}`);
+    expect(binding.sourceImage.filesystemIdentity).toMatch(new RegExp(`^nfs:[0-9a-f]{64}:${local.ino}$`));
     expect(binding.destinationImage).toEqual({
       exportIdentity: expect.stringMatching(/^[0-9a-f]{64}$/),
       fileId: (await lstat(f.destination, { bigint: true })).ino.toString(),
@@ -1347,7 +1345,7 @@ it("waits for explicit Finish of a stopped damaged DVD and retains the unresolve
   }
 });
 
-it.each(["after:copy", "after:link", "after:checkpoint", "after:database", "before:cleanup", "after:cleanup"] as const)(
+it.each(["after:verify", "after:link", "after:checkpoint", "after:database", "before:cleanup", "after:cleanup"] as const)(
   "replays the same handoff after interruption at %s",
   async point => {
     const f = await handoffFixture();
@@ -1371,21 +1369,21 @@ it.each(["after:copy", "after:link", "after:checkpoint", "after:database", "befo
   },
 );
 
-it("retains the local source after failed destination verification and retries from it", async () => {
+it("records a failed verification and retains the staged image for retry", async () => {
   const f = await handoffFixture();
   try {
     const bytes = await readFile(f.source);
     await expect(f.poll(async point => {
-      if (point !== "after:copy") return;
-      const corrupted = Buffer.from(bytes);
-      corrupted[0] ^= 0xff;
-      await writeFile(join(f.evidence, ".handoff-image"), corrupted);
+      if (point !== "before:link") return;
+      await rename(f.source, f.source + ".saved");
+      await writeFile(f.source, Buffer.alloc(bytes.length, 0x7f));
     })).rejects.toMatchObject({ code: "DVD_HANDOFF_VERIFICATION_FAILED" });
-    expect(await readFile(f.source)).toEqual(bytes);
     await expect(lstat(f.destination)).rejects.toMatchObject({ code: "ENOENT" });
     expect(f.access.dvdRecoveryHandoffs.find(f.id)).toMatchObject({
       bindingDigest: null, cleanupComplete: false, failureCode: "DVD_HANDOFF_VERIFICATION_FAILED",
     });
+    expect(await readFile(f.source + ".saved")).toEqual(bytes);
+    await rename(f.source + ".saved", f.source);
     f.restart();
     await f.poll();
     expect(await readFile(f.destination)).toEqual(bytes);
@@ -1399,7 +1397,7 @@ it("never adopts a byte-identical foreign destination", async () => {
   try {
     const bytes = await readFile(f.source);
     await expect(f.handoff(async point => {
-      if (point === "after:copy") await writeFile(f.destination, bytes);
+      if (point === "after:verify") await writeFile(f.destination, bytes);
     })).rejects.toMatchObject({ code: "DVD_HANDOFF_CONFLICT" });
     expect(await readFile(f.destination)).toEqual(bytes);
     expect(await readFile(f.source)).toEqual(bytes);
@@ -1409,30 +1407,11 @@ it("never adopts a byte-identical foreign destination", async () => {
   }
 });
 
-it("checks the sealed candidate again immediately before linking it", async () => {
-  const f = await handoffFixture();
-  try {
-    const bytes = await readFile(f.source);
-    await expect(f.handoff(async point => {
-      if (point === "before:link") await writeFile(join(f.evidence, ".handoff-image"), Buffer.alloc(bytes.length, 0x7f));
-    })).rejects.toMatchObject({ code: "DVD_HANDOFF_VERIFICATION_FAILED" });
-    await expect(lstat(f.destination)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(f.access.dvdRecoveryHandoffs.find(f.id)?.bindingDigest).toBeNull();
-    f.restart();
-    await f.handoff();
-    expect(await readFile(f.destination)).toEqual(bytes);
-  } finally {
-    f.close();
-  }
-});
-
-it("requires a dedicated mount and reserves image, evidence and headroom before admitting one job", async () => {
+it("reserves image, evidence and headroom on NFS before admitting one job", async () => {
   const f = await fixture();
-  const root = join(dirname(f.identity.originalsLibraryPath), "scratch");
-  await mkdir(root);
-  expect(isDedicatedMount("28 24 8:1 / /mounted\\040scratch rw - ext4 /dev/synthetic rw", "/mounted scratch")).toBe(true);
-  expect(isDedicatedMount("28 24 8:1 /data /mounted rw - ext4 /dev/synthetic rw", "/mounted")).toBe(false);
-  await expect(requireDvdRecoveryScratch(root)).rejects.toMatchObject({ code: "DVD_SCRATCH_MOUNT_REQUIRED" });
+  const library = await realpath(f.identity.originalsLibraryPath);
+  await expect(pinDvdRecoveryStaging(join(library, "missing"))).rejects.toMatchObject({ code: "DVD_SCRATCH_MOUNT_REQUIRED" });
+  const { root } = await pinDvdRecoveryStaging(library);
   const request = {
     root, jobId: "synthetic-first", sizeBytes: 8192, devicePath: "/dev/synthetic-dvd", hasRetainedHandoff: () => false,
   };
@@ -1451,8 +1430,8 @@ it("requires a dedicated mount and reserves image, evidence and headroom before 
 
 it("blocks a claim when the qualified scratch mount changes during the space check", async () => {
   const f = await fixture();
-  const root = await realpath(f.identity.originalsLibraryPath);
-  const scratch = await pinDvdRecoveryScratch(root, async () => root);
+  const scratch = await pinDvdRecoveryStaging(await realpath(f.identity.originalsLibraryPath));
+  const { root } = scratch;
   const startJob = vi.fn(() => ({ id: "synthetic-mount-test" }));
   await expect(reserveDvdRecoveryScratch({
     root, jobId: "synthetic-mount-test", sizeBytes: 8192, devicePath: "/dev/synthetic-dvd",
@@ -1469,8 +1448,8 @@ it("blocks a claim when the qualified scratch mount changes during the space che
 
 it("rejects a redirected scratch evidence directory", async () => {
   const f = await fixture();
-  const root = await realpath(f.identity.originalsLibraryPath);
-  const scratch = await pinDvdRecoveryScratch(root, async () => root);
+  const scratch = await pinDvdRecoveryStaging(await realpath(f.identity.originalsLibraryPath));
+  const { root } = scratch;
   await symlink(dirname(root), join(root, ".dvd-evidence"));
   expect(() => scratch.assertMounted("dvd-synthetic")).toThrow(expect.objectContaining({ code: "DVD_SCRATCH_MOUNT_REQUIRED" }));
 });
@@ -1506,6 +1485,7 @@ it.each(["database", "cleanup"] as const)("retains scratch if the verified ISO c
       if (point === `before:${step}`) checking = true;
     }, () => {
       if (checking && ++mountChecks === 2) {
+        renameSync(f.destination, f.destination + ".saved");
         writeFileSync(f.destination, Buffer.alloc(bytes.length, 0x7f));
       }
       return true;
@@ -1532,7 +1512,7 @@ it("removes interrupted destination record temporaries before retrying the ISO",
       throw interrupt;
     })).rejects.toThrow(interrupt);
     f.restart();
-    await expect(f.handoff(point => { if (point === "before:copy") throw interrupt; })).rejects.toThrow(interrupt);
+    await expect(f.handoff(point => { if (point === "before:verify") throw interrupt; })).rejects.toThrow(interrupt);
     await expect(lstat(temporary)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await lstat(f.source)).toBeDefined();
     await expect(lstat(f.destination)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1552,30 +1532,12 @@ it("keeps scratch when a committed destination changes before deferred cleanup",
     })).rejects.toThrow("synthetic interrupt after commit");
     const corrupted = Buffer.from(bytes);
     corrupted[0] ^= 0xff;
+    await rm(f.destination);
     await writeFile(f.destination, corrupted);
     f.restart();
     await expect(f.handoff()).rejects.toMatchObject({ code: "DVD_HANDOFF_CONFLICT" });
     expect(f.access.dvdRecoveryHandoffs.find(f.id)?.cleanupComplete).toBe(false);
     expect(await readFile(f.source)).toEqual(bytes);
-  } finally {
-    f.close();
-  }
-});
-
-it.each(["missing", "corrupt"])("rebuilds a %s sealed candidate before final publication", async kind => {
-  const f = await handoffFixture();
-  try {
-    await expect(f.handoff(point => {
-      if (point === "after:verify") throw new Error("synthetic interrupted handoff");
-    })).rejects.toThrow("synthetic interrupted handoff");
-    const candidate = join(f.evidence, ".handoff-image");
-    const source = await readFile(f.source);
-    if (kind === "missing") await rm(candidate);
-    else await writeFile(candidate, Buffer.alloc(source.length, 0x7f));
-    f.restart();
-    await f.handoff();
-    expect(await readFile(f.destination)).toEqual(source);
-    await expect(lstat(f.source)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     f.close();
   }
@@ -1620,7 +1582,8 @@ it("releases an empty reservation left by a crash before the database claim", as
 it("settles cancellation under scratch writer ownership and retains a partial initial copy", async () => {
   const f = await jobFixture();
   try {
-    const root = await realpath(f.identity.originalsLibraryPath);
+    const originalsLibraryPath = await realpath(f.identity.originalsLibraryPath);
+    const { root } = await pinDvdRecoveryStaging(originalsLibraryPath);
     const reservation = await reserveDvdRecoveryScratch({
       root, jobId: f.claim.id, sizeBytes: f.image.length, devicePath: f.boundary.devicePath,
       hasRetainedHandoff: () => false, availableBytes: async () => 100_000_000_000n,
@@ -1630,8 +1593,8 @@ it("settles cancellation under scratch writer ownership and retains a partial in
     f.access.archiveRequests.cancel(f.claim.archiveRequestId);
     const withDeviceInactive = vi.fn(async (_device, task) => await task());
     const poll = () => pollDvdRecoveryHandoffs({
-      access: f.access, scratchPath: root, originalsLibraryPath: root, signal: new AbortController().signal,
-      requireScratch: async () => root, workerId: "synthetic-cancelling-worker",
+      access: f.access, scratchPath: root, originalsLibraryPath, signal: new AbortController().signal,
+      workerId: "synthetic-cancelling-worker",
       runner: { ...createNodeDvdCopyRunner(), withDeviceInactive, isActive: () => false },
     });
     await expect(poll()).resolves.toBe(true);

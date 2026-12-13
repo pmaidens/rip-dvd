@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, statfsSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 
 function decodeMountField(field: string) {
   return field.replace(/\\([0-7]{3})/g, (_, octal: string) =>
@@ -21,7 +21,8 @@ export function dvdRecoveryNfsMount(mountInfo: string, path: string, device: big
   const imagePath = join(path, `${archiveId}.iso`);
   if (rows.some(fields => {
     const mountpoint = decodeMountField(fields[4]);
-    return mountpoint === imagePath || mountpoint === evidenceRoot || mountpoint === archiveEvidence ||
+    return (basename(path) === ".dvd-staging" && mountpoint.startsWith(path + sep)) ||
+      mountpoint === imagePath || mountpoint === evidenceRoot || mountpoint === archiveEvidence ||
       mountpoint.startsWith(`${archiveEvidence}${sep}`);
   })) return null;
   const selected = rows.reverse().flatMap(fields => {
@@ -54,4 +55,19 @@ export function readDvdRecoveryNfsExport(root: string, archiveId: string) {
   return process.env.NODE_ENV === "test"
     ? { identity: exportDigest("synthetic-nfs", root), mountId: "synthetic", device: stat.dev }
     : null;
+}
+
+
+export function isDvdCheckpointImageIdentity(value: string): boolean {
+  return /^(?:[0-9]+|nfs:[0-9a-f]{64}):[0-9]+$/.test(value);
+}
+
+export function dvdCheckpointImageIdentity(path: string, stat: { dev: bigint; ino: bigint }): string {
+  const root = dirname(path);
+  if (basename(root) !== ".dvd-staging") return `${stat.dev}:${stat.ino}`;
+  const mount = readDvdRecoveryNfsExport(root, basename(path, ".iso"));
+  if (mount === null || mount.device !== stat.dev) {
+    throw new Error("DVD staging export changed");
+  }
+  return `nfs:${mount.identity}:${stat.ino}`;
 }

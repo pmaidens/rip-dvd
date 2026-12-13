@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { createDataAccess } from "@rip-dvd/data-access";
+import { createDataAccess, readDvdRecoveryNfsExport } from "@rip-dvd/data-access";
 import { runConfiguredAsyncWorker } from "@rip-dvd/worker-runtime";
 
 import { runArchiveWorker } from "./archive-worker.js";
@@ -16,7 +16,7 @@ import { recordDvdRecoveryStoragePreflight } from "./dvd-recovery-storage-prefli
 import { runDvdDiscVerificationWorker } from "./dvd-disc-verification-worker.js";
 import { runDvdRecoveryReconciliationWorker } from "./dvd-recovery-reconciliation-worker.js";
 import { runDvdRecoveryHandoffWorker } from "./dvd-recovery-handoff-worker.js";
-import { pinDvdRecoveryScratch } from "./dvd-recovery-scratch.js";
+import { pinDvdRecoveryStaging } from "./dvd-recovery-scratch.js";
 import { runDvdRecoveryWorker } from "./dvd-recovery-worker.js";
 
 await runConfiguredAsyncWorker(
@@ -36,19 +36,16 @@ await runConfiguredAsyncWorker(
     });
     const workerExecutionId =
       `archive-worker:${process.pid}:${randomUUID()}`;
-    const dvdRecoveryScratchPath = process.env.RIP_DVD_RECOVERY_SCRATCH_PATH?.trim() || undefined;
-    const scratchMount = dvdRecoveryScratchPath === undefined
-      ? null : await pinDvdRecoveryScratch(dvdRecoveryScratchPath).catch(() => {
-        log("DVD recovery requires the configured dedicated local scratch mount.");
-        return null;
-      });
-    const preflightPath = dvdRecoveryScratchPath === undefined ? config.originalsLibraryPath : scratchMount?.root ?? "";
+    const onNfs = readDvdRecoveryNfsExport(config.originalsLibraryPath, "staging") !== null;
+    const stage = onNfs ? await pinDvdRecoveryStaging(config.originalsLibraryPath).catch(() => {
+      log("DVD recovery requires writable staging on the Originals Library NFS export.");
+      return null;
+    }) : null;
+    const dvdRecoveryScratchPath = stage?.root;
     const storagePreflight = recordDvdRecoveryStoragePreflight(
-      access,
-      preflightPath,
+      access, onNfs ? stage?.root ?? "" : config.originalsLibraryPath, undefined, onNfs,
     );
-    const recoveryScratch = dvdRecoveryScratchPath === undefined ? undefined
-      : storagePreflight.status === "supported" ? scratchMount : null;
+    const recoveryScratch = !onNfs ? undefined : storagePreflight.status === "supported" ? stage : null;
     log(
       storagePreflight.status === "supported"
         ? "DVD Archive Recovery storage preflight passed"

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import {
   canonicalPublicationJson,
   DvdCheckpointReadFault,
+  DVD_RECOVERY_NFS_WRITE_CONTRACT,
+  dvdCheckpointImageIdentity,
   readDvdCheckpointForReconciliation,
   readDvdRecoveryManifestForReconciliation,
   verifyDvdCheckpointImage,
@@ -24,7 +26,7 @@ import {
 } from "@rip-dvd/worker-runtime";
 
 import {
-  nodeDvdRecoveryAtomicWriter,
+  nodeDvdRecoveryImageWriter,
   type DvdRecoveryAtomicWriter,
 } from "./dvd-recovery-batch.js";
 import {
@@ -261,7 +263,8 @@ async function verifyProtectedBytes(input: {
   imageIdentity: string;
   imageSizeBytes: number;
   journal: DvdRecoveryJournalMetadata;
-}): Promise<readonly ("before" | "after")[]> {
+  allowTornWrite?: boolean;
+}): Promise<readonly ("before" | "after" | "torn")[]> {
   const descriptor = await open(
     input.imagePath,
     constants.O_RDONLY | constants.O_NOFOLLOW,
@@ -286,12 +289,12 @@ async function verifyProtectedBytes(input: {
     if (
       !stat.isFile() || named.isSymbolicLink() ||
       stat.dev !== named.dev || stat.ino !== named.ino ||
-      `${stat.dev}:${stat.ino}` !== input.imageIdentity ||
+      dvdCheckpointImageIdentity(input.imagePath, stat) !== input.imageIdentity ||
       stat.size !== BigInt(input.imageSizeBytes)
     ) {
       throw new DvdRecoveryReconciliationFault("CONSISTENCY_FAULT");
     }
-    const states: Array<"before" | "after"> = [];
+    const states: Array<"before" | "after" | "torn"> = [];
     for (const range of input.journal.protectedRanges) {
       const bytes = Buffer.alloc(range.byteCount);
       let read;
@@ -314,6 +317,7 @@ async function verifyProtectedBytes(input: {
       const digest = sha256(bytes);
       if (digest === range.beforeDigest) states.push("before");
       else if (digest === range.afterDigest) states.push("after");
+      else if (input.allowTornWrite) states.push("torn");
       else throw new DvdRecoveryReconciliationFault("CONSISTENCY_FAULT");
     }
     return states;
@@ -350,14 +354,18 @@ async function rollbackUncommittedBatch(input: {
   nextManifest: CommittedDvdRecoveryEvidence | null;
 }): Promise<{ journal: "removed"; uncommittedManifest: "absent" | "removed" }> {
   const { options, ownership, current, journal, imagePath, directory } = input;
-  const states = await verifyProtectedBytes({
+  const protection = recoveryStorageProtection(options.access);
+  const imageCheck = {
     imagePath,
     imageIdentity: current.image.filesystemIdentity,
     imageSizeBytes: current.boundaryPublishedSizeBytes,
     journal: journal.metadata,
+  };
+  const states = await verifyProtectedBytes({
+    ...imageCheck,
+    allowTornWrite: protection.contract === DVD_RECOVERY_NFS_WRITE_CONTRACT,
   });
-  const protection = recoveryStorageProtection(options.access);
-  const writer = options.atomicWriter ?? nodeDvdRecoveryAtomicWriter;
+  const writer = options.atomicWriter ?? nodeDvdRecoveryImageWriter(protection.contract);
   if (writer.restoreVersion === undefined) {
     throw new DvdRecoveryReconciliationFault("STORAGE_UNSUPPORTED", {
       storageFault: true,
@@ -441,7 +449,9 @@ async function rollbackUncommittedBatch(input: {
           storageFault: true,
         });
       }
-      if (restored.mtimeNs !== current.image.mtimeNs) {
+      const restoredStates = await verifyProtectedBytes(imageCheck);
+      if (restored.mtimeNs !== current.image.mtimeNs ||
+        restoredStates.some((state) => state !== "before")) {
         throw new DvdRecoveryReconciliationFault("CONSISTENCY_FAULT");
       }
       try {

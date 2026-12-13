@@ -1,3 +1,4 @@
+import { dvdCheckpointImageIdentity } from "@rip-dvd/data-access";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
@@ -211,7 +212,7 @@ async function verifyImage(path: string, manifest: DvdInitialManifest, synchroni
       const stat = await file!.stat({ bigint: true });
       const named = await lstat(path, { bigint: true });
       if (!stat.isFile() || named.isSymbolicLink() || stat.ino !== named.ino || stat.dev !== named.dev ||
-        `${stat.dev}:${stat.ino}` !== manifest.image.filesystemIdentity ||
+        dvdCheckpointImageIdentity(path, stat) !== manifest.image.filesystemIdentity ||
         stat.size !== BigInt(manifest.boundaryPublishedSizeBytes) || stat.mtimeNs.toString() !== manifest.image.mtimeNs ||
         named.size !== stat.size || named.mtimeNs !== stat.mtimeNs)
         throw new Error("Image identity, extent or version differs from the proven copy");
@@ -344,7 +345,21 @@ export async function publishDvdInitialArchive(options: PublicationIdentity & Pu
   ) {
     throw new DvdInitialPublicationFault("DVD_PUBLICATION_PATH_CONFLICT");
   }
-  const baseManifest = createDvdInitialManifest(options);
+  const staged = await lstat(stagingPath, { bigint: true });
+  if (`${staged.dev}:${staged.ino}` !== options.proven.initialCopy.imageFilesystemIdentity) {
+    throw new DvdInitialPublicationFault("DVD_PUBLICATION_IMAGE_CONFLICT");
+  }
+  const manifestInput = {
+    ...options,
+    proven: {
+      ...options.proven,
+      initialCopy: {
+        ...options.proven.initialCopy,
+        imageFilesystemIdentity: dvdCheckpointImageIdentity(stagingPath, staged),
+      },
+    },
+  };
+  const baseManifest = createDvdInitialManifest(manifestInput);
   let sourceSampleManifest;
   try {
     sourceSampleManifest = await createInitialDvdSourceSampleManifest({
@@ -371,7 +386,7 @@ export async function publishDvdInitialArchive(options: PublicationIdentity & Pu
     throw error;
   }
   const manifest = createDvdInitialManifest({
-    ...options,
+    ...manifestInput,
     sourceSampleManifest,
   });
   const intent: PublicationIntent = { version: "dvd-initial-publication-v1", stagingPath, manifest };

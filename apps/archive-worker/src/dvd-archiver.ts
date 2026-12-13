@@ -489,6 +489,10 @@ export function createNodeDvdCopyRunner({
       ) {
         throw new Error("DVD initial-copy archive ownership is unavailable");
       }
+      const initialCheckpoint = request.resultKind === "initial_copy" ? request.checkpointSource : undefined;
+      if (initialCheckpoint !== undefined && !/^[0-9a-f]{64}$/.test(initialCheckpoint)) {
+        throw new Error("DVD initial-copy checkpoint identity is invalid");
+      }
       const continuationProtocol = request.resultKind === "initial_copy"
         ? {
           authorizationPayload: "1",
@@ -523,6 +527,7 @@ export function createNodeDvdCopyRunner({
             ...(continuationProtocol.imageFilesystemIdentity === undefined
               ? []
               : [continuationProtocol.imageFilesystemIdentity]),
+            ...(initialCheckpoint === undefined ? [] : [initialCheckpoint]),
           ],
           {
             shell: false,

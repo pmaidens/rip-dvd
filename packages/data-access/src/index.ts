@@ -247,7 +247,7 @@ export type * from "./browser-rendition.js";
 
 export { discInspectionAttemptId } from "./disc-inspection-attempt.js";
 
-export { readDvdRecoveryNfsExport } from "./dvd-recovery-nfs.js";
+export { dvdCheckpointImageIdentity, isDvdCheckpointImageIdentity, readDvdRecoveryNfsExport } from "./dvd-recovery-nfs.js";
 export { suggestedMediaOutputRelativePath } from "./media-output-name.js";
 
 export type {

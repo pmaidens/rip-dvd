@@ -1,3 +1,4 @@
+import { isDvdCheckpointImageIdentity } from "@rip-dvd/data-access";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
@@ -101,7 +102,7 @@ function assertMetadata(
     value.originalDiscArchiveId.length > 128 ||
     !isRecord(image) ||
     typeof image.filesystemIdentity !== "string" ||
-    !/^\d+:\d+$/.test(image.filesystemIdentity) ||
+    !isDvdCheckpointImageIdentity(image.filesystemIdentity) ||
     typeof image.mtimeNs !== "string" ||
     !/^\d+$/.test(image.mtimeNs) ||
     !isPositiveInteger(image.sizeBytes) ||

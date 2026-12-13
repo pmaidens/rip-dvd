@@ -6,6 +6,7 @@ import {
   constants as fsConstants,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdtempSync,
   openSync,
@@ -22,6 +23,8 @@ import {
   DVD_RECOVERY_JOURNAL_RESERVATION_BYTES,
   DVD_RECOVERY_JOURNAL_PAYLOAD_BYTES,
   DVD_RECOVERY_ATOMIC_WRITE_CONTRACT,
+  DVD_RECOVERY_NFS_WRITE_CONTRACT,
+  DVD_RECOVERY_NFS_WRITE_UNIT_BYTES,
   DVD_RECOVERY_STORAGE_PREFLIGHT_VERSION,
   type DataAccess,
   type DvdRecoveryMutationProtection,
@@ -114,6 +117,35 @@ function probeNodeAtomicImage(path: string): ReturnType<
       contract: DVD_RECOVERY_ATOMIC_WRITE_CONTRACT,
       unitBytes: result.unitBytes,
       memoryAlignmentBytes: result.memoryAlignmentBytes,
+    },
+  };
+}
+
+function probeSyncedImage(imagePath: string): ReturnType<
+  DvdRecoveryStoragePreflightDependencies["probeImage"]
+> {
+  const expected = randomFillSync(Buffer.alloc(DVD_RECOVERY_NFS_WRITE_UNIT_BYTES));
+  const descriptor = openSync(imagePath, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW);
+  try {
+    if (writeSync(descriptor, expected, 0, expected.length, 0) !== expected.length) {
+      throw new Error("DVD staging image write was incomplete");
+    }
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+  const linkedPath = imagePath + ".link";
+  linkSync(imagePath, linkedPath);
+  if (!readFileSync(linkedPath).equals(expected)) {
+    throw new Error("DVD staging image read-back differs");
+  }
+  return {
+    status: "supported",
+    protection: {
+      status: "verified",
+      contract: DVD_RECOVERY_NFS_WRITE_CONTRACT,
+      unitBytes: DVD_RECOVERY_NFS_WRITE_UNIT_BYTES,
+      memoryAlignmentBytes: 1,
     },
   };
 }
@@ -307,6 +339,7 @@ function removePreflightWorkspace(path: string): void {
   for (const name of [
     "undo-journal.bin",
     "image-probe.bin",
+    "image-probe.bin.link",
     "checkpoint.current",
     "checkpoint.next",
     "writer.lock",
@@ -350,6 +383,7 @@ function runCapability(
 export function runDvdRecoveryStoragePreflight(
   originalsLibraryPath: string,
   dependencies: DvdRecoveryStoragePreflightDependencies = defaultDependencies,
+  nfsStaging = false,
 ): DvdRecoveryStoragePreflightInput {
   let root: string;
   let inspection: DvdRecoveryStorageInspection;
@@ -368,7 +402,8 @@ export function runDvdRecoveryStoragePreflight(
   const facts = initialFacts(inspection);
   if (
     inspection.storageClass === "unknown" ||
-    (inspection.storageClass === "network" &&
+    (nfsStaging && inspection.storageClass !== "network") ||
+    (!nfsStaging && inspection.storageClass === "network" &&
       (inspection.crossHostWriterExclusion !== "verified" ||
         inspection.disconnectionBehavior !== "verified"))
   ) {
@@ -456,7 +491,7 @@ export function runDvdRecoveryStoragePreflight(
       dependencies.beforeStage?.("image_sync");
       const imageProbePath = join(preflightWorkspace, "image-probe.bin");
       writeSyncedFile(imageProbePath, Buffer.alloc(0));
-      const probe = dependencies.probeImage(imageProbePath);
+      const probe = nfsStaging ? probeSyncedImage(imageProbePath) : dependencies.probeImage(imageProbePath);
       facts.mutationProtection = probe.protection;
       if (probe.status === "unsupported") throw new StorageUnsupported();
       if (probe.status === "capacity_insufficient") {
@@ -562,8 +597,9 @@ export function recordDvdRecoveryStoragePreflight(
   access: Pick<DataAccess, "dvdRecoveryStorage">,
   originalsLibraryPath: string,
   dependencies?: DvdRecoveryStoragePreflightDependencies,
+  nfsStaging = false,
 ) {
   return access.dvdRecoveryStorage.record(
-    runDvdRecoveryStoragePreflight(originalsLibraryPath, dependencies),
+    runDvdRecoveryStoragePreflight(originalsLibraryPath, dependencies, nfsStaging),
   );
 }

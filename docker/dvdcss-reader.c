@@ -170,6 +170,10 @@ struct initial_copy_state {
     size_t diagnostic_count;
     struct read_failure diagnostics[INITIAL_COPY_DIAGNOSTIC_LIMIT];
     int emit_malformed_result;
+    const char *checkpoint_path;
+    const char *checkpoint_source;
+    uint64_t checkpoint_bytes;
+    uint64_t image_size;
 };
 
 struct backend_read_result {
@@ -1219,7 +1223,10 @@ static int consume_blocks(struct operation_state *state,
 {
     size_t byte_count = (size_t)block_count * DVDCSS_BLOCK_SIZE;
     *bytes_processed += byte_count;
-    return consume(state, buffer, byte_count, *bytes_processed);
+    int status = consume(state, buffer, byte_count, *bytes_processed);
+    if (status == 0 && state->operation == OPERATION_COPY && state->hash != NULL &&
+        EVP_DigestUpdate(state->hash, buffer, byte_count) != 1) return 1;
+    return status;
 }
 
 static int sector_is_bad(const struct recovery_state *recovery, uint64_t lba)
@@ -1819,6 +1826,160 @@ static int recover_range(struct read_backend *backend,
                          declared_byte_count);
 }
 
+/* A fixed native record for the owned initial copy. Its digest covers the
+ * source identity, the durable prefix, and the gap map. */
+struct initial_checkpoint_record {
+    char magic[8];
+    char source[65];
+    uint64_t inode;
+    uint64_t size;
+    uint64_t bytes;
+    uint64_t skipped_sectors;
+    uint64_t skipped_regions;
+    uint64_t skipped_requests;
+    uint64_t diagnostic_count;
+    struct read_failure diagnostics[INITIAL_COPY_DIAGNOSTIC_LIMIT];
+    unsigned char prefix_digest[32];
+};
+
+static int snapshot_digest(EVP_MD_CTX *source, unsigned char digest[32])
+{
+    EVP_MD_CTX *copy = EVP_MD_CTX_new();
+    unsigned int length = 0;
+    int ok = copy != NULL && EVP_MD_CTX_copy_ex(copy, source) == 1 &&
+        EVP_DigestFinal_ex(copy, digest, &length) == 1 && length == 32;
+    EVP_MD_CTX_free(copy);
+    return ok ? 0 : 1;
+}
+
+static int checkpoint_record_digest(const struct initial_checkpoint_record *record,
+    const struct initial_copy_state *copy, unsigned char digest[32])
+{
+    EVP_MD_CTX *hash = EVP_MD_CTX_new();
+    unsigned int length = 0;
+    int ok = hash != NULL && EVP_DigestInit_ex(hash, EVP_sha256(), NULL) == 1 &&
+        EVP_DigestUpdate(hash, record, sizeof(*record)) == 1 &&
+        EVP_DigestUpdate(hash, copy->skipped_sector_bitmap, copy->bitmap_byte_count) == 1 &&
+        EVP_DigestFinal_ex(hash, digest, &length) == 1 && length == 32;
+    EVP_MD_CTX_free(hash);
+    return ok ? 0 : 1;
+}
+
+static int checkpoint_directory(const char *path)
+{
+    char parent[PATH_MAX];
+    int length = snprintf(parent, sizeof(parent), "%s", path);
+    if (length < 0 || (size_t)length >= sizeof(parent)) return 1;
+    char *slash = strrchr(parent, '/');
+    if (slash == NULL || slash == parent) return 1;
+    *slash = '\0';
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 1;
+    int status = fsync(fd);
+    if (close(fd) != 0) status = -1;
+    return status == 0 ? 0 : 1;
+}
+
+static int write_initial_checkpoint(struct operation_state *state,
+    struct initial_copy_state *copy, uint64_t bytes)
+{
+    if (copy->checkpoint_path == NULL ||
+        (bytes != 0 && bytes != copy->image_size &&
+         bytes - copy->checkpoint_bytes < PROGRESS_INTERVAL_BYTES)) return 0;
+    char candidate[PATH_MAX];
+    int length = snprintf(candidate, sizeof(candidate), "%s.next", copy->checkpoint_path);
+    struct stat image;
+    struct initial_checkpoint_record record = { 0 };
+    memcpy(record.magic, "DVRIP01", sizeof(record.magic));
+    memcpy(record.source, copy->checkpoint_source, sizeof(record.source));
+    record.size = copy->image_size;
+    record.bytes = bytes;
+    record.skipped_sectors = copy->skipped_sector_count;
+    record.skipped_regions = copy->skipped_region_count;
+    record.skipped_requests = copy->skipped_request_count;
+    record.diagnostic_count = copy->diagnostic_count;
+    memcpy(record.diagnostics, copy->diagnostics,
+           copy->diagnostic_count * sizeof(copy->diagnostics[0]));
+    if (length < 0 || (size_t)length >= sizeof(candidate) ||
+        require_archive_image_ownership(state->ownership_descriptor) != 0 ||
+        fsync(state->output_fd) != 0 || fstat(state->output_fd, &image) != 0 ||
+        snapshot_digest(state->hash, record.prefix_digest) != 0) return 1;
+    record.inode = (uint64_t)image.st_ino;
+    unsigned char digest[32];
+    if (checkpoint_record_digest(&record, copy, digest) != 0) return 1;
+    int fd = open(candidate, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+    if (fd < 0) return 1;
+    struct stat metadata;
+    int status = fstat(fd, &metadata) != 0 || !S_ISREG(metadata.st_mode) ||
+        metadata.st_uid != geteuid() || metadata.st_nlink != 1 ||
+        ftruncate(fd, 0) != 0 ||
+        write_all(fd, (const unsigned char *)&record, sizeof(record), state->ownership_descriptor) != 0 ||
+        write_all(fd, copy->skipped_sector_bitmap, copy->bitmap_byte_count, state->ownership_descriptor) != 0 ||
+        write_all(fd, digest, sizeof(digest), state->ownership_descriptor) != 0 ||
+        fsync(fd) != 0;
+    if (close(fd) != 0) status = 1;
+    if (status != 0 || require_archive_image_ownership(state->ownership_descriptor) != 0 ||
+        rename(candidate, copy->checkpoint_path) != 0 || checkpoint_directory(copy->checkpoint_path) != 0) return 1;
+    copy->checkpoint_bytes = bytes;
+    return 0;
+}
+
+static int resume_initial_checkpoint(struct operation_state *state,
+    struct initial_copy_state *copy)
+{
+    struct stat image;
+    if (fstat(state->output_fd, &image) != 0 || !S_ISREG(image.st_mode) ||
+        image.st_uid != geteuid() || image.st_nlink != 1) return 1;
+    int fd = open(copy->checkpoint_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        return errno == ENOENT && image.st_size == 0
+            ? write_initial_checkpoint(state, copy, 0) : 1;
+    }
+    struct initial_checkpoint_record record;
+    unsigned char actual[32], expected[32];
+    struct stat metadata;
+    int status = fstat(fd, &metadata) != 0 || !S_ISREG(metadata.st_mode) ||
+        metadata.st_uid != geteuid() || metadata.st_nlink != 1 ||
+        metadata.st_size != (off_t)(sizeof(record) + copy->bitmap_byte_count + sizeof(actual)) ||
+        read_all_at(fd, (unsigned char *)&record, sizeof(record), 0) != 0 ||
+        read_all_at(fd, copy->skipped_sector_bitmap, copy->bitmap_byte_count, sizeof(record)) != 0 ||
+        read_all_at(fd, expected, sizeof(expected), (off_t)(sizeof(record) + copy->bitmap_byte_count)) != 0 ||
+        checkpoint_record_digest(&record, copy, actual) != 0 ||
+        memcmp(actual, expected, sizeof(actual)) != 0;
+    if (close(fd) != 0) status = 1;
+    if (status != 0 || memcmp(record.magic, "DVRIP01", sizeof(record.magic)) != 0 ||
+        memcmp(record.source, copy->checkpoint_source, sizeof(record.source)) != 0 ||
+        record.inode != (uint64_t)image.st_ino || record.size != copy->image_size ||
+        record.bytes > record.size || record.bytes > (uint64_t)image.st_size ||
+        record.bytes % DVDCSS_BLOCK_SIZE != 0 ||
+        record.skipped_sectors > record.bytes / DVDCSS_BLOCK_SIZE ||
+        record.skipped_regions > record.skipped_sectors ||
+        record.skipped_requests > record.skipped_sectors ||
+        record.diagnostic_count > INITIAL_COPY_DIAGNOSTIC_LIMIT ||
+        record.diagnostic_count > record.skipped_requests) return 1;
+    unsigned char buffer[64 * 1024];
+    for (uint64_t offset = 0; offset < record.bytes;) {
+        size_t length = record.bytes - offset > sizeof(buffer) ? sizeof(buffer) : (size_t)(record.bytes - offset);
+        if (require_archive_image_ownership(state->ownership_descriptor) != 0 ||
+            read_all_at(state->output_fd, buffer, length, (off_t)offset) != 0 ||
+            EVP_DigestUpdate(state->hash, buffer, length) != 1) return 1;
+        offset += length;
+    }
+    if (snapshot_digest(state->hash, actual) != 0 ||
+        memcmp(actual, record.prefix_digest, sizeof(actual)) != 0 ||
+        require_archive_image_ownership(state->ownership_descriptor) != 0 ||
+        ftruncate(state->output_fd, (off_t)record.bytes) != 0 ||
+        lseek(state->output_fd, (off_t)record.bytes, SEEK_SET) != (off_t)record.bytes) return 1;
+    copy->checkpoint_bytes = record.bytes;
+    copy->skipped_sector_count = record.skipped_sectors;
+    copy->skipped_region_count = record.skipped_regions;
+    copy->skipped_request_count = record.skipped_requests;
+    copy->diagnostic_count = (size_t)record.diagnostic_count;
+    memcpy(copy->diagnostics, record.diagnostics,
+           copy->diagnostic_count * sizeof(copy->diagnostics[0]));
+    return 0;
+}
+
 static int read_disc(struct read_backend *backend, uint64_t size_bytes,
                      struct operation_state *state,
                      struct recovery_state *recovery,
@@ -1872,7 +2033,8 @@ static int read_disc(struct read_backend *backend, uint64_t size_bytes,
                 status = skip_initial_copy_request(
                     state, initial_copy, &result.failure, buffer,
                     start_lba, requested, &bytes_processed);
-                if (status != 0) {
+                if (status != 0 || write_initial_checkpoint(state, initial_copy, bytes_processed) != 0) {
+                    status = 1;
                     break;
                 }
                 blocks_remaining -= (uint64_t)requested;
@@ -1921,6 +2083,10 @@ static int read_disc(struct read_backend *backend, uint64_t size_bytes,
             break;
         }
         blocks_remaining -= (uint64_t)result.blocks_read;
+        if (initial_copy != NULL && write_initial_checkpoint(state, initial_copy, bytes_processed) != 0) {
+            status = 1;
+            break;
+        }
     }
     free(allocation);
     return status;
@@ -2189,7 +2355,7 @@ static int run_copy(struct read_backend *backend, const char *output_path,
 static int run_initial_copy(struct read_backend *backend,
                             const char *output_path, uint64_t size_bytes,
                             enum test_result_mode test_result_mode,
-                            int ownership_descriptor)
+                            int ownership_descriptor, const char *checkpoint_source)
 {
     if (require_archive_image_ownership(ownership_descriptor) != 0) {
         return 1;
@@ -2197,6 +2363,9 @@ static int run_initial_copy(struct read_backend *backend,
     int output_fd = open(output_path,
                          O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                          S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+    if (output_fd < 0 && errno == EEXIST && checkpoint_source != NULL) {
+        output_fd = open(output_path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    }
     if (output_fd < 0) {
         return fail_errno("DVD initial-copy output open failed");
     }
@@ -2208,7 +2377,24 @@ static int run_initial_copy(struct read_backend *backend,
         fprintf(stderr, "DVD initial-copy map allocation failed\n");
         return 1;
     }
+    EVP_MD_CTX *digest = NULL;
+    char checkpoint_path[PATH_MAX];
+    if (checkpoint_source != NULL) {
+        int length = snprintf(checkpoint_path, sizeof(checkpoint_path), "%s.checkpoint", output_path);
+        digest = EVP_MD_CTX_new();
+        if (strlen(checkpoint_source) != 64 || length < 0 ||
+            (size_t)length >= sizeof(checkpoint_path) || digest == NULL ||
+            EVP_DigestInit_ex(digest, EVP_sha256(), NULL) != 1) {
+            EVP_MD_CTX_free(digest);
+            free(skipped_sector_bitmap);
+            close(output_fd);
+            return 1;
+        }
+    }
     struct initial_copy_state initial_copy = {
+        .checkpoint_path = digest == NULL ? NULL : checkpoint_path,
+        .checkpoint_source = checkpoint_source,
+        .image_size = size_bytes,
         .skipped_sector_bitmap = skipped_sector_bitmap,
         .bitmap_byte_count = bitmap_byte_count,
         .emit_malformed_result =
@@ -2216,15 +2402,22 @@ static int run_initial_copy(struct read_backend *backend,
     };
     struct operation_state state = {
         .operation = OPERATION_COPY,
-        .hash = NULL,
+        .hash = digest,
         .output_fd = output_fd,
         .ownership_descriptor = ownership_descriptor,
     };
     struct recovery_state boundary = {
         .allow_boundary_proof = 1,
     };
+    if (digest != NULL && resume_initial_checkpoint(&state, &initial_copy) != 0) {
+        fprintf(stderr, "DVD initial-copy checkpoint could not be verified\n");
+        EVP_MD_CTX_free(digest);
+        free(skipped_sector_bitmap);
+        close(output_fd);
+        return 1;
+    }
     int status = read_disc(
-        backend, size_bytes, &state, &boundary, &initial_copy, 0);
+        backend, size_bytes, &state, &boundary, &initial_copy, initial_copy.checkpoint_bytes);
     if (boundary.boundary_failure &&
         require_archive_image_ownership(ownership_descriptor) != 0) {
         status = 1;
@@ -2262,6 +2455,7 @@ static int run_initial_copy(struct read_backend *backend,
             status = result_status;
         }
     }
+    EVP_MD_CTX_free(digest);
     free(skipped_sector_bitmap);
     return status;
 }
@@ -3401,7 +3595,7 @@ static int run_test_copy(int argc, char **argv)
 
 static int run_test_initial_copy(int argc, char **argv)
 {
-    if (argc != 8) {
+    if (argc != 8 && argc != 9) {
         fprintf(stderr,
                 "usage: %s initial-copy-test SOURCE OUTPUT SIZE FAULTS DELAY MODE\n",
                 argv[0]);
@@ -3417,7 +3611,7 @@ static int run_test_initial_copy(int argc, char **argv)
         return setup_status;
     }
     int status = run_initial_copy(
-        &backend, argv[3], size_bytes, test_result_mode, -1);
+        &backend, argv[3], size_bytes, test_result_mode, -1, argc == 9 ? argv[8] : NULL);
     return close_test_backend(&backend, status);
 }
 
@@ -3452,7 +3646,7 @@ static int run_test_owned_initial_copy(int argc, char **argv)
     }
     if (status == 0) {
         status = run_initial_copy(
-            &backend, argv[3], size_bytes, test_result_mode, 8);
+            &backend, argv[3], size_bytes, test_result_mode, 8, NULL);
     }
     free(resume_bitmap);
     return close_test_backend(&backend, status);
@@ -3726,7 +3920,8 @@ int main(int argc, char **argv)
                                    : OPERATION_COPY;
     if ((operation == OPERATION_HASH && argc != 4) ||
         (operation == OPERATION_COPY &&
-         argc != ((authorized_resume || authorized_boundary_resume) ? 6 : 5))) {
+         !(argc == ((authorized_resume || authorized_boundary_resume) ? 6 : 5) ||
+           (authorized_initial_copy && argc == 6)))) {
         fprintf(stderr, "DVD reader arguments are invalid\n");
         return 2;
     }
@@ -3773,7 +3968,7 @@ int main(int argc, char **argv)
         status = run_hash(&backend, size_bytes);
     } else if (authorized_initial_copy) {
         status = run_initial_copy(
-            &backend, argv[3], size_bytes, TEST_RESULT_VALID, 8);
+            &backend, argv[3], size_bytes, TEST_RESULT_VALID, 8, argc == 6 ? argv[5] : NULL);
     } else if (authorized_resume) {
         status = run_resume(&backend, argv[3], size_bytes, resume_bitmap,
                             resume_bad_sector_count, argv[5],

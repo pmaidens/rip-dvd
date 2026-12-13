@@ -18,6 +18,7 @@
 #define WRITER_RWF_ATOMIC 0x00000040
 #define WRITER_RWF_SYNC 0x00000004
 #define MAX_UNIT_BYTES 983040U
+#define DVD_SECTOR_BYTES 2048U
 
 struct writer_capability {
     uint32_t unit_bytes;
@@ -185,19 +186,24 @@ static int read_exact_stdin(void *buffer, size_t length) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2 ||
-        (strcmp(argv[1], "inspect") == 0 ? argc != 5 :
-         strcmp(argv[1], "write") == 0 ? argc != 7 :
+    if (argc < 2) return 2;
+    int inspect = strcmp(argv[1], "inspect") == 0;
+    int buffered = strcmp(argv[1], "buffered-write") == 0 ||
+        strcmp(argv[1], "buffered-inspect") == 0;
+    int write = strcmp(argv[1], "write") == 0 ||
+        strcmp(argv[1], "buffered-write") == 0;
+    inspect = inspect || strcmp(argv[1], "buffered-inspect") == 0;
+    if ((inspect ? argc != 5 :
+         write ? argc != 7 :
          strcmp(argv[1], "restore-version") == 0 ? argc != 6 : 1) ||
         !descriptor_holds_exclusive_flock(3)) return 2;
     uint64_t expected_device, expected_inode;
-    int identity_index = strcmp(argv[1], "inspect") == 0 ? 3 :
-        strcmp(argv[1], "write") == 0 ? 5 : 4;
+    int identity_index = inspect ? 3 : write ? 5 : 4;
     if (parse_u64(argv[identity_index], &expected_device) != 0 ||
         parse_u64(argv[identity_index + 1], &expected_inode) != 0) return 2;
     int direct_operation = strcmp(argv[1], "restore-version") != 0;
     int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
-    if (direct_operation) flags |= O_DIRECT | O_SYNC;
+    if (direct_operation && !buffered) flags |= O_DIRECT | O_SYNC;
     int fd = open(argv[2], flags);
     if (fd < 0) return 1;
     struct stat metadata;
@@ -223,17 +229,20 @@ int main(int argc, char **argv) {
     }
     const struct writer_operations operations = {
         .query = query_atomic,
-        .write_atomic = write_atomic,
+        .write_atomic = buffered ? pwrite : write_atomic,
         .synchronize = fsync,
         .read_back = read_back,
     };
     struct writer_capability capability = {0};
-    if (inspect_atomic_capability(fd, &capability, &operations) != 0) {
+    if (buffered) {
+        capability.unit_bytes = DVD_SECTOR_BYTES;
+        capability.memory_alignment = 1;
+    } else if (inspect_atomic_capability(fd, &capability, &operations) != 0) {
         close(fd);
         puts("{\"status\":\"unsupported\"}");
         return 0;
     }
-    if (strcmp(argv[1], "inspect") == 0) {
+    if (inspect) {
         int status = close(fd);
         printf("{\"status\":\"supported\",\"unitBytes\":%u,"
                "\"memoryAlignmentBytes\":%u}\n",

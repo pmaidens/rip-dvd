@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import type { ArchiveJob, DataAccess, OriginalDiscArchiveId, RunningArchiveJob } from "@rip-dvd/data-access";
-import { ARCHIVE_JOB_LEASE_DURATION_MS, DomainInvariantError, DvdInitialSaveFault } from "@rip-dvd/data-access";
+import { ARCHIVE_JOB_LEASE_DURATION_MS, DomainInvariantError, DvdInitialSaveFault, readDvdRecoveryNfsExport } from "@rip-dvd/data-access";
 import {
   ArchiveImageOwnershipError,
   defaultArchiveImageOwnership,
@@ -286,8 +287,16 @@ export async function runDvdInitialArchiveJob(options: SaveOptions & {
     async owned => {
       const identity = publicationOptions(owned);
       await identity.authorizeMutation();
+      const exportIdentity = owned.recoveryScratchPath === undefined ? undefined
+        : readDvdRecoveryNfsExport(owned.recoveryScratchPath, identity.originalDiscArchiveId)?.identity;
+      if (owned.recoveryScratchPath !== undefined && exportIdentity === undefined) {
+        throw new DvdInitialSaveFault("DVD_INITIAL_SAVE_CONSISTENCY_FAULT");
+      }
+      const checkpointSource = exportIdentity === undefined ? undefined : createHash("sha256").update(
+        JSON.stringify([identity.sourceArchiveJobId, identity.imageFingerprint, exportIdentity]),
+      ).digest("hex");
       const proven = await runDvdInitialArchiveBoundaryForArchiveJob({
-        ...options.boundary, signal: owned.signal!,
+        ...options.boundary, checkpointSource, signal: owned.signal!,
         archiveOwnershipDescriptor: owned.archiveOwnershipDescriptor!,
         async authorizeCopy() {
           await identity.authorizeMutation();
