@@ -981,6 +981,7 @@ function summarizeOriginalArchive(
       pauseReason: recovery.pauseReason,
       faultCode: recovery.faultCode,
       speedRequestResult: recovery.speedRequestResult,
+      ...(handoff === null ? {} : { publication: describeDvdRecoveryHandoff(handoff, recovery) }),
       controls,
       sourceContinuityRisk: checkpoint
         ? access.catalog.hasDvdSourceContinuityRisk(recovery, checkpoint.currentManifestRevision)

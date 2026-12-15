@@ -298,6 +298,14 @@ export async function runDvdInitialArchiveJob(options: SaveOptions & {
       const proven = await runDvdInitialArchiveBoundaryForArchiveJob({
         ...options.boundary, checkpointSource, signal: owned.signal!,
         archiveOwnershipDescriptor: owned.archiveOwnershipDescriptor!,
+        onProgress(progress) {
+          owned.signal?.throwIfAborted();
+          owned.assertArchiveOwnership?.();
+          if (progress.copyExtent !== undefined) {
+            owned.access.archiveJobs.renewDvdInitialClaim(owned.claim, progress.copyExtent);
+          }
+          options.boundary.onProgress(progress);
+        },
         async authorizeCopy() {
           await identity.authorizeMutation();
           await options.boundary.authorizeCopy?.(owned.signal!);

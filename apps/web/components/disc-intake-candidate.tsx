@@ -225,7 +225,10 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
         {metric.kind === "source_recovered" ? "Read completeness unavailable" : "Copy progress unavailable"}
       </p>}
       {archive && status.code !== "archive_saved" && status.code !== "recovery_queued" &&
-        <p className={styles.savedArchive}>Original Disc Archive saved</p>}
+        <p className={styles.savedArchive}>{archive.publication
+          ? archive.publication.status === "published" || archive.publication.status === "cleanup_pending"
+            ? "Original Disc Archive published" : "Original Disc Archive staged"
+          : "Original Disc Archive saved"}</p>}
       {insertion.state === "inserted" && archive && (
         <details className={styles.archiveDetails}>
           <summary>Saved archive details</summary>
@@ -236,6 +239,9 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
             <div><dt>Encoding eligibility</dt><dd>{archive.encodingEligibility.state === "selection_specific" ?
               "Check playback bindings in Archive Review" : archive.encodingEligibility.state}</dd></div>
             {insertion.archiveRecovery && <div><dt>Archive Recovery</dt><dd>{insertion.archiveRecovery.status.replaceAll("_", " ")}</dd></div>}
+            {archive.publication && <div><dt>Originals Library publication</dt>
+              <dd>{archive.publication.status.replaceAll("_", " ")}{archive.publication.failureCode && ` · ${archive.publication.failureCode}`}</dd>
+            </div>}
             {insertion.archiveRecovery?.faultCode && <div><dt>Recovery fault</dt>
               <dd>{insertion.archiveRecovery.faultCode.toLowerCase().replaceAll("_", " ")}</dd></div>}
             {metric?.kind === "source_recovered" && metric.percent !== null &&

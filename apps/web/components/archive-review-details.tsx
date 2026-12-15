@@ -501,12 +501,16 @@ export function ArchiveReviewDetails({ id }: { id: string }) {
           <div><dt>Saved source</dt><dd>{review.archive.discKind.toUpperCase()} · {review.archive.format.toUpperCase()}</dd></div>
           <div><dt>Saved</dt><dd><time dateTime={review.archive.savedAt}>{new Date(review.archive.savedAt).toLocaleString()}</time></dd></div>
           <div><dt>Archive Recovery</dt><dd>{review.recovery ? words(review.recovery.status) : "Unrecorded"}</dd></div>
+          {review.archive.publication && <div><dt>Originals Library publication</dt>
+            <dd>{words(review.archive.publication.status)}{review.archive.publication.failureCode && ` · ${review.archive.publication.failureCode}`}</dd>
+          </div>}
           {review.source.continuityRisk && <div><dt>Source-Continuity Risk</dt><dd>Recorded</dd></div>}
         </dl>
         <ArchiveIntegrityDescription {...review.archive} />
         <ArchiveBoundaryDescription boundaryEvidence={review.archive.boundaryEvidence} />
         {review.archive.boundaryEvidenceUnavailable && <p>Recorded archive boundary evidence is unavailable.</p>}
         <div className={styles.controls}>
+          {review.archive.publication && <Link href={`${archiveHref}#archive-recovery-heading`}>Manage Archive Recovery</Link>}
           {review.source.archiveRequestId && <Link href={`/discs/requests/${encodeURIComponent(review.source.archiveRequestId)}`}>Archive Request</Link>}
           {review.source.discInspectionId && <Link href={`/discs/inspections/${encodeURIComponent(review.source.discInspectionId)}`}>Disc Inspection</Link>}
           {review.archive.discKind === "dvd" && <FreshArchiveRequest id={id} activeRequestId={review.source.activeRearchiveRequestId}

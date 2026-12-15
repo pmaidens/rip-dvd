@@ -1,9 +1,10 @@
 "use client";
 
-import type { createApplicationOperations } from "@rip-dvd/application";
+import type { createApplicationOperations, OriginalArchiveSummary } from "@rip-dvd/application";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import { FINISH_RECOVERY_PROMPT } from "../lib/archive-artifact-client";
 import { useDiscIntakeRead, type IntakeRead } from "../lib/use-disc-intake-read";
 import { useRecoverySourceSubmission, type Reconciliation, type Verification } from "../lib/use-recovery-source-submission";
 import { ReadStatus, words } from "./disc-intake-detail-evidence";
@@ -16,6 +17,8 @@ type ReconciliationRead = ReturnType<Operations["inspectDvdRecoveryReconciliatio
 type ConfirmationInputs = NonNullable<ConfirmationRead["action"]["expectedInputs"]>;
 type Mutation = ReturnType<typeof useRecoverySourceSubmission>;
 type Operation = Parameters<Mutation["submit"]>[0];
+type ArchiveRecoverySummary = NonNullable<OriginalArchiveSummary["recovery"]>;
+type FinishAction = Extract<ArchiveRecoverySummary["availableActions"][number], { name: "finish" }>;
 
 function Reasons({ reasons }: { reasons: readonly { code: string; message: string }[] }) {
   if (reasons.length === 0) return null;
@@ -202,6 +205,7 @@ const operationLabel = {
   verification: "DVD Disc Verification",
   confirmation: "Operator Disc Confirmation",
   reconciliation: "checkpoint reconciliation",
+  finish: "Finish",
 };
 
 function OperationFeedback({ operation, mutation }: { operation: Operation; mutation: Mutation }) {
@@ -220,6 +224,7 @@ function OperationFeedback({ operation, mutation }: { operation: Operation; muta
         <p>{operationLabel[operation]} was not accepted. {operation === "confirmation" && "Review the current evidence before confirming again."}</p>
         <ul>{result.messages.map((message) => <li key={message}>{message}</li>)}</ul>
       </>}
+      {receipt && operation === "finish" && <p>Finish accepted.</p>}
       {receipt && "verification" in receipt && <p>DVD Disc Verification accepted. Verification ID {receipt.verification.id}.</p>}
       {receipt && "confirmation" in receipt && <p>Operator Disc Confirmation recorded. Confirmation ID {receipt.confirmation.id}.</p>}
       {receipt && "reconciliation" in receipt && <p>Checkpoint reconciliation accepted. Reconciliation ID {receipt.reconciliation.id}.</p>}
@@ -233,7 +238,7 @@ function OperationFeedback({ operation, mutation }: { operation: Operation; muta
 }
 
 export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRevision, onSettled, inspectionDetails,
-  competingRequestPending, onPendingChange }: {
+  competingRequestPending, onPendingChange, publication, finishAction, lastKnown }: {
   archiveId: string;
   recoveryId: string;
   label: string;
@@ -242,6 +247,9 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   inspectionDetails(id: string): string;
   competingRequestPending: boolean;
   onPendingChange(pending: boolean): void;
+  publication: ArchiveRecoverySummary["publication"];
+  finishAction: FinishAction | undefined;
+  lastKnown: boolean;
 }) {
   const url = `/api/archive-recoveries/${encodeURIComponent(recoveryId)}`;
   const polling = { intervalMs: 3000, binding: String(refreshRevision) };
@@ -274,6 +282,9 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
   const reviewChange = reviewChanged ?? evidenceChange;
   const result = mutation.result;
   const receipt = result?.state === "recorded" ? result.receipt : null;
+  const finishRecorded = result?.state === "recorded" && result.operation === "finish";
+  const finishInputs = !lastKnown && !finishRecorded && finishAction?.available && finishAction.expectedInputs;
+  const publicationStatus = finishRecorded && publication?.status === "recovering" ? "pending" : publication?.status;
   const observedVerification = verification.value?.verification;
   const verificationReceipt = receipt && "verification" in receipt ? receipt.verification : null;
   const newVerification = verificationReceipt && (!observedVerification ||
@@ -298,6 +309,17 @@ export function RecoverySourceActions({ archiveId, recoveryId, label, refreshRev
 
   return <>
     {competingRequestPending && <p role="status">Another Recovery request is awaiting confirmation.</p>}
+    {publication && publicationStatus && <section className={styles.sourceSection} aria-labelledby="archive-publication-heading">
+      <h3 id="archive-publication-heading">Originals Library publication</h3>
+      <p className={styles.outcome} role="status">{lastKnown && !finishRecorded && "Last known · "}{words(publicationStatus)}</p>
+      {publication.failureCode && <p>{publication.failureCode}</p>}
+      {finishAction && <button type="button" aria-disabled={!finishInputs || blocked} onClick={() => {
+        if (finishInputs && !blocked && window.confirm(FINISH_RECOVERY_PROMPT)) mutation.submit("finish", finishInputs);
+      }}>Finish and publish with remaining gaps</button>}
+      <OperationFeedback operation="finish" mutation={mutation} />
+      {!finishRecorded && <Reasons reasons={finishAction?.blockingReasons ?? []} />}
+    </section>}
+
     <section className={styles.sourceSection} aria-labelledby="disc-verification-heading">
       <h3 id="disc-verification-heading" ref={verificationHeading} tabIndex={-1}>DVD Disc Verification</h3>
       <SpecialistReadStatus read={verification} heading={verificationHeading} label="DVD Disc Verification" />

@@ -1005,7 +1005,11 @@ it("holds exclusion and waits for the initial helper to close before transferrin
     authorizeMutation() { expect(excluded).toBe(true); },
     structuralChecker: passingStructuralChecker,
     boundary: { ...f.boundary, runner: {
-      copyInitial: f.boundary.runner.copyInitial,
+      async copyInitial(input) {
+        const result = await f.boundary.runner.copyInitial(input);
+        input.onBytesCopied(f.boundary.sizeBytes / 2);
+        return result;
+      },
       async waitForInactive() { reportWaiting(); await writerClosed; },
     } },
   });
@@ -1013,7 +1017,10 @@ it("holds exclusion and waits for the initial helper to close before transferrin
     await waiting;
     expect(excluded).toBe(true);
     expect(f.access.catalog.listOriginalDiscArchives()).toEqual([]);
-    expect(f.access.archiveJobs.find(f.claim.id)?.status).toBe("running");
+    expect(f.access.archiveJobs.find(f.claim.id)).toMatchObject({
+      status: "running",
+      copyExtent: { processedBytes: f.boundary.sizeBytes / 2, requestedBytes: f.boundary.sizeBytes },
+    });
     releaseWriter();
     const saved = await saving;
     expect(saved.status).toBe("completed");

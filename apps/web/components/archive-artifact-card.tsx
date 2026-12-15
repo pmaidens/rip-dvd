@@ -11,6 +11,7 @@ import { displayTerm } from "../lib/display-term";
 import { countLabel, formatDuration } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import {
+  FINISH_RECOVERY_PROMPT,
   requestArchiveArtifact,
   requestArchiveArtifactAction,
 } from "../lib/archive-artifact-client";
@@ -140,9 +141,7 @@ export function ArchiveArtifactCard({
     ) {
       return;
     }
-    if (name === "finish" && !window.confirm(
-      "Publish this DVD with the remaining gaps recorded in its recovery evidence?",
-    )) return;
+    if (name === "finish" && !window.confirm(FINISH_RECOVERY_PROMPT)) return;
     const key = `${name}:${speedMode ?? "default"}`;
     const mutationKey = mutationKeys.current.get(key) ?? createMutationKey();
     mutationKeys.current.set(key, mutationKey);

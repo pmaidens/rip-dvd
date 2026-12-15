@@ -7,8 +7,8 @@ type Operations = ReturnType<typeof createApplicationOperations>;
 export type Verification = NonNullable<Awaited<ReturnType<Operations["inspectDvdDiscVerification"]>>["verification"]>;
 export type Reconciliation = NonNullable<ReturnType<Operations["inspectDvdRecoveryReconciliation"]>["reconciliation"]>;
 
-type Operation = "verification" | "confirmation" | "reconciliation";
-type Receipt = Awaited<ReturnType<Operations["verifyDisc"] | Operations["confirmDisc"] | Operations["reconcileDvdRecovery"]>>;
+type Operation = "verification" | "confirmation" | "reconciliation" | "finish";
+type Receipt = Awaited<ReturnType<Operations["verifyDisc"] | Operations["confirmDisc"] | Operations["reconcileDvdRecovery"] | Operations["finishDvdRecovery"]>>;
 type Submission = { operation: Operation; body: string };
 type Result =
   | { state: "sending" | "uncertain"; submission: Submission }
@@ -25,7 +25,7 @@ function savedSubmission(storageKey: string): Submission | null {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
     if (saved !== null && typeof saved.body === "string" &&
-      (saved.operation === "verification" || saved.operation === "confirmation" || saved.operation === "reconciliation")) {
+      (saved.operation === "verification" || saved.operation === "confirmation" || saved.operation === "reconciliation" || saved.operation === "finish")) {
       return saved;
     }
   } catch {
@@ -107,9 +107,17 @@ export function useRecoverySourceSubmission(recoveryId: string, reload: () => vo
         forgetSubmission(storageKey, submission);
         setResult({ state: "rejected", operation: submission.operation, messages });
       } else {
-        const record = body?.[submission.operation];
-        if (typeof record?.id !== "string" || record.archiveRecoveryId !== recoveryId) {
-          throw new Error("Recovery source receipt unavailable");
+        if (submission.operation === "finish") {
+          const expected = JSON.parse(submission.body);
+          if (body?.status !== "requested" || body.archiveRecoveryId !== recoveryId ||
+              body.attemptId !== expected.attemptId || body.checkpointDigest !== expected.checkpointDigest) {
+            throw new Error("Archive Recovery Finish receipt unavailable");
+          }
+        } else {
+          const record = body?.[submission.operation];
+          if (typeof record?.id !== "string" || record.archiveRecoveryId !== recoveryId) {
+            throw new Error("Recovery source receipt unavailable");
+          }
         }
         forgetSubmission(storageKey, submission);
         setResult({ state: "recorded", operation: submission.operation, receipt: body });

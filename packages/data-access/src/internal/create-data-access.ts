@@ -361,6 +361,7 @@ import type {
   ArchiveJobListOptions,
   ArchiveJobStatus,
   ArchiveJobProgress,
+  ArchiveCopyExtent,
   ArchiveRecovery,
   ArchiveRecoveryAttemptId,
   ArchiveRecoveryClaimToken,
@@ -1854,6 +1855,10 @@ export function createDataAccessInternal(
     select 1
     from sqlite_schema
     where type = 'table' and name = 'dvd_archive_evidence_headers'
+  `).get() !== undefined;
+  const hasDvdRecoveryHandoffSchema = sqlite.prepare(`
+    select 1 from sqlite_schema
+    where type = 'table' and name = 'dvd_recovery_handoffs'
   `).get() !== undefined;
   const dvdRecoveryEvidenceEncodingGateClosed =
     hasDvdRecoveryEvidenceSchema &&
@@ -9391,11 +9396,23 @@ export function createDataAccessInternal(
     return preflight;
   }
 
-  function updateDvdInitialClaim(claim: RunningArchiveJob, workerId?: string): RunningArchiveJob {
+  function updateDvdInitialClaim(
+    claim: RunningArchiveJob,
+    workerId?: string,
+    copyExtent?: ArchiveCopyExtent,
+  ): RunningArchiveJob {
+    if (copyExtent) {
+      requirePositiveSafeInteger(copyExtent.requestedBytes, "DVD initial copy extent");
+      if (!Number.isSafeInteger(copyExtent.processedBytes) ||
+          copyExtent.processedBytes < 0 || copyExtent.processedBytes > copyExtent.requestedBytes) {
+        throw new DomainInvariantError("DVD initial copy progress is invalid.");
+      }
+    }
     const timestamp = now();
     const expiredBefore = new Date(timestamp.getTime() - ARCHIVE_JOB_LEASE_DURATION_MS);
     const renewed = database.update(archiveJobs).set({
       updatedAt: timestamp,
+      ...(copyExtent === undefined ? {} : { copyExtent }),
       ...(workerId === undefined ? {} : {
         claimToken: newId<ArchiveJobClaimToken>(), claimedBy: workerId, claimedAt: timestamp,
       }),
@@ -13407,6 +13424,7 @@ export function createDataAccessInternal(
     },
     dvdRecoveryHandoffs: {
       find(id) {
+        if (!hasDvdRecoveryHandoffSchema) return null;
         return database.select().from(dvdRecoveryHandoffs)
           .where(eq(dvdRecoveryHandoffs.originalDiscArchiveId, id)).get() ?? null;
       },
@@ -18975,6 +18993,13 @@ export function createDataAccessInternal(
             or(ne(dvdDiscVerifications.status, "completed"), ne(dvdDiscVerifications.outcome, "match")),
           ));
 
+        const retainedHandoff = hasDvdRecoveryHandoffSchema ? exists(
+          database.select({ id: dvdRecoveryHandoffs.originalDiscArchiveId })
+            .from(dvdRecoveryHandoffs).where(and(
+              eq(dvdRecoveryHandoffs.originalDiscArchiveId, originalDiscArchives.id),
+              eq(dvdRecoveryHandoffs.cleanupComplete, false),
+            )),
+        ) : undefined;
         // An absent healthy, settled archive is history. Screen it using the
         // current pointers, durable work and indexed provenance before asking
         // the application to validate evidence or load work records.
@@ -18994,6 +19019,7 @@ export function createDataAccessInternal(
               ne(dvdArchiveEvidenceManifests.revision, dvdArchiveEvidenceHeaders.currentManifestRevision),
               ne(dvdArchiveEvidenceManifests.acceptedEndLbaExclusive, dvdArchiveEvidenceHeaders.acceptedEndLbaExclusive),
               notInArray(archiveRecoveries.status, ["stopped", "completed"]),
+              retainedHandoff,
               sql`case when json_valid(${dvdArchiveEvidenceManifests.unrecoveredSourceRanges})
                 then json_type(${dvdArchiveEvidenceManifests.unrecoveredSourceRanges}) <> 'array'
                   or json_array_length(${dvdArchiveEvidenceManifests.unrecoveredSourceRanges}) > 0
@@ -24780,8 +24806,8 @@ export function createDataAccessInternal(
         return scratchReservation === undefined ? start() : withDurableHandoffCommit(start);
       },
 
-      renewDvdInitialClaim(claim) {
-        return updateDvdInitialClaim(claim);
+      renewDvdInitialClaim(claim, copyExtent) {
+        return updateDvdInitialClaim(claim, undefined, copyExtent);
       },
 
       reclaimDvdInitialSave(claim, workerId) {

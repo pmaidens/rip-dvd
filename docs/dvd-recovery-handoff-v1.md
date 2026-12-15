@@ -13,8 +13,15 @@ rip-dvd archive-recovery finish <recovery-id> --key <uuid> \
   --attempt-id <attempt-id> --checkpoint-digest <sha256>
 ```
 
-The same action is available on the archive artifact card. Inspect Archive
-Recovery to see publication and cleanup status. The archive-saved notification
+Start in **Disc intake** to follow the first pass. Open **View Original Disc
+Archive** to stop or resume Recovery, check the disc, or review the recorded
+checkpoint. Under **Originals Library publication**, use **Finish and publish
+with remaining gaps** when you are done retrying. The same section shows a
+queued publication, a retry, cleanup, or the final Published state.
+
+After ejecting the disc, reopen unresolved Recovery and pending publication
+from **Previous discs**. From **Archive Review**, choose **Manage Archive
+Recovery** to open the same archive details. The archive-saved notification
 is queued in the final publication transaction.
 
 ## Storage and restart

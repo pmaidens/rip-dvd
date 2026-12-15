@@ -2685,7 +2685,7 @@ export interface DvdRecoveryAccess {
 export interface ArchiveJobAccess {
   /** Marked-only lease operations. Neither admits a new job. Reclaim requires
    * archive exclusion and proven native-writer inactivity at the workflow. */
-  renewDvdInitialClaim(claim: RunningArchiveJob): RunningArchiveJob;
+  renewDvdInitialClaim(claim: RunningArchiveJob, copyExtent?: ArchiveCopyExtent): RunningArchiveJob;
   reclaimDvdInitialSave(claim: RunningArchiveJob, workerId: string): RunningArchiveJob;
   /** Dormant marked-job save. Does not admit or start new-format jobs. */
   publishDvdInitial(claim: RunningArchiveJob, input: DvdInitialArchiveSave): ArchiveJob;

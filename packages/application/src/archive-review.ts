@@ -1,3 +1,4 @@
+import { describeDvdRecoveryHandoff } from "./dvd-recovery-handoff.js";
 import {
   archiveBoundaryEvidenceFromRecord,
   archiveReviewSourceRevision,
@@ -176,6 +177,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
     const archive = requireArchive(snapshot, id);
     const source = readSource(snapshot, archive);
     const { header, expected, recovery, checkpointAvailability } = source;
+    const handoff = snapshot.dvdRecoveryHandoffs?.find(id) ?? null;
     const checkpoint = expected.checkpoint;
     const { job } = source;
     const label = snapshot.catalog.listDetectedDiscVolumeLabels([archive.detectedDiscId]).get(archive.detectedDiscId) ?? null;
@@ -208,6 +210,7 @@ export function readArchiveReview(access: DataAccess, archiveId: string, params 
       archive: { id, label, discKind: archive.discKind, format: archive.archiveFormat,
         savedAt: archive.archivedAt.toISOString(), integrity: evidenceUnavailable ? "unknown" : physical.integrity,
         sizeBytes: archive.sizeBytes, boundaryEvidence: boundary?.evidence ?? null, boundaryEvidenceUnavailable: boundary === null,
+        ...(handoff === null ? {} : { publication: describeDvdRecoveryHandoff(handoff, recovery) }),
         badSectorCount: evidenceUnavailable ? null : physical.badSectorCount,
         badAreaCount: evidenceUnavailable ? null : physical.badAreaCount,
         badSectorRanges: !evidenceUnavailable && physical.integrity === "watchable_salvage" &&
