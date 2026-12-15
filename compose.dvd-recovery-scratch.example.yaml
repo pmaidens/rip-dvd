@@ -1,0 +1,27 @@
+# Supply alongside compose.yaml after the DVD recovery rollout is qualified.
+# This bind must expose the root of a dedicated local ext filesystem.
+x-dvd-recovery-scratch: &dvd-recovery-scratch
+  type: bind
+  source: ${RIP_DVD_RECOVERY_SCRATCH_HOST_PATH:?Set the dedicated DVD recovery scratch mount}
+  target: /dvd-recovery-scratch
+  bind:
+    create_host_path: false
+
+services:
+  archive-worker:
+    environment:
+      RIP_DVD_RECOVERY_SCRATCH_PATH: /dvd-recovery-scratch
+    volumes:
+      - *dvd-recovery-scratch
+  encode-worker:
+    volumes:
+      - <<: *dvd-recovery-scratch
+        read_only: true
+  web:
+    volumes:
+      - <<: *dvd-recovery-scratch
+        read_only: true
+  operator-cli:
+    volumes:
+      - <<: *dvd-recovery-scratch
+        read_only: true

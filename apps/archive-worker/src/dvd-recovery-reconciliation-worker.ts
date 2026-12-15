@@ -1,3 +1,4 @@
+import { checkDvdRecoveryScratch, DvdScratchFault, type PinnedDvdRecoveryScratch } from "./dvd-recovery-scratch.js";
 import type { DataAccess } from "@rip-dvd/data-access";
 import type { ArchiveImageOwnership } from "@rip-dvd/worker-runtime";
 
@@ -13,6 +14,7 @@ export async function pollDvdRecoveryReconciliation(input: {
   workerExecutionId: string;
   signal?: AbortSignal;
   archiveImageOwnership?: ArchiveImageOwnership;
+  recoveryScratch?: PinnedDvdRecoveryScratch | null;
   reconcile?: typeof reconcileDvdRecoveryCheckpoint;
 }): Promise<boolean> {
   input.access.dvdRecoveryReconciliations.recoverExpiredClaims();
@@ -39,9 +41,13 @@ export async function pollDvdRecoveryReconciliation(input: {
   }, 5_000);
   try {
     const reconcile = input.reconcile ?? reconcileDvdRecoveryCheckpoint;
+    const handoff = input.access.dvdRecoveryHandoffs.find(claim.originalDiscArchiveId);
+    const writePath = handoff?.scratchPath ?? input.originalsLibraryPath;
+    const storage = handoff === null && input.recoveryScratch === undefined ? { originalsLibraryPath: writePath }
+      : checkDvdRecoveryScratch(input.recoveryScratch ?? null, writePath, claim.originalDiscArchiveId);
     const result = await reconcile({
       access: input.access,
-      originalsLibraryPath: input.originalsLibraryPath,
+      ...storage,
       originalDiscArchiveId: claim.originalDiscArchiveId,
       signal: input.signal,
       archiveImageOwnership: input.archiveImageOwnership,
@@ -59,7 +65,7 @@ export async function pollDvdRecoveryReconciliation(input: {
     }
     const failureCode = error instanceof DvdRecoveryReconciliationFault
       ? error.code
-      : "CONSISTENCY_FAULT";
+      : error instanceof DvdScratchFault ? "STORAGE_UNSUPPORTED" : "CONSISTENCY_FAULT";
     input.access.dvdRecoveryReconciliations.fail(claim, failureCode);
   } finally {
     clearInterval(heartbeat);
@@ -74,6 +80,7 @@ export async function runDvdRecoveryReconciliationWorker(input: {
   intervalMs: number;
   log(message: string): void;
   signal: AbortSignal;
+  recoveryScratch?: PinnedDvdRecoveryScratch | null;
   workerExecutionId: string;
 }): Promise<void> {
   await runDurableWorkPoller({

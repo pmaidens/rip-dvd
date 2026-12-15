@@ -5,6 +5,10 @@ write, the Archive Worker must prove the configured Originals Library meets the
 versioned `dvd-recovery-storage-preflight-v1` contract. New-format admission
 remains closed. This decision adds the dormant storage gate only.
 
+The [DVD recovery handoff](../dvd-recovery-handoff-v1.md) moves the working image
+and this preflight to dedicated local scratch when configured. The final NFS
+Originals Library receives the verified settled image and its recovery evidence.
+
 The production provider is `linux-rwf-atomic-v1`. It requires the kernel's
 per-file `STATX_WRITE_ATOMIC` and direct-I/O alignment capabilities and probes
 an overwrite through `O_DIRECT`, `O_SYNC`, and `pwritev2(RWF_ATOMIC | RWF_SYNC)`.

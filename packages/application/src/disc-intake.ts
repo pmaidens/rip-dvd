@@ -27,6 +27,7 @@ import {
 import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
 import { readCachedDiscOutcomeArtwork } from "./disc-artwork.js";
 import { describeInspectionDiscRecord } from "./disc-record.js";
+import { dvdRecoveryFinished, DVD_RECOVERY_FINISHED_REASON } from "./dvd-recovery-handoff.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
 import {
   archivingMetric, inspectionCondition, intakeConditions, intakePresentation,
@@ -156,7 +157,10 @@ function readArchive(
     passAttempted: passAttempted(recovery),
   } : null;
   function readControls() {
-    return recovery ? readArchiveRecoveryControls(access, recovery, header, reconciliation) : null;
+    if (!recovery) return null;
+    const handoff = access.dvdRecoveryHandoffs?.find(recovery.originalDiscArchiveId) ?? null;
+    return readArchiveRecoveryControls(access, recovery, header, reconciliation,
+      dvdRecoveryFinished(handoff) ? [DVD_RECOVERY_FINISHED_REASON] : []);
   }
 
   // A running pass can advance the durable checkpoint without changing lifecycle state.

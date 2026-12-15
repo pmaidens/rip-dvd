@@ -100,15 +100,15 @@ take an image lock. Title Damage
 Assessment and Damage Preview must use the same shared interval when they gain
 image-reading implementations.
 
-The only declared production storage setup is a local Linux ext filesystem,
-which is one filesystem class recognized by the `linux-rwf-atomic-v1`
-provider from ADR 0007. Ownership classifies the actual archive image when it
+The only declared production storage for the ownership authority and mutable
+archive images is a local Linux ext filesystem, which is one filesystem class
+recognized by the `linux-rwf-atomic-v1` provider from ADR 0007. Ownership classifies the actual archive image when it
 exists, the nearest existing ancestor of a known staging or destination path,
 the Originals Library root, and the durable ownership authority beside the
 database, including the actual ownership directory and lock file. It rechecks
 those live classifications throughout every interval. A network or unknown
-filesystem used for staging or publication, mounted below a local library
-root, or used for ownership authority therefore still fails closed.
+filesystem used for mutable images or their staging, mounted below a local
+library root, or used for ownership authority therefore still fails closed.
 The separate recovery preflight remains responsible for proving atomic
 mutation and durability. XFS, Btrfs, other production platforms, and network
 filesystems remain unsupported by this ownership contract until their process
@@ -126,3 +126,11 @@ the image. An unlocked descriptor is rejected, even when another descriptor
 holds a conflicting lock, and lock loss stops later writes. The prior helper
 operation is rejected. This keeps legacy or unowned helper entry points from
 writing a new-format archive image.
+
+The DVD recovery handoff holds the same exclusive writer interval on local
+scratch while it copies a settled image to the final NFS library. The
+publisher checks the currently mounted NFS root and the filesystem identity
+of the evidence directory, staging file and final image before each commit
+step. A sealed archive read keeps its ownership interval on scratch and
+validates the final inode against the checkpoint binding recorded in SQLite.
+The final NFS inode has no Recovery writer.

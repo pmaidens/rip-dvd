@@ -2615,7 +2615,38 @@ export interface EncodingProfileAccess {
 }
 
 /** Revision 1 projection accepted only after durable filesystem reconciliation. */
+export interface DvdRecoveryHandoff {
+  originalDiscArchiveId: OriginalDiscArchiveId;
+  scratchPath: string;
+  finishKey: string | null;
+  finishAttemptId: string | null;
+  finishCheckpointDigest: string | null;
+  bindingDigest: string | null;
+  cleanupComplete: boolean;
+  failureCode: string | null;
+}
+
+export interface DvdRecoveryHandoffAccess {
+  find(id: OriginalDiscArchiveId): DvdRecoveryHandoff | null;
+  listRetained(): DvdRecoveryHandoff[];
+  requestFinish(input: {
+    mutationKey: string;
+    recoveryId: ArchiveRecoveryId;
+    attemptId: string;
+    checkpointDigest: string;
+  }): DvdRecoveryHandoff;
+  commit(input: {
+    id: OriginalDiscArchiveId;
+    checkpointDigest: string;
+    archivePath: string;
+    bindingDigest: string;
+  }): void;
+  recordFailure(id: OriginalDiscArchiveId, code: string): void;
+  completeCleanup(id: OriginalDiscArchiveId, bindingDigest: string): void;
+}
+
 export interface DvdInitialArchiveSave {
+  recoveryScratchPath?: string;
   archivePath: string;
   boundaryEvidence: ArchiveBoundaryEvidence;
   manifest: import("./dvd-archive-evidence-digests.js").DvdArchiveEvidenceManifestDigestInput &
@@ -2671,6 +2702,7 @@ export interface ArchiveJobAccess {
   startForInspection(
     inspectionId: DiscInspectionId,
     workerId: string,
+    scratchReservation?: { jobId: ArchiveJobId; archiveRequestId: ArchiveRequestId },
   ): RunningArchiveJob | null;
   renewClaim(claim: RunningArchiveJob): RunningArchiveJob;
   recoverExpiredClaims(): ArchiveJob[];
@@ -3394,6 +3426,7 @@ export type SnapshotCatalogAccess = Pick<
 >;
 
 export interface ConsistentReadAccess {
+  readonly dvdRecoveryHandoffs: Pick<DvdRecoveryHandoffAccess, "find">;
   readonly savedDvdRescue: Pick<DataAccess["savedDvdRescue"],
     "read" | "present" | "playbackLayout" | "readCurrentDecisions" | "withdrawalWork" | "withdrawnAcceptanceIds">;
   readonly archiveReviewCompletion: Pick<DataAccess["archiveReviewCompletion"], "read">;
@@ -3589,6 +3622,7 @@ export interface DataAccess {
   readonly dvdStructuralAssessments: DvdStructuralAssessmentAccess;
   readonly dvdTitleDamageAssessments: DvdTitleDamageAssessmentAccess;
   readonly dvdRecoveryStorage: DvdRecoveryStorageAccess;
+  readonly dvdRecoveryHandoffs: DvdRecoveryHandoffAccess;
   readonly dvdRecoveryReconciliations: DvdRecoveryReconciliationAccess;
   readonly dvdDiscVerifications: DvdDiscVerificationAccess;
   readonly dvdDiscConfirmations: DvdDiscConfirmationAccess;
