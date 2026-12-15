@@ -2,7 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  appendFileSync,
   closeSync,
+  ftruncateSync,
   constants,
   existsSync,
   openSync,
@@ -13,6 +15,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 
 const executable = "/usr/local/bin/rip-dvd-dvdcss-reader";
@@ -618,6 +621,64 @@ function runTestInitialCopy(
     { encoding: "utf8" },
   );
   return { ...result, outputPath };
+}
+
+// Kill an actual reader after it has written beyond a durable checkpoint.
+{
+  const restartSource = "/tmp/rip-dvd-checkpoint-source.img";
+  const restartImage = prepareOutput("/tmp/rip-dvd-checkpoint-restart.img");
+  const restartCheckpoint = restartImage + ".checkpoint";
+  const checkpointBytes = 64 * 1024 * 1024;
+  const restartSize = checkpointBytes + 2 * 1024 * 1024;
+  const expectedResumeLba = Math.ceil(checkpointBytes / (31 * 2_048)) * 31;
+  const restartArgs = [
+    "initial-copy-test", restartSource, restartImage, String(restartSize),
+    "none", "0", "valid", "a".repeat(64),
+  ];
+  const prefixSentinelOffset = 31 * 2_048;
+  const restartDescriptor = openSync(restartSource, "w");
+  ftruncateSync(restartDescriptor, restartSize);
+  writeSync(restartDescriptor, Buffer.from([0x42]), 0, 1, prefixSentinelOffset);
+  closeSync(restartDescriptor);
+  const reader = spawn(testExecutable,
+    [...restartArgs.slice(0, 4), rawCompletionFault(5, "always", fixedMediumSense(5)),
+      "1", ...restartArgs.slice(6)],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  let interrupted = false;
+  reader.stderr.on("data", () => {
+    if (existsSync(restartImage) &&
+        statSync(restartImage).size > expectedResumeLba * 2_048 &&
+        statSync(restartImage).size < restartSize && !interrupted) {
+      interrupted = reader.kill("SIGKILL");
+    }
+  });
+  const [, restartSignal] = await once(reader, "close");
+  if (!interrupted || restartSignal !== "SIGKILL" || !existsSync(restartCheckpoint)) {
+    throw new Error("The initial reader did not stop beyond a durable checkpoint");
+  }
+  const changedDisc = openSync(restartSource, "r+");
+  writeSync(changedDisc, Buffer.from([0x24]), 0, 1, prefixSentinelOffset);
+  closeSync(changedDisc);
+  appendFileSync(restartImage, Buffer.from("uncommitted tail"));
+  const resumed = spawnSync(testExecutable, restartArgs, { encoding: "utf8" });
+  const resumedImage = readFileSync(restartImage);
+  if (resumed.status !== 0 || testReads(resumed.stderr)[0]?.lba !== expectedResumeLba ||
+      resumedImage.byteLength !== restartSize || resumedImage[prefixSentinelOffset] !== 0x42 ||
+      resumedImage.subarray(checkpointBytes).some((byte) => byte !== 0) ||
+      initialCopyResult(resumed.stderr).skippedSectorCount !== 31 ||
+      initialCopyResult(resumed.stderr).diagnostics[0]?.informationLba !== 5) {
+    throw new Error(`The initial reader did not resume its verified prefix: ${resumed.stderr}`);
+  }
+  const changedImage = openSync(restartImage, "r+");
+  writeSync(changedImage, Buffer.from([0xff]), 0, 1, 0);
+  closeSync(changedImage);
+  const rejected = spawnSync(testExecutable, restartArgs, { encoding: "utf8" });
+  if (rejected.status === 0 || !rejected.stderr.includes("checkpoint could not be verified") ||
+      testReads(rejected.stderr).length !== 0) {
+    throw new Error("The initial reader attempted to resume a corrupt prefix");
+  }
+  for (const path of [restartSource, restartImage, restartCheckpoint]) rmSync(path);
 }
 
 function runTestCopyWithDeclaredSectors(name, faults, declaredSectorCount) {

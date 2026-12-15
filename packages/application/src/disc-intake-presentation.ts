@@ -7,7 +7,9 @@ import type {
   DvdArchiveEvidenceHeader,
   DvdDiscVerification,
 } from "@rip-dvd/data-access";
+import { archiveJobProgressPhase } from "./archive-job-timing.js";
 import { assessArchiveProgress } from "./archive-progress-health.js";
+import type { describeDvdRecoveryHandoff } from "./dvd-recovery-handoff.js";
 
 type Tone = "neutral" | "active" | "saved" | "fault";
 type Condition = {
@@ -29,6 +31,8 @@ export const intakeConditions = {
   unknown: condition("insertion_unknown", "Insertion not yet observed", "neutral"),
   ready: condition("ready_to_archive", "Ready to archive", "neutral"),
   saved: condition("archive_saved", "Archive saved", "saved"),
+  staged: condition("archive_staged", "Archive staged", "saved"),
+  recoveryStoppedForFinish: condition("recovery_stopped_for_finish", "Recovery stopped. Review remaining gaps.", "active", { attention: true }),
   associationFault: condition("association_unavailable", "Archive association unavailable", "fault", { attention: true }),
   checkpointFault: condition("checkpoint_unavailable", "Archive checkpoint unavailable", "fault", { attention: true }),
   recoveryStateFault: condition("recovery_unavailable", "Archive Recovery unavailable", "fault", { attention: true }),
@@ -97,9 +101,9 @@ export function requestConditions(
       const cancelling = request.status === "cancellation_requested";
       const runningJob = latestJob?.status === "running" ? latestJob : null;
       const label = cancelling ? "Cancelling archive" :
-        runningJob ? jobPhaseLabels[runningJob.progressPhase] : "Archive Request running";
+        runningJob ? jobPhaseLabels[archiveJobProgressPhase(runningJob)] : "Archive Request running";
       const activity = condition(cancelling ? "archive_cancelling" : "archiving", label, "active", { active: true });
-      if (!cancelling && runningJob && assessArchiveProgress(runningJob, observedAt).status === "not_advancing") {
+      if (!cancelling && runningJob?.evidenceFormat === null && assessArchiveProgress(runningJob, observedAt).status === "not_advancing") {
         return [activity, condition("archive_not_advancing", "Not advancing", "active", { attention: true })];
       }
       return [activity];
@@ -153,6 +157,16 @@ export function recoveryConditions(
   }
   const verificationStatus = verificationCondition(verification);
   return verificationStatus ? [verificationStatus, ...conditions] : conditions;
+}
+
+export function publicationCondition(publication: ReturnType<typeof describeDvdRecoveryHandoff>): Condition | null {
+  switch (publication.status) {
+    case "recovering": return null;
+    case "pending": return condition("archive_publication_pending", "Publication pending", "active");
+    case "retry_pending": return condition("archive_publication_retry", "Publication awaiting retry", "fault", { attention: true });
+    case "cleanup_pending": return condition("archive_publication_cleanup", "Archive published. Cleanup pending.", "active");
+    case "published": return condition("archive_published", "Archive published", "saved");
+  }
 }
 
 export function verificationCondition(verification: DvdDiscVerification | null): Condition | null {

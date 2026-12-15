@@ -1,3 +1,4 @@
+import { dvdCheckpointImageIdentity } from "@rip-dvd/data-access";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 
@@ -81,7 +82,7 @@ export async function createInitialDvdSourceSampleManifest(input: {
       !named.isFile() ||
       opened.dev !== named.dev ||
       opened.ino !== named.ino ||
-      `${opened.dev}:${opened.ino}` !== input.image.filesystemIdentity ||
+      dvdCheckpointImageIdentity(input.imagePath, opened) !== input.image.filesystemIdentity ||
       opened.size !== BigInt(input.image.sizeBytes) ||
       opened.mtimeNs.toString() !== input.image.mtimeNs ||
       named.size !== opened.size ||

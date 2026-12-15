@@ -10,6 +10,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  statfsSync,
   readSync,
   realpathSync,
   writeSync,
@@ -22,7 +23,7 @@ import {
   rename,
   unlink,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 
 import {
   inspectLinuxStorage,
@@ -105,7 +106,7 @@ interface OwnershipRequest<Result> {
 export interface ArchiveImageOwnership {
   inspect(input: {
     archiveId: string;
-    imagePath: string;
+    imagePath: string | null;
     originalsLibraryPath: string;
   }): ArchiveImageOwnershipInspection;
   withInitialPublicationWriter<Result>(
@@ -273,16 +274,14 @@ function ownershipStoragePathsAreSupported(
   additionalImagePaths: readonly string[] = [],
   ownershipPaths: readonly string[] = [],
 ): boolean {
-  const paths = new Set([
-    root,
-    authorityRoot,
-    resolveStorageProbePath(root, imagePath),
-    ...additionalImagePaths.map((path) => resolveStorageProbePath(root, path)),
-    ...ownershipPaths.map((path) => resolveStorageProbePath(root, path)),
-  ]);
-  return [...paths].every((path) =>
-    ownershipStorageIsSupported(inspectStorage(path))
-  );
+  if (!ownershipStorageIsSupported(inspectStorage(authorityRoot))) return false;
+  const nfsStage = basename(root) === ".dvd-staging" && inspectStorage(root).filesystemType === "nfs";
+  return [root, ...ownershipPaths, ...(imagePath === null ? [] : [imagePath]), ...additionalImagePaths].every(path => {
+    const resolved = resolveStorageProbePath(root, path);
+    const storage = inspectStorage(resolved);
+    return ownershipStorageIsSupported(storage) ||
+      (nfsStage && storage.filesystemType === "nfs" && (resolved === root || resolved.startsWith(root + sep)));
+  });
 }
 
 function configuredAuthorityRoot(
@@ -400,7 +399,7 @@ async function pathsFor(
 function pathsForSync(
   originalsLibraryPath: string,
   archiveId: string,
-  imagePath: string,
+  imagePath: string | null,
   authorityRootPath: string | undefined,
   inspectStorage: (path: string) => LinuxStorageInspection,
 ): OwnershipPaths | null {
@@ -1044,7 +1043,11 @@ function currentNamespaceIdentity(paths: OwnershipPaths): NamespaceIdentityRecor
     version: ARCHIVE_IMAGE_OWNERSHIP_VERSION,
     authorityRootDevice: authorityRoot.dev.toString(),
     authorityRootInode: authorityRoot.ino.toString(),
-    originalsRootDevice: originalsRoot.dev.toString(),
+    // A remount can change the kernel's NFS device number. The paired
+    // namespace records and the directory's inode bind the staging root.
+    originalsRootDevice: basename(paths.root) === ".dvd-staging" &&
+      BigInt.asUintN(32, statfsSync(paths.root, { bigint: true }).type) === 0x6969n
+      ? "0" : originalsRoot.dev.toString(),
     originalsRootInode: originalsRoot.ino.toString(),
     directoryDevice: directory.dev.toString(),
     directoryInode: directory.ino.toString(),

@@ -13,6 +13,11 @@ keep it through the database save and cleanup. No legacy
 rescue helper may keep write access after this ownership transfer. The module
 does no optical reads, recovery reads, whole-image hashing, or metadata recheck.
 
+For marked work on NFS, this operation saves the working ISO and initial
+evidence in the hidden staging directory on the Originals export. The
+[DVD recovery handoff](dvd-recovery-handoff-v1.md) links the settled ISO into the
+library and records its destination identity.
+
 ## Files and identities
 
 The publication uses `<archive-id>.iso` in the Originals Library and an

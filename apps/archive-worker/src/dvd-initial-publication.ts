@@ -1,3 +1,4 @@
+import { dvdCheckpointImageIdentity } from "@rip-dvd/data-access";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
@@ -86,11 +87,11 @@ async function step(controls: PublicationControls, name: DvdInitialPublicationSt
   await controls.fault?.(`after:${name}`);
   await authorize(controls);
 }
-async function syncDirectory(path: string) {
+export async function syncDirectory(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try { await file.sync(); } finally { await file.close(); }
 }
-async function ensureDirectory(path: string) {
+export async function ensureDirectory(path: string) {
   try { await mkdir(path, { mode: 0o700 }); } catch (error) {
     if (!hasCode(error, "EEXIST")) throw error;
   }
@@ -141,9 +142,9 @@ export async function resolveDvdInitialArchivePublicationImagePaths(
     ),
   };
 }
-async function readRecord(path: string, code: DvdInitialPublicationFaultCode): Promise<unknown | undefined> {
+export async function readRecord(path: string, code: DvdInitialPublicationFaultCode): Promise<unknown | undefined> {
   let file;
-  try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error) {
+  try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
     if (hasCode(error, "ENOENT")) return undefined;
     throw new DvdInitialPublicationFault(code, { cause: error });
   }
@@ -159,7 +160,8 @@ async function readRecord(path: string, code: DvdInitialPublicationFaultCode): P
   } catch (error) { throw new DvdInitialPublicationFault(code, { cause: error }); }
   finally { await file.close(); }
 }
-async function installRecord(path: string, value: unknown, code: DvdInitialPublicationFaultCode) {
+export async function installRecord(path: string, value: unknown, code: DvdInitialPublicationFaultCode,
+  temporaryPrefix = ".publication-") {
   const bytes = canonicalPublicationJson(value);
   const existing = await readRecord(path, code);
   if (existing !== undefined) {
@@ -169,10 +171,10 @@ async function installRecord(path: string, value: unknown, code: DvdInitialPubli
     await syncDirectory(dirname(path));
     return;
   }
-  const temporary = join(dirname(path), `.publication-${randomUUID()}.tmp`);
+  const temporary = join(dirname(path), `${temporaryPrefix}${randomUUID()}.tmp`);
   const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
   try {
+    try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
     try { await link(temporary, path); } catch (error) {
       if (!hasCode(error, "EEXIST")) throw error;
       if (canonicalPublicationJson(await readRecord(path, code)) !== bytes) throw new DvdInitialPublicationFault(code);
@@ -210,7 +212,7 @@ async function verifyImage(path: string, manifest: DvdInitialManifest, synchroni
       const stat = await file!.stat({ bigint: true });
       const named = await lstat(path, { bigint: true });
       if (!stat.isFile() || named.isSymbolicLink() || stat.ino !== named.ino || stat.dev !== named.dev ||
-        `${stat.dev}:${stat.ino}` !== manifest.image.filesystemIdentity ||
+        dvdCheckpointImageIdentity(path, stat) !== manifest.image.filesystemIdentity ||
         stat.size !== BigInt(manifest.boundaryPublishedSizeBytes) || stat.mtimeNs.toString() !== manifest.image.mtimeNs ||
         named.size !== stat.size || named.mtimeNs !== stat.mtimeNs)
         throw new Error("Image identity, extent or version differs from the proven copy");
@@ -343,7 +345,21 @@ export async function publishDvdInitialArchive(options: PublicationIdentity & Pu
   ) {
     throw new DvdInitialPublicationFault("DVD_PUBLICATION_PATH_CONFLICT");
   }
-  const baseManifest = createDvdInitialManifest(options);
+  const staged = await lstat(stagingPath, { bigint: true });
+  if (`${staged.dev}:${staged.ino}` !== options.proven.initialCopy.imageFilesystemIdentity) {
+    throw new DvdInitialPublicationFault("DVD_PUBLICATION_IMAGE_CONFLICT");
+  }
+  const manifestInput = {
+    ...options,
+    proven: {
+      ...options.proven,
+      initialCopy: {
+        ...options.proven.initialCopy,
+        imageFilesystemIdentity: dvdCheckpointImageIdentity(stagingPath, staged),
+      },
+    },
+  };
+  const baseManifest = createDvdInitialManifest(manifestInput);
   let sourceSampleManifest;
   try {
     sourceSampleManifest = await createInitialDvdSourceSampleManifest({
@@ -370,7 +386,7 @@ export async function publishDvdInitialArchive(options: PublicationIdentity & Pu
     throw error;
   }
   const manifest = createDvdInitialManifest({
-    ...options,
+    ...manifestInput,
     sourceSampleManifest,
   });
   const intent: PublicationIntent = { version: "dvd-initial-publication-v1", stagingPath, manifest };

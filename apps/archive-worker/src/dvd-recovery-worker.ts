@@ -1,4 +1,7 @@
 import {
+  checkDvdRecoveryScratch, DvdScratchFault, type PinnedDvdRecoveryScratch,
+} from "./dvd-recovery-scratch.js";
+import {
   ArchiveRecoveryPreviewPauseError,
   dvdConfirmedRecoveryWriteAuthority,
   dvdDiscVerificationInsertionIsCurrent,
@@ -318,13 +321,15 @@ async function waitForRead(input: {
   }
 }
 
+type RecoveryStorage = Pick<Parameters<typeof reconcileDvdRecoveryCheckpoint>[0], "originalsLibraryPath" | "assertScratch">;
+
 async function finalizeStop(input: {
   access: DataAccess;
   archiveImageOwnership: ArchiveImageOwnership;
   claim?: ClaimedArchiveRecoveryWork;
   deviceInactivity: DvdRecoveryDeviceInactivity;
-  originalsLibraryPath: string;
   recovery: ArchiveRecovery;
+  resolveStorage(): RecoveryStorage;
   reconcile: typeof reconcileDvdRecoveryCheckpoint;
   signal: AbortSignal;
 }): Promise<void> {
@@ -345,7 +350,7 @@ async function finalizeStop(input: {
   const reconcileAndComplete = async () => {
     await input.reconcile({
       access: input.access,
-      originalsLibraryPath: input.originalsLibraryPath,
+      ...input.resolveStorage(),
       originalDiscArchiveId: input.recovery.originalDiscArchiveId,
       archiveImageOwnership: input.archiveImageOwnership,
       releaseRecoveryWork: false,
@@ -415,8 +420,8 @@ async function reclaimInterruptedPass(input: {
   atomicWriter?: DvdRecoveryAtomicWriter;
   archiveImageOwnership: ArchiveImageOwnership;
   deviceInactivity: DvdRecoveryDeviceInactivity;
-  originalsLibraryPath: string;
   recovery: ArchiveRecovery;
+  resolveStorage(): RecoveryStorage;
   reconcile: typeof reconcileDvdRecoveryCheckpoint;
   signal: AbortSignal;
   workerExecutionId: string;
@@ -441,7 +446,7 @@ async function reclaimInterruptedPass(input: {
     input.access.archiveRecoveryWork.assertClaim(claim);
     await input.reconcile({
       access: input.access,
-      originalsLibraryPath: input.originalsLibraryPath,
+      ...input.resolveStorage(),
       originalDiscArchiveId: input.recovery.originalDiscArchiveId,
       archiveImageOwnership: input.archiveImageOwnership,
       atomicWriter: input.atomicWriter,
@@ -529,6 +534,7 @@ export async function pollDvdRecoveryPass(input: {
   reader: DvdRecoverySourceReader;
   reconcile?: typeof reconcileDvdRecoveryCheckpoint;
   signal?: AbortSignal;
+  recoveryScratch?: PinnedDvdRecoveryScratch | null;
   stopPollIntervalMs?: number;
   workerExecutionId: string;
 }): Promise<boolean> {
@@ -536,6 +542,17 @@ export async function pollDvdRecoveryPass(input: {
   const archiveImageOwnership = input.archiveImageOwnership ??
     defaultArchiveImageOwnership;
   const reconcile = input.reconcile ?? reconcileDvdRecoveryCheckpoint;
+  const recoveryStorage = (recovery: ArchiveRecovery): RecoveryStorage => {
+    const handoff = input.access.dvdRecoveryHandoffs.find(recovery.originalDiscArchiveId);
+    const path = handoff?.scratchPath ?? input.originalsLibraryPath;
+    if (handoff === null && input.recoveryScratch === undefined) return { originalsLibraryPath: path };
+    try {
+      return checkDvdRecoveryScratch(input.recoveryScratch ?? null, path, recovery.originalDiscArchiveId);
+    } catch (cause) {
+      if (!(cause instanceof DvdScratchFault)) throw cause;
+      throw new DvdRecoveryReconciliationFault("STORAGE_UNSUPPORTED", { cause, storageFault: true });
+    }
+  };
   const stopping = input.access.archiveRecoveryWork.findNextStopping();
   if (stopping !== null) {
     const outcome = await finalizeStopSafely({
@@ -543,39 +560,55 @@ export async function pollDvdRecoveryPass(input: {
       archiveImageOwnership,
       reconcile,
       recovery: stopping,
+      resolveStorage: () => recoveryStorage(stopping),
       signal,
     });
     if (outcome !== "deferred") return true;
   }
 
   const storage = input.access.dvdRecoveryStorage.readCurrent();
-  if (
-    storage?.status !== "supported" ||
-    storage.facts.mutationProtection.status !== "verified"
-  ) return false;
+  const storageSupported = storage?.status === "supported" && storage.facts.mutationProtection.status === "verified";
 
-  if (input.access.archiveRecoveryWork.activateWaitingResume() !== null) {
+  if (storageSupported && input.access.archiveRecoveryWork.activateWaitingResume() !== null) {
     return true;
   }
 
   const interrupted = input.access.archiveRecoveryWork.findNextInterrupted(
     input.workerExecutionId,
   );
-  if (interrupted !== null) {
+  if (interrupted !== null && (storageSupported || input.access.dvdRecoveryHandoffs.find(interrupted.originalDiscArchiveId) !== null)) {
     const outcome = await reclaimInterruptedPass({
       ...input,
       archiveImageOwnership,
       reconcile,
       recovery: interrupted,
+      resolveStorage: () => {
+        if (!storageSupported) throw new DvdRecoveryReconciliationFault("STORAGE_UNSUPPORTED", { storageFault: true });
+        return recoveryStorage(interrupted);
+      },
       signal,
     });
     return outcome !== "deferred";
   }
+  if (!storageSupported) return false;
 
   const candidate = input.access.archiveRecoveryWork
     .claimNextVerifiedCandidate(input.workerExecutionId);
   if (candidate === null) return false;
   const claim: ClaimedArchiveRecoveryWork = candidate.claim;
+  const stopClaimedPass = async (recovery: ArchiveRecovery) => {
+    const outcome = await finalizeStopSafely({
+      ...input,
+      archiveImageOwnership,
+      claim,
+      reconcile,
+      recovery,
+      resolveStorage: () => recoveryStorage(recovery),
+      signal,
+    });
+    return outcome !== "deferred";
+  };
+
   let renewalFault: unknown;
   const renewalInterval = setInterval(() => {
     try {
@@ -591,6 +624,13 @@ export async function pollDvdRecoveryPass(input: {
     if (renewalFault !== undefined) throw renewalFault;
   };
   try {
+    let storage: RecoveryStorage;
+    try {
+      storage = recoveryStorage(candidate.recovery);
+    } catch (cause) {
+      if (!(cause instanceof DvdRecoveryReconciliationFault) || !cause.storageFault) throw cause;
+      throw new DvdRecoveryBatchFault("STORAGE_UNSUPPORTED", { cause, storageFault: true });
+    }
     const authority = candidate.confirmation === null
       ? dvdRecoveryWriteAuthority(candidate.verification)
       : dvdConfirmedRecoveryWriteAuthority(
@@ -618,15 +658,7 @@ export async function pollDvdRecoveryPass(input: {
       signal.throwIfAborted();
       const before = currentRecovery(input.access, candidate.recovery);
       if (before.status === "stopping") {
-        const outcome = await finalizeStopSafely({
-          ...input,
-          archiveImageOwnership,
-          claim,
-          reconcile,
-          recovery: before,
-          signal,
-        });
-        return outcome !== "deferred";
+        return await stopClaimedPass(before);
       }
       if (before.status !== "running") {
         throw new DvdRecoveryPassFault("SOURCE_CHANGED");
@@ -690,15 +722,7 @@ export async function pollDvdRecoveryPass(input: {
       });
       const afterRead = currentRecovery(input.access, candidate.recovery);
       if (completed.outcome === "stopped" || afterRead.status === "stopping") {
-        const outcome = await finalizeStopSafely({
-          ...input,
-          archiveImageOwnership,
-          claim,
-          reconcile,
-          recovery: afterRead,
-          signal,
-        });
-        return outcome !== "deferred";
+        return await stopClaimedPass(afterRead);
       }
       if (await currentInsertionDevicePath({
         access: input.access,
@@ -723,7 +747,7 @@ export async function pollDvdRecoveryPass(input: {
             })();
       await (input.commit ?? commitDvdRecoveryBatch)({
         access: input.access,
-        originalsLibraryPath: input.originalsLibraryPath,
+        ...storage,
         originalDiscArchiveId: candidate.recovery.originalDiscArchiveId,
         recoveryWorkClaim: claim,
         writeAuthority: authority,
@@ -735,15 +759,7 @@ export async function pollDvdRecoveryPass(input: {
       throwIfRenewalFailed();
       const afterBatch = currentRecovery(input.access, candidate.recovery);
       if (afterBatch.status === "stopping") {
-        const outcome = await finalizeStopSafely({
-          ...input,
-          archiveImageOwnership,
-          claim,
-          reconcile,
-          recovery: afterBatch,
-          signal,
-        });
-        return outcome !== "deferred";
+        return await stopClaimedPass(afterBatch);
       }
     }
     input.access.archiveRecoveryWork.settlePass(claim);
@@ -774,7 +790,7 @@ export async function pollDvdRecoveryPass(input: {
           try {
             await reconcile({
               access: input.access,
-              originalsLibraryPath: input.originalsLibraryPath,
+              ...recoveryStorage(recovery),
               originalDiscArchiveId: recovery.originalDiscArchiveId,
               archiveImageOwnership,
               atomicWriter: input.atomicWriter,
@@ -800,15 +816,7 @@ export async function pollDvdRecoveryPass(input: {
     }
     const recovery = currentRecovery(input.access, candidate.recovery);
     if (recovery.status === "stopping") {
-      const outcome = await finalizeStopSafely({
-        ...input,
-        archiveImageOwnership,
-        claim,
-        reconcile,
-        recovery,
-        signal,
-      });
-      return outcome !== "deferred";
+      return await stopClaimedPass(recovery);
     }
     if (error instanceof ArchiveRecoveryPreviewPauseError) {
       // Every admitted read and batch is closed before yielding the pass. Keep
@@ -842,6 +850,7 @@ export async function runDvdRecoveryWorker(input: {
   signal: AbortSignal;
   workerExecutionId: string;
   reader?: DvdRecoverySourceReader;
+  recoveryScratch?: PinnedDvdRecoveryScratch | null;
   mediaGenerationObserver?: MediaGenerationObserver;
 }): Promise<void> {
   input.access.dvdDiscConfirmations.expireForWorkerExecution(

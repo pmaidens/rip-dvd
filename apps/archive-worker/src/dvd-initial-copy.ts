@@ -45,6 +45,7 @@ export interface DvdInitialCopyResult {
 
 export interface DvdInitialCopyRequest {
   archiveOwnershipDescriptor?: number;
+  checkpointSource?: string;
   authorizeProbe?(): void | Promise<void>;
   authorizeStart?(): void | Promise<void>;
   devicePath: string;
@@ -426,6 +427,7 @@ export async function runDvdInitialCopyForArchiveJob({
   archiveOwnershipDescriptor,
   authorizeBoundaryProbe,
   authorizeCopy,
+  checkpointSource,
   devicePath,
   onProgress,
   outputPath,
@@ -436,6 +438,7 @@ export async function runDvdInitialCopyForArchiveJob({
   archiveOwnershipDescriptor?: number;
   authorizeBoundaryProbe?(): void | Promise<void>;
   authorizeCopy?(): void | Promise<void>;
+  checkpointSource?: string;
   devicePath: string;
   onProgress(progress: ArchiveJobProgress): void;
   outputPath: string;
@@ -457,6 +460,7 @@ export async function runDvdInitialCopyForArchiveJob({
   try {
     result = await runner.copyInitial({
       archiveOwnershipDescriptor,
+      checkpointSource,
       authorizeProbe: authorizeBoundaryProbe,
       authorizeStart: authorizeCopy,
       devicePath,

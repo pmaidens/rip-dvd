@@ -14,7 +14,7 @@ import {
   archiveReadFailureEvidence,
   describeArchiveJobFailure,
 } from "./archive-job-failure.js";
-import { describeArchiveJobTiming } from "./archive-job-timing.js";
+import { archiveJobProgressPhase, describeArchiveJobTiming } from "./archive-job-timing.js";
 import {
   readDiscInspectionHistory,
   readDiscInspectionReport,
@@ -37,7 +37,7 @@ export function describeArchiveAttempt(job: ArchiveJob, observedAt?: Date) {
     id: job.id,
     attemptNumber: job.attemptOrdinal,
     outcome: job.status,
-    phase: job.progressPhase,
+    phase: archiveJobProgressPhase(job),
     archiveRequestId: job.archiveRequestId,
     originalDiscArchiveId: job.originalDiscArchiveId,
     discInspectionId: job.discInspectionId,

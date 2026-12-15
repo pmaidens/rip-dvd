@@ -1376,6 +1376,7 @@ describe("data-access facade", () => {
         "dvd_archive_recovery_reads",
         "dvd_disc_confirmations",
         "dvd_disc_verifications",
+        "dvd_recovery_handoffs",
         "dvd_recovery_reconciliations",
         "dvd_structural_assessments",
         "dvd_structural_check_attempts",
@@ -1414,7 +1415,7 @@ describe("data-access facade", () => {
         "worker_incidents",
       ]),
     );
-    expect(identifierTables).toHaveLength(88);
+    expect(identifierTables).toHaveLength(89);
     const identityClauses = new Map([
       ["archive_audit_findings", "PRIMARY KEY(`archive_audit_run_id`, `sequence`)"],
       ["archive_playback_history", "`id` text NOT NULL UNIQUE"],
@@ -10119,10 +10120,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
     expect(
       sqlite
         .prepare(
-          "select name from __drizzle_migrations order by id desc limit 42",
+          "select name from __drizzle_migrations order by id desc limit 43",
         )
         .all(),
       ).toEqual([
+        { name: "20261213215729_dvd-recovery-handoff" },
         { name: "20261208071229_saved-dvd-rescue-acceptance" },
         { name: "20261208050820_saved-dvd-rescue-review" },
         { name: "20261206141951_identification-release-context" },
@@ -18772,6 +18774,11 @@ INSERT INTO __drizzle_migrations (hash, created_at, name) VALUES
       scheduled.inspection.id,
       "closed-evidence-worker",
     )).toBeNull();
+    const reservedId = "synthetic-reserved-closed-admission" as ArchiveJobId;
+    expect(() => gatedAccess.archiveJobs.startForInspection(scheduled.inspection.id, "closed-evidence-worker", {
+      jobId: reservedId, archiveRequestId: scheduledRequest.id,
+    })).toThrow(DvdRecoveryEvidenceAdmissionClosedError);
+    expect(gatedAccess.archiveJobs.find(reservedId)).toBeNull();
 
     const markedClaim = gatedAccess.archiveJobs.find(
       markedJobId as ArchiveJobId,

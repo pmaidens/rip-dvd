@@ -8,6 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { assertDvdRecoveryStoragePreflightInput } from "@rip-dvd/data-access";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -127,6 +128,29 @@ describe("DVD Archive Recovery storage preflight", () => {
       expect(readdirSync(root)).toEqual(["synthetic-archive.iso"]);
     },
   );
+
+  it("probes synced writes and links on NFS without claiming cross-host or disconnect proof", () => {
+    const { root } = fixture();
+    const result = runDvdRecoveryStoragePreflight(root, dependencies({
+      storageClass: "network",
+      protection: "unproven",
+    }), true);
+    expect(() => assertDvdRecoveryStoragePreflightInput(result)).not.toThrow();
+    expect(result).toMatchObject({
+      status: "supported",
+      facts: {
+        mutationProtection: {
+          status: "verified",
+          contract: "nfs-synced-undo-v1",
+          unitBytes: 2_048,
+          memoryAlignmentBytes: 1,
+        },
+        crossHostWriterExclusion: "unproven",
+        disconnectionBehavior: "unproven",
+      },
+    });
+    expect(readdirSync(root)).toEqual(["synthetic-archive.iso"]);
+  });
 
   it.each([
     ["unproven", "unsupported", "STORAGE_UNSUPPORTED"],

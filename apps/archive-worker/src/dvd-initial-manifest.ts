@@ -2,6 +2,7 @@ import {
   canonicalPublicationJson, createDvdInitialPublicationDigest,
   createDvdArchiveBoundaryEvidenceDigest,
   createDvdArchiveEvidenceManifestDigests,
+  isDvdCheckpointImageIdentity,
   type DvdArchiveEvidenceManifestDigestInput,
   type DvdArchiveEvidenceManifestDigests,
   type CleanReadArchiveIntegrityEvidence,
@@ -44,7 +45,7 @@ export function createDvdInitialManifest({
   sourceSampleManifest?: DvdSourceSampleManifest;
 }): DvdInitialManifest {
   const { boundaryEvidence, initialCopy, metadataDecision } = proven;
-  if (!sourceArchiveJobId || !/^\d+:\d+$/.test(initialCopy.imageFilesystemIdentity) || !/^\d+$/.test(proven.imageMtimeNs))
+  if (!sourceArchiveJobId || !isDvdCheckpointImageIdentity(initialCopy.imageFilesystemIdentity) || !/^\d+$/.test(proven.imageMtimeNs))
     throw new Error("Invalid initial publication identity");
   validateDvdInitialCopyResult(initialCopy, boundaryEvidence.reportedSizeBytes,
     "Invalid initial publication source map", boundaryEvidence.publishedSizeBytes);

@@ -5,6 +5,8 @@ import type {
 
 import { createMutationKey } from "./mutation-key";
 
+export const FINISH_RECOVERY_PROMPT = "Publish this DVD with the remaining gaps recorded in its recovery evidence?";
+
 export type ArchiveArtifactFetch = (
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -56,6 +58,7 @@ export async function requestArchiveArtifactAction(
   }
   const path = {
     stop: "stop",
+    finish: "finish",
     resume: "resume",
     "verify-disc": "verification",
     "confirm-disc": "confirmation",

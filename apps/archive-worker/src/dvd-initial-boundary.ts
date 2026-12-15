@@ -36,6 +36,7 @@ export async function runDvdInitialArchiveBoundaryForArchiveJob({
   archiveOwnershipDescriptor,
   authorizeBoundaryProbe,
   authorizeCopy,
+  checkpointSource,
   completenessProver,
   devicePath,
   endpointProver,
@@ -50,6 +51,7 @@ export async function runDvdInitialArchiveBoundaryForArchiveJob({
   archiveOwnershipDescriptor?: number;
   authorizeBoundaryProbe(): void | Promise<void>;
   authorizeCopy?(): void | Promise<void>;
+  checkpointSource?: string;
   completenessProver?: DvdCompletenessProver;
   devicePath: string;
   endpointProver: DvdEndpointProver;
@@ -68,6 +70,7 @@ export async function runDvdInitialArchiveBoundaryForArchiveJob({
   try {
     initialCopy = await runDvdInitialCopyForArchiveJob({
       archiveOwnershipDescriptor,
+      checkpointSource,
       authorizeBoundaryProbe,
       authorizeCopy,
       devicePath,

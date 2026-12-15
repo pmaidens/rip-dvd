@@ -2266,7 +2266,55 @@ it("notifies only after an active checkpoint batch settles the last source and r
   }
 }, 20_000);
 
-it("keeps Stop durable until a blocked source command is reaped", async () => {
+it.each(["unavailable", "different", "interrupted", "stopping"] as const)("settles recovery safely when scratch is lost (%s)", async scenario => {
+  const fixture = createOperatorWorkflowFixture();
+  fixtures.push(fixture);
+  const seeded = await seedDvdDiscVerificationFixture(fixture, [{
+    startLba: 200,
+    sectorCount: 2,
+    classification: "skipped_untested",
+  }]);
+  await completeVerification(fixture, seeded);
+  const sqlite = new DatabaseSync(fixture.databasePath);
+  try {
+    sqlite.prepare("INSERT INTO dvd_recovery_handoffs (original_disc_archive_id, scratch_path) VALUES (?, ?)")
+      .run(seeded.archive.id, fixture.originalsLibraryPath);
+  } finally {
+    sqlite.close();
+  }
+  const source = immediateReader(() => { throw new Error("No source read may run without scratch"); });
+  const input = pollInput(fixture, source.reader);
+  try {
+    if (scenario === "interrupted") {
+      expect(input.access.archiveRecoveryWork.claimNextVerifiedCandidate("synthetic-expired-worker")).not.toBeNull();
+      const database = new DatabaseSync(fixture.databasePath);
+      try {
+        database.prepare("UPDATE archive_recovery_work SET claimed_at = 0 WHERE archive_recovery_id = ?")
+          .run(seeded.recoveryId);
+      } finally {
+        database.close();
+      }
+    }
+    if (scenario === "stopping") {
+      input.access.archiveRecoveryWork.requestStop({
+        archiveRecoveryId: seeded.recoveryId, attemptId: seeded.attemptId, mutationKey: "synthetic-stop-absent-scratch",
+      });
+    }
+    const recoveryScratch = scenario !== "different" ? null
+      : { root: fixture.mediaLibraryPath, assertMounted() {} };
+    await expect(pollDvdRecoveryPass({ ...input, recoveryScratch })).resolves.toBe(true);
+    expect(source.start).not.toHaveBeenCalled();
+    expect(input.access.catalog.findArchiveRecoveryById(seeded.recoveryId))
+      .toMatchObject(scenario === "stopping" ? { status: "faulted", faultCode: "STORAGE_UNSUPPORTED" } : {
+        status: "paused", pauseReason: "storage_fault",
+        work: scenario === "interrupted" ? expect.objectContaining({ status: "claimed" }) : null,
+      });
+  } finally {
+    input.access.close();
+  }
+}, 20_000);
+
+it.each([false, true])("keeps Stop durable until a blocked source command is reaped (scratch=%s)", async scratch => {
   const fixture = createOperatorWorkflowFixture();
   fixtures.push(fixture);
   await notificationWorkflow(fixture);
@@ -2276,6 +2324,15 @@ it("keeps Stop durable until a blocked source command is reaped", async () => {
     classification: "skipped_untested",
   }]);
   await completeVerification(fixture, seeded);
+  if (scratch) {
+    const sqlite = new DatabaseSync(fixture.databasePath);
+    try {
+      sqlite.prepare("INSERT INTO dvd_recovery_handoffs (original_disc_archive_id, scratch_path) VALUES (?, ?)")
+        .run(seeded.archive.id, fixture.originalsLibraryPath);
+    } finally {
+      sqlite.close();
+    }
+  }
   let closeRead!: () => void;
   const closed = new Promise<void>((resolve) => {
     closeRead = resolve;
@@ -2295,8 +2352,13 @@ it("keeps Stop durable until a blocked source command is reaped", async () => {
     evidence: {},
   })) as unknown as typeof reconcileDvdRecoveryCheckpoint;
   try {
+    const scratchStorage = scratch ? {
+      originalsLibraryPath: fixture.mediaLibraryPath,
+      recoveryScratch: { root: fixture.originalsLibraryPath, assertMounted() {} },
+    } : {};
     const polling = pollDvdRecoveryPass({
       ...input,
+      ...scratchStorage,
       reconcile,
       stopPollIntervalMs: 1,
     });
@@ -2314,7 +2376,9 @@ it("keeps Stop durable until a blocked source command is reaped", async () => {
     closeRead();
     await polling;
     expect(start).toHaveBeenCalledTimes(1);
-    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(reconcile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      originalsLibraryPath: fixture.originalsLibraryPath,
+    }));
     expect(input.access.catalog.findArchiveRecoveryById(seeded.recoveryId))
       .toMatchObject({ status: "stopped", work: null });
     expect((await fixture.run(["notifications", "deliveries"])).result)
@@ -2913,6 +2977,77 @@ it("reconciles an interrupted batch before restart reclaims the pass", async () 
     )).toMatchObject({ status: "completed", work: null });
   } finally {
     restartedInput.access.close();
+  }
+}, 20_000);
+
+it("restores a torn synced write from the journal before retrying Recovery through the same checkpoint", async () => {
+  const fixture = createOperatorWorkflowFixture();
+  fixtures.push(fixture);
+  const startLba = 209;
+  const seeded = await seedDvdDiscVerificationFixture(fixture, [{
+    startLba, sectorCount: 1, classification: "skipped_untested",
+  }]);
+  const authority = await completeVerification(fixture, seeded);
+  const original = readFileSync(seeded.archive.archivePath);
+  const protection = {
+    contract: "nfs-synced-undo-v1" as const,
+    unitBytes: 2_048,
+    memoryAlignmentBytes: 1,
+  };
+  const writer: DvdRecoveryAtomicWriter = {
+    ...syntheticAtomicWriter,
+    inspect: () => protection,
+  };
+  const access = fixture.openAccess();
+  try {
+    const preflight = access.dvdRecoveryStorage.readCurrent()!;
+    access.dvdRecoveryStorage.record({
+      contractVersion: preflight.contractVersion,
+      status: "supported",
+      reasonCode: null,
+      facts: {
+        ...preflight.facts,
+        filesystemType: "nfs",
+        storageClass: "network",
+        mutationProtection: { status: "verified", ...protection },
+        crossHostWriterExclusion: "unproven",
+        disconnectionBehavior: "unproven",
+      },
+    });
+    const work = access.archiveRecoveryWork.claimNextVerifiedCandidate("synthetic-torn-write");
+    if (work === null) throw new Error("Expected a Recovery claim");
+    await expect(commitDvdRecoveryBatch({
+      access,
+      originalsLibraryPath: fixture.originalsLibraryPath,
+      originalDiscArchiveId: seeded.archive.id,
+      recoveryWorkClaim: work.claim,
+      writeAuthority: authority,
+      observation: { startLba, outcome: "recovered", bytes: Buffer.alloc(2_048, 0x6d) },
+      atomicWriter: {
+        ...writer,
+        write(input) {
+          writer.write({ ...input, bytes: input.bytes.subarray(0, 1_024) });
+          throw new Error("Synthetic crash during a partial sector write");
+        },
+      },
+    })).rejects.toThrow("IMAGE_WRITE_FAILED");
+    expect(readFileSync(seeded.archive.archivePath)).not.toEqual(original);
+  } finally {
+    access.close();
+  }
+  const restarted = fixture.openAccess();
+  try {
+    await expect(reconcileDvdRecoveryCheckpoint({
+      access: restarted,
+      originalsLibraryPath: fixture.originalsLibraryPath,
+      originalDiscArchiveId: seeded.archive.id,
+      atomicWriter: writer,
+    })).resolves.toMatchObject({ outcome: "rolled_back" });
+    expect(readFileSync(seeded.archive.archivePath)).toEqual(original);
+    expect((await restarted.readDvdCheckpoint(seeded.archive.id, defaultArchiveImageOwnership))?.unrecoveredSourceRanges)
+      .toEqual([{ startLba, sectorCount: 1, classification: "skipped_untested" }]);
+  } finally {
+    restarted.close();
   }
 }, 20_000);
 

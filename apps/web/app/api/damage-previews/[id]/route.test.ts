@@ -29,8 +29,8 @@ async function setup(activeRecovery = false) {
   const request = async (key = "synthetic-request") => fixture.run(["damage-preview", "request", seeded.archive.id, "--key", key, "--json", JSON.stringify(input)]);
   const access = fixture.openAccess();
   return { fixture, seeded, review, input, request, access,
-    async generate(generator = media()) {
-      await pollDamagePreviews({ access, mediaLibraryPath: fixture.mediaLibraryPath, originalsLibraryPath: fixture.originalsLibraryPath, signal: new AbortController().signal, generator, ownership: createArchiveImageOwnership({ authorityRootPath: fixture.originalsLibraryPath }) });
+    async generate(generator = media(), originalsLibraryPath = fixture.originalsLibraryPath) {
+      await pollDamagePreviews({ access, mediaLibraryPath: fixture.mediaLibraryPath, originalsLibraryPath, signal: new AbortController().signal, generator, ownership: createArchiveImageOwnership({ authorityRootPath: fixture.originalsLibraryPath }) });
     },
   };
 }
@@ -101,7 +101,7 @@ it("generates every reviewed group, retains provenance, exports canonical bytes 
 });
 it("keeps actual partial coverage, failures and cancellation distinct, and never restarts abandoned work", async () => {
   for (const outcome of ["partial", "failed", "cancelled", "interrupted"] as const) {
-    const { fixture, request, generate, access } = await setup(true);
+    const { fixture, seeded, request, generate, access } = await setup(true);
     try {
       const id = ((await request()).result as DamagePreviewInspection).id;
       if (outcome === "interrupted") {
@@ -110,8 +110,21 @@ it("keeps actual partial coverage, failures and cancellation distinct, and never
         lock.release();
         const record = access.damagePreviews.claim(workerId)!;
         expect(record.id).toBe(id);
-        await generate();
-        await generate();
+        expect(access.damagePreviews.pendingForRecovery(seeded.archive.id)).not.toBeNull();
+        const sqlite = new DatabaseSync(fixture.databasePath);
+        try {
+          sqlite.prepare("INSERT INTO dvd_recovery_handoffs (original_disc_archive_id, scratch_path) VALUES (?, ?)")
+            .run(seeded.archive.id, fixture.originalsLibraryPath);
+        } finally {
+          sqlite.close();
+        }
+        const sealedLibrary = join(fixture.mediaLibraryPath, "synthetic-sealed-library");
+        mkdirSync(sealedLibrary);
+        const scan = vi.fn(media().scan);
+        await generate(media({ scan }), sealedLibrary);
+        await generate(media({ scan }), sealedLibrary);
+        expect(scan).not.toHaveBeenCalled();
+        expect(access.damagePreviews.pendingForRecovery(seeded.archive.id)).toBeNull();
       } else {
         await generate(media({
           ...(outcome === "failed" ? { scan: async () => { throw new Error("synthetic scan failure"); } } : {}),

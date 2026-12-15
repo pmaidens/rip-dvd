@@ -1,3 +1,4 @@
+import type { OriginalArchiveSummary } from "@rip-dvd/application";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -304,4 +305,67 @@ test("replays a lost reconciliation request after reload and shows its recorded 
   await expect(page.getByRole("button", { name: "Retry original request" })).toBeVisible();
   await expect(page.getByText("Another Recovery request is awaiting confirmation.", { exact: true })).toBeVisible();
   await expect(reconcile).toBeDisabled();
+});
+
+
+test("finishes Recovery and shows queued publication on the current archive page", async ({ page }, info) => {
+  const { archiveId, pageUrl, apiUrl } = await savedArchive(page, info.project.name);
+  const query = new URLSearchParams({ kind: "original-disc-archives", id: archiveId, view: "summary" });
+  const response = await page.request.get(`http://127.0.0.1:3100/api/operations?${query}`);
+  expect(response.ok()).toBeTruthy();
+  const { item } = await response.json() as { item: OriginalArchiveSummary };
+  const recovery = item.recovery!;
+  const inputs = {
+    archiveRecoveryId: recovery.id,
+    attemptId: recovery.attemptId,
+    checkpointDigest: item.checkpoint!.manifestDigest,
+  };
+  const requests: string[] = [];
+  let finished = false;
+  await page.route(url => url.pathname === "/api/operations" && url.searchParams.get("id") === archiveId &&
+    url.searchParams.get("view") === "summary", route => route.fulfill({ json: {
+    item: {
+      ...item,
+      recovery: {
+        ...recovery,
+        status: "stopped",
+        recoveryStatus: "stopped",
+        publication: { status: finished ? "pending" : "recovering", failureCode: null },
+        availableActions: [...recovery.availableActions, {
+          name: "finish", available: !finished, eligible: !finished,
+          expectedInputs: inputs, blockingReasons: [],
+        }],
+      },
+    },
+  } }));
+  await page.route(`${apiUrl}/finish`, async route => {
+    expect(route.request().method()).toBe("POST");
+    requests.push(route.request().postData()!);
+    finished = true;
+    if (requests.length === 1) return route.abort("connectionreset");
+    await route.fulfill({ status: 202, json: {
+      ...inputs, originalDiscArchiveId: archiveId, status: "requested",
+    } });
+  });
+
+  await page.goto(pageUrl);
+  const publication = page.getByRole("region", { name: "Originals Library publication" });
+  const finish = publication.getByRole("button", { name: "Finish and publish with remaining gaps" });
+  await expect(finish).toBeEnabled();
+  page.once("dialog", dialog => dialog.dismiss());
+  await finish.click();
+  expect(requests).toHaveLength(0);
+  page.once("dialog", dialog => dialog.accept());
+  await finish.click();
+  const retry = publication.getByRole("button", { name: "Replay original request" });
+  await expect(retry).toBeVisible();
+  await expect(finish).toBeDisabled();
+  await page.reload();
+  await retry.click();
+  await expect(publication.getByText("Finish accepted.")).toBeVisible();
+  await expect(publication.getByText(/^pending$/i)).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toBe(requests[0]);
+  expect(JSON.parse(requests[0]!)).toEqual({ ...inputs, mutationKey: expect.any(String) });
+  await expect(page).toHaveURL(pageUrl);
 });

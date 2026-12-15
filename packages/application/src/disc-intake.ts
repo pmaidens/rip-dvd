@@ -20,17 +20,18 @@ import {
 } from "@rip-dvd/worker-runtime";
 
 import { describeArchiveRequestWaitingStatus } from "./archive-request-waiting-status.js";
-import { describeArchiveJobTiming } from "./archive-job-timing.js";
+import { archiveJobProgressPhase, describeArchiveJobTiming } from "./archive-job-timing.js";
 import {
   observeRecoveryCheckpoint, readArchiveRecoveryControls, verifyRecoveryControlCheckpoint, type RecoveryCheckpointObservation,
 } from "./archive-recovery-controls.js";
 import { describeCurrentDiscInspectionAttempt } from "./disc-inspection-evidence.js";
 import { readCachedDiscOutcomeArtwork } from "./disc-artwork.js";
 import { describeInspectionDiscRecord } from "./disc-record.js";
+import { describeDvdRecoveryHandoff, dvdRecoveryFinished, DVD_RECOVERY_FINISHED_REASON } from "./dvd-recovery-handoff.js";
 import { readOpticalDriveOrder, type OpticalDriveOrderReview } from "./optical-drive-order.js";
 import {
   archivingMetric, inspectionCondition, intakeConditions, intakePresentation,
-  passAttempted, recoveredMetric, recoveryConditions, requestConditions, verificationCondition,
+  passAttempted, publicationCondition, recoveredMetric, recoveryConditions, requestConditions, verificationCondition,
 } from "./disc-intake-presentation.js";
 import {
   orderPreviousDiscs, pagePreviousDiscs, readLastDiscOutcome, retainedWorkIdentity,
@@ -58,7 +59,7 @@ function describeJob(job: ArchiveJob, observedAt: Date) {
     archiveRequestId: job.archiveRequestId,
     discInspectionId: job.discInspectionId,
     status: job.status,
-    phase: job.progressPhase,
+    phase: archiveJobProgressPhase(job),
     progress: metric?.percent != null ? { percent: metric.percent, etaSeconds: job.progressEtaSeconds } : null,
     timing: describeArchiveJobTiming(job, observedAt),
   };
@@ -101,6 +102,9 @@ function readArchive(
   if (!archive) return null;
   const header = readRelated(unavailable, "checkpoint", () => access.catalog.findDvdArchiveEvidenceHeader(id));
   const recovery = readRelated(unavailable, "archive_recovery", () => access.catalog.findArchiveRecovery(id));
+  const handoff = access.dvdRecoveryHandoffs?.find(id) ?? null;
+  const publication = handoff ? describeDvdRecoveryHandoff(handoff, recovery) : null;
+  const publicationStatus = publication && publicationCondition(publication);
   const historicalJobs = !header && !unavailable.includes("checkpoint") ? access.archiveJobs.listForArchive(id) : [];
   const hasRecoveryEvidence = header !== null || recovery !== null || historicalJobs.some(({ evidenceFormat }) => evidenceFormat !== null) ||
     unavailable.includes("checkpoint") || unavailable.includes("archive_recovery");
@@ -147,6 +151,7 @@ function readArchive(
     id,
     initialJob: initialJob ? describeJob(initialJob, observedAt) : null,
     integrity: archive.integrity,
+    ...(publication === null ? {} : { publication }),
     encodingEligibility: encodingEligibility(hasRecoveryEvidence, unavailable, archive.catalogReviewOutcome),
   };
   const archiveRecovery = recovery ? {
@@ -156,7 +161,9 @@ function readArchive(
     passAttempted: passAttempted(recovery),
   } : null;
   function readControls() {
-    return recovery ? readArchiveRecoveryControls(access, recovery, header, reconciliation) : null;
+    if (!recovery) return null;
+    return readArchiveRecoveryControls(access, recovery, header, reconciliation,
+      dvdRecoveryFinished(handoff) ? [DVD_RECOVERY_FINISHED_REASON] : []);
   }
 
   // A running pass can advance the durable checkpoint without changing lifecycle state.
@@ -171,12 +178,20 @@ function readArchive(
     const checkpointFault = authority === "fault";
     const visibleVerification = verificationTerminal && !authoritative ? null : verification;
     const currentVerification = confirmationAccepted || fencedByStop ? null : visibleVerification;
+    const recoveryStatus = recovery && (publicationStatus === null || recovery.status === "faulted")
+      ? recoveryConditions(recovery, currentVerification, header).map(status => {
+        if (publication === null) return status;
+        if (status.code === "recovery_stopped") return intakeConditions.recoveryStoppedForFinish;
+        return status.code === "recovery_queued" ? { ...status, label: "Archive staged. Recovery queued." } : status;
+      })
+      : [];
     const conditions = [
       ...checkpointFault ? [intakeConditions.checkpointFault] : [],
       ...faults,
-      ...recovery ? recoveryConditions(recovery, currentVerification, header) : [],
+      ...publicationStatus ? [publicationStatus] : [],
+      ...recoveryStatus,
       ...continuity,
-      intakeConditions.saved,
+      publication === null ? intakeConditions.saved : intakeConditions.staged,
     ];
     const verificationStatus = recovery?.status === "stopping"
       ? visibleVerification?.status === "running" ? intakeConditions.recoveryStopping : null
@@ -196,6 +211,7 @@ function readArchive(
       checkpoint: authoritative ? { id: authoritative.currentManifestId, revision: authoritative.currentManifestRevision } : null,
       unavailable: checkpointFault ? [...unavailable, "checkpoint" as const] : unavailable,
       outstanding: unavailable.length > 0 || checkpointBlocked || verificationExecuting || conditions.some(({ attention }) => attention) ||
+        (publication !== null && publication.status !== "published") ||
         (recovery !== null && recovery.status !== "completed" && recovery.status !== "stopped"),
       forInspection(inspectionId: DiscInspection["id"]) {
         const onThisDrive = visibleVerification?.discInspectionId === inspectionId;

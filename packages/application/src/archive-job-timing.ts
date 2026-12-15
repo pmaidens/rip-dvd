@@ -9,6 +9,12 @@ export interface ArchiveJobTiming {
   elapsedSeconds: number | null;
 }
 
+export function archiveJobProgressPhase(job: ArchiveJob): ArchiveJob["progressPhase"] {
+  const extent = job.copyExtent;
+  if (job.status !== "running" || !job.evidenceFormat || !extent) return job.progressPhase;
+  return extent.processedBytes === extent.requestedBytes ? "verifying" : "copying";
+}
+
 function timestamp(value: Date | null): string | null {
   return value instanceof Date && Number.isFinite(value.getTime())
     ? value.toISOString()

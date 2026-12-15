@@ -11,6 +11,7 @@ import { displayTerm } from "../lib/display-term";
 import { countLabel, formatDuration } from "../lib/display-value";
 import { createMutationKey } from "../lib/mutation-key";
 import {
+  FINISH_RECOVERY_PROMPT,
   requestArchiveArtifact,
   requestArchiveArtifactAction,
 } from "../lib/archive-artifact-client";
@@ -52,6 +53,11 @@ const SIMPLE_ACTIONS = [
     name: "stop",
     label: "Stop and keep archive",
     busyLabel: "Stopping…",
+  },
+  {
+    name: "finish",
+    label: "Finish and publish with remaining gaps",
+    busyLabel: "Requesting publication…",
   },
   {
     name: "verify-disc",
@@ -135,6 +141,7 @@ export function ArchiveArtifactCard({
     ) {
       return;
     }
+    if (name === "finish" && !window.confirm(FINISH_RECOVERY_PROMPT)) return;
     const key = `${name}:${speedMode ?? "default"}`;
     const mutationKey = mutationKeys.current.get(key) ?? createMutationKey();
     mutationKeys.current.set(key, mutationKey);
@@ -243,6 +250,14 @@ export function ArchiveArtifactCard({
           </div>
         </dl>
       </section>
+
+      {artifact.publication === undefined ? null : (
+        <section className="archive-artifact-stage" aria-label="Originals Library publication">
+          <strong>Originals Library publication</strong>{" "}
+          <StatusBadge value={artifact.publication.status} />
+          {artifact.publication.failureCode === null ? null : <p>{artifact.publication.failureCode}</p>}
+        </section>
+      )}
 
       <section className="archive-artifact-stage" aria-label="Archive Recovery">
         <div className="item-heading">

@@ -3,9 +3,11 @@ import {
   type ArchiveRecovery,
   type ArchiveRecoveryId,
   type DataAccess,
+  type DvdRecoveryHandoff,
   type DvdRecoveryReconciliation,
 } from "@rip-dvd/data-access";
 import { visibleArchiveRecovery } from "./archive-recovery-view.js";
+import { dvdRecoveryFinished, DVD_RECOVERY_FINISHED_REASON } from "./dvd-recovery-handoff.js";
 
 function visibleReconciliation(record: DvdRecoveryReconciliation) {
   const {
@@ -36,7 +38,11 @@ function reconciliationContext(
 export function dvdRecoveryReconciliationBlockingReasons(
   recovery: Pick<ArchiveRecovery, "status" | "work">,
   latest: Pick<DvdRecoveryReconciliation, "status"> | null,
+  handoff: DvdRecoveryHandoff | null = null,
 ) {
+  if (dvdRecoveryFinished(handoff) || (handoff !== null && recovery.status === "completed")) {
+    return [DVD_RECOVERY_FINISHED_REASON];
+  }
   const active = latest?.status === "queued" || latest?.status === "running";
   const recoveryPassReserved = recovery.status === "running" ||
     recovery.status === "stopping" ||
@@ -92,6 +98,7 @@ export function inspectDvdRecoveryReconciliation(
   const blockingReasons = dvdRecoveryReconciliationBlockingReasons(
     recovery,
     latest,
+    access.dvdRecoveryHandoffs?.find(recovery.originalDiscArchiveId) ?? null,
   );
   return {
     archiveRecovery: visibleArchiveRecovery(recovery),

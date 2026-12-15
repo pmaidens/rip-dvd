@@ -6,6 +6,11 @@ export const DVD_RECOVERY_JOURNAL_METADATA_BYTES = 65_536;
 export const DVD_RECOVERY_JOURNAL_PAYLOAD_BYTES =
   DVD_RECOVERY_JOURNAL_RESERVATION_BYTES - DVD_RECOVERY_JOURNAL_METADATA_BYTES;
 export const DVD_RECOVERY_ATOMIC_WRITE_CONTRACT = "linux-rwf-atomic-v1" as const;
+export const DVD_RECOVERY_NFS_WRITE_CONTRACT = "nfs-synced-undo-v1" as const;
+export const DVD_RECOVERY_NFS_WRITE_UNIT_BYTES = 2_048;
+export type DvdRecoveryWriteContract =
+  | typeof DVD_RECOVERY_ATOMIC_WRITE_CONTRACT
+  | typeof DVD_RECOVERY_NFS_WRITE_CONTRACT;
 
 export const DVD_RECOVERY_STORAGE_PREFLIGHT_STATUSES = [
   "supported",
@@ -29,9 +34,9 @@ export const DVD_RECOVERY_STORAGE_REASON_CODES = [
 
 export const DVD_RECOVERY_STORAGE_REASON_MESSAGES = {
   STORAGE_UNSUPPORTED:
-    "The Originals Library storage has not demonstrated the recovery durability and ownership contract.",
+    "The DVD Recovery working storage has not demonstrated the recovery durability and ownership contract.",
   STORAGE_INSPECTION_FAILED:
-    "The Originals Library storage could not be inspected for recovery prerequisites.",
+    "The DVD Recovery working storage could not be inspected for recovery prerequisites.",
   JOURNAL_CAPACITY_INSUFFICIENT:
     "The bounded recovery undo journal cannot protect one complete storage mutation unit.",
   JOURNAL_RESERVATION_FAILED:
@@ -72,7 +77,7 @@ export type DvdRecoveryMutationProtection = {
   memoryAlignmentBytes: null;
 } | {
   status: "verified";
-  contract: typeof DVD_RECOVERY_ATOMIC_WRITE_CONTRACT;
+  contract: DvdRecoveryWriteContract;
   unitBytes: number;
   memoryAlignmentBytes: number;
 };
@@ -180,7 +185,11 @@ export function assertDvdRecoveryStoragePreflightInput(
       ? protection.contract !== null || protection.unitBytes !== null ||
         protection.memoryAlignmentBytes !== null
       : protection.status !== "verified" ||
-        protection.contract !== DVD_RECOVERY_ATOMIC_WRITE_CONTRACT ||
+        (protection.contract !== DVD_RECOVERY_ATOMIC_WRITE_CONTRACT &&
+          (protection.contract !== DVD_RECOVERY_NFS_WRITE_CONTRACT ||
+            input.facts.storageClass !== "network" ||
+            protection.unitBytes !== DVD_RECOVERY_NFS_WRITE_UNIT_BYTES ||
+            protection.memoryAlignmentBytes !== 1)) ||
         !isPowerOfTwo(protection.unitBytes) ||
         !isPowerOfTwo(protection.memoryAlignmentBytes) ||
         protection.memoryAlignmentBytes > DVD_RECOVERY_JOURNAL_RESERVATION_BYTES)
@@ -200,8 +209,9 @@ export function assertDvdRecoveryStoragePreflightInput(
     ];
     const networkProofIsValid = input.facts.storageClass === "local" ||
       (input.facts.storageClass === "network" &&
-        input.facts.crossHostWriterExclusion === "verified" &&
-        input.facts.disconnectionBehavior === "verified");
+        (protection.contract === DVD_RECOVERY_NFS_WRITE_CONTRACT ||
+          (input.facts.crossHostWriterExclusion === "verified" &&
+            input.facts.disconnectionBehavior === "verified")));
     if (
       input.reasonCode !== null ||
       input.facts.storageClass === "unknown" ||

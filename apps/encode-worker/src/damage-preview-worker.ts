@@ -83,7 +83,12 @@ export async function pollDamagePreviews(options: Options): Promise<void> {
       const record = options.access.damagePreviews.find(abandoned.id)!;
       if (!["generating", "waiting_for_checkpoint_or_ownership"].includes(record.status)) continue;
       const review = plan(record);
-      if (!ownership.inspect({ archiveId: record.originalDiscArchiveId, imagePath: review.reviewedRequest!.archive.path, originalsLibraryPath: options.originalsLibraryPath }).stableRead.available) continue;
+      const handoff = options.access.dvdRecoveryHandoffs.find(record.originalDiscArchiveId as OriginalDiscArchiveId);
+      if (!ownership.inspect({
+        archiveId: record.originalDiscArchiveId,
+        imagePath: handoff?.bindingDigest != null ? null : review.reviewedRequest!.archive.path,
+        originalsLibraryPath: handoff?.scratchPath ?? options.originalsLibraryPath,
+      }).stableRead.available) continue;
       for (let index = 0; index < review.clips.length; index++) {
         const paths = previewClipPaths(directory, index);
         generator.requireInactive(paths.partial); generator.requireInactive(paths.final);

@@ -106,10 +106,12 @@ function RecoveryState({ item, lastKnown, refreshRevision, onSettled, refresh, h
         lastKnown={lastKnown} focusFallback={heading} refresh={refresh}
         competingRequestPending={specialistPending} onPendingChange={setRecoveryPending} />
       <ActionAvailability actions={recovery.availableActions.filter(({ name }) =>
-        name !== "reconcile" && !recovery.controls[name].applicable)} lastKnown={lastKnown} />
+        name !== "finish" && name !== "reconcile" && !recovery.controls[name].applicable)} lastKnown={lastKnown} />
       <RecoverySourceActions key={recovery.id} archiveId={item.id} recoveryId={recovery.id}
         label={item.label || "Unlabelled disc"} refreshRevision={refreshRevision} onSettled={onSettled}
-        inspectionDetails={inspectionDetails} competingRequestPending={recoveryPending} onPendingChange={setSpecialistPending} />
+        inspectionDetails={inspectionDetails} competingRequestPending={recoveryPending} onPendingChange={setSpecialistPending}
+        publication={recovery.publication} finishAction={recovery.availableActions.find(action => action.name === "finish")}
+        lastKnown={lastKnown} />
       <EvidenceDisclosure label="Recovery history">
         <DetailHistoryPage<RecoveryHistoryPage>
           url={`/api/disc-intake/history?${new URLSearchParams({ kind: "original-disc-archives", id: item.id })}`}
@@ -159,6 +161,12 @@ export function ArchiveRecordDetails({ id, kind }: { id: string; kind: ArchiveDe
   useEffect(() => {
     (attemptId ? reportHeading : heading).current?.focus();
   }, [id, attemptId]);
+  const hasArchiveDetails = item !== undefined && "initialJob" in item;
+  useEffect(() => {
+    if (hasArchiveDetails && window.location.hash === "#archive-recovery-heading") {
+      document.getElementById("archive-recovery-heading")?.focus();
+    }
+  }, [hasArchiveDetails]);
 
   const dashboard = origin === "overview" || origin === "discs";
   const returnPath = origin === "overview" ? "/" : "/discs/activity";

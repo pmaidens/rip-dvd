@@ -1,5 +1,8 @@
 import type { ConsistentReadAccess, DiscRecordId, OpticalDriveId } from "@rip-dvd/data-access";
 
+import { publicationCondition } from "./disc-intake-presentation.js";
+import { describeDvdRecoveryHandoff } from "./dvd-recovery-handoff.js";
+
 import { DiscIntakeEvidenceError, evidenceBinding, pageBoundEvidence, readCursor } from "./disc-intake-pagination.js";
 
 export type DiscIntakeDetailTarget = {
@@ -69,11 +72,16 @@ export function readLastDiscOutcome(access: ConsistentReadAccess, driveId: Optic
   const { inspection, job } = access.catalog.findLastDiscIntakeOutcomes(driveId);
   if (job?.completedAt && (!inspection || job.completedAt >= inspection.completedAt)) {
     const saved = job.status === "completed";
+    const handoff = saved && job.originalDiscArchiveId
+      ? access.dvdRecoveryHandoffs?.find(job.originalDiscArchiveId) : null;
+    const publication = handoff && describeDvdRecoveryHandoff(handoff,
+      access.catalog.findArchiveRecovery(handoff.originalDiscArchiveId));
+    const savedStatus = publication ? publicationCondition(publication)?.label ?? "Archive staged" : "Archive saved";
     return {
       attemptId: job.id,
       discRecordId: job.discRecordId,
       completedAt: job.completedAt.toISOString(),
-      status: saved ? "Archive saved" : job.status === "failed" ? "Archive failed" : "Archive cancelled",
+      status: saved ? savedStatus : job.status === "failed" ? "Archive failed" : "Archive cancelled",
       target: saved && job.originalDiscArchiveId
         ? { kind: "original-disc-archives", id: job.originalDiscArchiveId }
         : { kind: "archive-requests", id: job.archiveRequestId },
