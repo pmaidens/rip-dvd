@@ -469,6 +469,7 @@ test("searches titles, retries TMDB and keeps candidate saves on the original di
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByText("Identification saved for Silent Quay.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Silent Quay", exact: true })).toBeVisible();
   } finally {
     access.close();
   }
@@ -740,10 +741,11 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
     const poster = discFace.locator("img").first();
     const logo = discFace.locator("img").nth(1);
     const progress = page.getByRole("progressbar", { name: "Archiving" });
-    await expect(page.getByRole("heading", { name: "The Tern Signal", exact: true })).toBeVisible();
+    const discTitle = "The Tern Signal — Season 2";
+    await expect(page.getByRole("heading", { name: discTitle, exact: true })).toBeVisible();
     await expect(progress).toHaveAttribute("aria-valuenow", "37");
     await expect(page.getByRole("button", { name: "Edit identification" })).toBeEnabled();
-    await expect(discFace).toContainText("The Tern Signal");
+    await expect(discFace).toHaveText(discTitle);
     await expect(discFace.locator("img")).toHaveCount(0);
 
     held.resolve();
@@ -767,7 +769,7 @@ test("renders scoped Season artwork, readable fallback and Credits in installed 
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(poster).toBeVisible();
     await expect(logo).toBeHidden();
-    await expect(discFace).toContainText("The Tern Signal");
+    await expect(discFace).toHaveText(discTitle);
     await expect(progress).toHaveAttribute("aria-valuenow", "37");
     await capture(page, `disc-intake-artwork-${variant}-title-fallback`);
 

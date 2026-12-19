@@ -132,6 +132,11 @@ function LastOutcomeThumbnail({ url }: { url: string }) {
     width={40} height={60} onError={() => setFailed(true)} />;
 }
 
+function insertedDiscTitle({ identification, label }: Extract<DiscIntakeDrive["insertion"], { state: "inserted" }>) {
+  if (identification?.seasonNumber != null) return `${identification.title} — Season ${identification.seasonNumber}`;
+  return identification?.title ?? label ?? "Unidentified disc";
+}
+
 function DiscFace({ drive, artworkRefresh, artworkLanguageRevision, savedRevisions, savedArtworkRevisions, artworkSurface }: {
   drive: DiscIntakeDrive;
   artworkRefresh: number;
@@ -142,7 +147,7 @@ function DiscFace({ drive, artworkRefresh, artworkLanguageRevision, savedRevisio
 }) {
   const { insertion } = drive;
   const { metric, ring, status } = drive.presentation;
-  const title = insertion.state === "inserted" ? insertion.identification?.title ?? insertion.label ?? "Unidentified disc" : null;
+  const title = insertion.state === "inserted" ? insertedDiscTitle(insertion) : null;
   const recordId = insertion.state === "inserted" && insertion.discRecord.state === "associated" ? insertion.discRecord.id : null;
   const revision = insertion.state === "inserted" ? insertion.subjectRevision : null;
   const showArtwork = insertion.state === "inserted" && insertion.identification?.subject && recordId &&
@@ -205,7 +210,7 @@ function DriveObservation({ drive, lastKnown, identificationAction }: {
         {metricText && <span className={styles.percent}>{metricText}</span>}
       </p>
       {insertion.state === "inserted" && <div className={styles.discIdentity}>
-        <h3>{insertion.identification?.title ?? insertion.label ?? "Unidentified disc"}</h3>
+        <h3>{insertedDiscTitle(insertion)}</h3>
         {identificationAction}
         {insertion.identificationLookup?.message &&
           <p className={styles.lookupStatus} role="status">{insertion.identificationLookup.message}</p>}

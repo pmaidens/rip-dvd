@@ -457,6 +457,26 @@ it("shares Disc Record associations and unresolved reasons between HTTP, SSE and
   }
 });
 
+it("returns the identified title and Season for the current disc through HTTP and the JSON CLI", async () => {
+  const workflow = createOperatorWorkflowFixture();
+  const access = workflow.openAccess();
+  try {
+    const { drive, inspection } = inspectSyntheticDvd(access, { driveName: "intake-season" });
+    const identification = { kind: "tv_show", title: "Synthetic Harbour", seasonNumber: 0 };
+    expect(await workflow.run(["disc-identification", "save", inspection.discRecordId!, "--key", "synthetic-intake-season",
+      "--json", JSON.stringify({ expectedDecisionRevision: 0, ...identification })])).toMatchObject({ exitCode: 0 });
+
+    const expected = { drives: [{ id: drive.id, insertion: { state: "inserted", identification } }] };
+    const response = await createDiscIntakeRoute(() => access);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject(expected);
+    expect(await workflow.run(["disc-intake", "overview"])).toMatchObject({ exitCode: 0, result: expected });
+  } finally {
+    access.close();
+    workflow.dispose();
+  }
+});
+
 it("resolves the same workflow targets and availability from current and retained intake through HTTP and the JSON CLI", async () => {
   const workflow = createOperatorWorkflowFixture();
   const access = workflow.openAccess();
